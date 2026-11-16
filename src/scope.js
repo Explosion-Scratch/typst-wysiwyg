@@ -1,0 +1,265 @@
+// *************************************************************************/
+// Extracted from new.html lines 3054-3313.
+
+/*************************************************************************
+ * 6. TYPST SCOPE & COLOR-SPACE EVALUATOR (RGB, Luma, Oklch, CMYK, Named)
+ *************************************************************************/
+var TypstScopeEvaluator = {
+  namedColors: {
+    black: '#000000', white: '#ffffff', red: '#ff4136', blue: '#0074d9',
+    green: '#2ecc40', gray: '#aaaaaa', silver: '#dddddd', navy: '#001f3f',
+    aqua: '#7fdbff', teal: '#39cccc', olive: '#3d9970', lime: '#01ff70',
+    yellow: '#ffdc00', orange: '#ff851b', maroon: '#85144b', fuchsia: '#f012be',
+    purple: '#b10dc9'
+  },
+
+  createScope: function() {
+    var vars = {};
+    var names = Object.keys(this.namedColors);
+    for (var i = 0; i < names.length; i++) {
+      var k = names[i];
+      vars[k] = this.parseHexColor(this.namedColors[k]);
+    }
+    return { vars: vars, fns: {} };
+  },
+
+  rgbToHex: function(r, g, b) {
+    var toHex = function(n) {
+      var h = Math.max(0, Math.min(255, Math.round(n || 0))).toString(16);
+      return h.length === 1 ? '0' + h : h;
+    };
+    return '#' + toHex(r) + toHex(g) + toHex(b);
+  },
+
+  parseHexColor: function(hex) {
+    var clean = String(hex || '').replace(/^#/, '').trim();
+    var r = 0, g = 0, b = 0, a = 1;
+    if (clean.length === 3 || clean.length === 4) {
+      r = parseInt(clean[0] + clean[0], 16);
+      g = parseInt(clean[1] + clean[1], 16);
+      b = parseInt(clean[2] + clean[2], 16);
+      if (clean.length === 4) a = +(parseInt(clean[3] + clean[3], 16) / 255).toFixed(3);
+    } else if (clean.length >= 6) {
+      r = parseInt(clean.slice(0, 2), 16);
+      g = parseInt(clean.slice(2, 4), 16);
+      b = parseInt(clean.slice(4, 6), 16);
+      if (clean.length === 8) a = +(parseInt(clean.slice(6, 8), 16) / 255).toFixed(3);
+    }
+    return {
+      type: 'color',
+      r: r || 0, g: g || 0, b: b || 0, a: isNaN(a) ? 1 : a,
+      hex: this.rgbToHex(r, g, b),
+      css: a < 1 ? 'rgba(' + r + ', ' + g + ', ' + b + ', ' + a + ')' : 'rgb(' + r + ', ' + g + ', ' + b + ')'
+    };
+  },
+
+  evalExpr: function(rawExpr, scope) {
+    if (!rawExpr) return { type: 'string', value: '', css: '' };
+    var expr = rawExpr.trim();
+
+    var methodMatch = expr.match(/^(.+?)\.(transparentize|lighten|darken|opacify)\(\s*([^)]+)\s*\)$/);
+    if (methodMatch) {
+      var baseVal = this.evalExpr(methodMatch[1], scope);
+      var method = methodMatch[2];
+      var argRaw = parseFloat(methodMatch[3]);
+      var ratio = isNaN(argRaw) ? 0 : Math.max(0, Math.min(100, argRaw)) / 100;
+      if (baseVal && baseVal.type === 'color') {
+        var r = baseVal.r, g = baseVal.g, b = baseVal.b, a = baseVal.a;
+        if (method === 'transparentize') a = +(Math.max(0, a * (1 - ratio))).toFixed(3);
+        else if (method === 'opacify') a = +(Math.min(1, a + (1 - a) * ratio)).toFixed(3);
+        else if (method === 'lighten') {
+          r = Math.round(r + (255 - r) * ratio);
+          g = Math.round(g + (255 - g) * ratio);
+          b = Math.round(b + (255 - b) * ratio);
+        } else if (method === 'darken') {
+          r = Math.round(r * (1 - ratio));
+          g = Math.round(g * (1 - ratio));
+          b = Math.round(b * (1 - ratio));
+        }
+        return {
+          type: 'color',
+          r: r, g: g, b: b, a: a,
+          hex: this.rgbToHex(r, g, b),
+          css: a < 1 ? 'rgba(' + r + ', ' + g + ', ' + b + ', ' + a + ')' : 'rgb(' + r + ', ' + g + ', ' + b + ')'
+        };
+      }
+    }
+
+    var rgbHexMatch = expr.match(/^rgb\(\s*["']([^"']+)["']\s*\)$/);
+    if (rgbHexMatch) return this.parseHexColor(rgbHexMatch[1]);
+
+    var rgbComponentsMatch = expr.match(/^rgb\(\s*(\d+%?)\s*,\s*(\d+%?)\s*,\s*(\d+%?)(?:\s*,\s*(\d+%?))?\s*\)$/);
+    if (rgbComponentsMatch) {
+      var parseComp = function(s) {
+        return s.endsWith('%') ? Math.round(parseFloat(s) * 2.55) : parseInt(s, 10);
+      };
+      var rc = parseComp(rgbComponentsMatch[1]);
+      var gc = parseComp(rgbComponentsMatch[2]);
+      var bc = parseComp(rgbComponentsMatch[3]);
+      var ac = rgbComponentsMatch[4]
+        ? (rgbComponentsMatch[4].endsWith('%') ? parseFloat(rgbComponentsMatch[4]) / 100 : parseInt(rgbComponentsMatch[4], 10) / 255)
+        : 1;
+      return {
+        type: 'color',
+        r: rc, g: gc, b: bc, a: +ac.toFixed(3),
+        hex: this.rgbToHex(rc, gc, bc),
+        css: ac < 1 ? 'rgba(' + rc + ', ' + gc + ', ' + bc + ', ' + ac.toFixed(3) + ')' : 'rgb(' + rc + ', ' + gc + ', ' + bc + ')'
+      };
+    }
+
+    var lumaMatch = expr.match(/^luma\(\s*(\d+%?)\s*\)$/);
+    if (lumaMatch) {
+      var lv = lumaMatch[1].endsWith('%') ? Math.round(parseFloat(lumaMatch[1]) * 2.55) : parseInt(lumaMatch[1], 10);
+      return {
+        type: 'color',
+        r: lv, g: lv, b: lv, a: 1,
+        hex: this.rgbToHex(lv, lv, lv),
+        css: 'rgb(' + lv + ', ' + lv + ', ' + lv + ')'
+      };
+    }
+
+    if (expr.indexOf('+') !== -1 && !/^["']/.test(expr)) {
+      var parts = expr.split('+');
+      var thickness = '1pt';
+      var colorCss = '#000000';
+      for (var i = 0; i < parts.length; i++) {
+        var p = parts[i].trim();
+        if (/^-?\d+(?:\.\d+)?(?:pt|px|em|mm|cm|in)$/.test(p)) thickness = p;
+        else {
+          var ev = this.evalExpr(p, scope);
+          if (ev && ev.type === 'color') colorCss = ev.css;
+        }
+      }
+      return { type: 'stroke', thickness: thickness, color: colorCss, css: thickness + ' solid ' + colorCss };
+    }
+
+    if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) {
+      var s = expr.slice(1, -1);
+      return { type: 'string', value: s, css: s };
+    }
+
+    var cleanIdent = expr.replace(/^#/, '');
+    if (scope && scope.vars && Object.prototype.hasOwnProperty.call(scope.vars, cleanIdent)) {
+      return scope.vars[cleanIdent];
+    }
+
+    if (/^-?\d+(?:\.\d+)?(?:pt|px|em|%|mm|cm|in)$/.test(expr)) {
+      return { type: 'length', value: expr, css: expr };
+    }
+
+    if (/^-?\d+(?:\.\d+)?$/.test(expr)) {
+      return { type: 'number', value: expr, css: expr };
+    }
+
+    return { type: 'raw', value: expr, css: expr };
+  },
+
+  parseArgsAndCells: function(argsStr, argsStartOffset, scope) {
+    var result = { _pos: [], _cells: [], _quotedStrings: [], _nestedCalls: [], _namedList: [] };
+    if (!argsStr || !argsStr.trim()) return result;
+
+    var items = [];
+    var depthParen = 0, depthBracket = 0, depthBrace = 0, inQuote = null;
+    var itemStart = 0;
+
+    for (var i = 0; i < argsStr.length; i++) {
+      var ch = argsStr[i];
+      if (inQuote) {
+        if (ch === '\\') { i++; continue; }
+        if (ch === inQuote) inQuote = null;
+      } else if (ch === '"' || ch === "'") {
+        inQuote = ch;
+      } else if (ch === '(') depthParen++;
+      else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
+      else if (ch === '[') depthBracket++;
+      else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
+      else if (ch === '{') depthBrace++;
+      else if (ch === '}') depthBrace = Math.max(0, depthBrace - 1);
+      else if (ch === ',' && depthParen === 0 && depthBracket === 0 && depthBrace === 0) {
+        items.push({ raw: argsStr.slice(itemStart, i), relStart: itemStart, relEnd: i });
+        itemStart = i + 1;
+      }
+    }
+    if (itemStart <= argsStr.length) {
+      var tail = argsStr.slice(itemStart);
+      if (tail.trim()) items.push({ raw: tail, relStart: itemStart, relEnd: argsStr.length });
+    }
+
+    for (var j = 0; j < items.length; j++) {
+      var it = items[j];
+      var trimmed = it.raw.trim();
+      var leadWs = it.raw.indexOf(trimmed);
+      var absStart = argsStartOffset + it.relStart + leadWs;
+      var absEnd = absStart + trimmed.length;
+
+      if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+        result._cells.push({
+          openBracket: absStart,
+          bodyStart: absStart + 1,
+          bodyEnd: absEnd - 1,
+          closeBracket: absEnd
+        });
+        continue;
+      }
+
+      var colonIdx = -1;
+      var dp = 0, db = 0, q = null;
+      for (var k = 0; k < trimmed.length; k++) {
+        var c = trimmed[k];
+        if (q) {
+          if (c === '\\') { k++; continue; }
+          if (c === q) q = null;
+        } else if (c === '"' || c === "'") q = c;
+        else if (c === '(') dp++;
+        else if (c === ')') dp = Math.max(0, dp - 1);
+        else if (c === '[') db++;
+        else if (c === ']') db = Math.max(0, db - 1);
+        else if (c === ':' && dp === 0 && db === 0) {
+          colonIdx = k;
+          break;
+        }
+      }
+
+      if (colonIdx !== -1) {
+        var key = trimmed.slice(0, colonIdx).trim();
+        var valRaw = trimmed.slice(colonIdx + 1).trim();
+        result[key] = this.evalExpr(valRaw, scope);
+        result[key + '_raw'] = valRaw;
+        result._namedList.push({ key: key, raw: trimmed, valRaw: valRaw });
+      } else {
+        var ev = this.evalExpr(trimmed, scope);
+        ev.absStart = absStart;
+        ev.absEnd = absEnd;
+        ev.raw = trimmed;
+        result._pos.push(ev);
+
+        if ((trimmed.startsWith('"') && trimmed.endsWith('"')) || (trimmed.startsWith("'") && trimmed.endsWith("'"))) {
+          result._quotedStrings.push({
+            quoteStart: absStart,
+            textStart: absStart + 1,
+            textEnd: absEnd - 1,
+            quoteEnd: absEnd,
+            text: trimmed.slice(1, -1)
+          });
+        }
+
+        var nestedMatch = trimmed.match(/^#?([a-zA-Z_][a-zA-Z0-9_-]*)\(([\s\S]*)\)$/);
+        if (nestedMatch) {
+          var nFn = nestedMatch[1];
+          var openP = trimmed.indexOf('(');
+          var nArgsStart = absStart + openP + 1;
+          var nArgsParsed = this.parseArgsAndCells(nestedMatch[2], nArgsStart, scope);
+          result._nestedCalls.push({
+            fnName: nFn,
+            callStart: absStart,
+            callEnd: absEnd,
+            args: nArgsParsed
+          });
+        }
+      }
+    }
+    return result;
+  }
+};
+
+export { TypstScopeEvaluator };

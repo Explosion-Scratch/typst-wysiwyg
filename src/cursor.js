@@ -1,0 +1,445 @@
+// *************************************************************************/
+// Extracted from new.html lines 4186-4623.
+
+import { EditorConfig } from './config.js';
+
+/*************************************************************************
+ * 8. BIDIRECTIONAL CURSOR ENGINE (Scale-Aware & Exact Inside-Chip Hit Test)
+ *************************************************************************/
+function TypstBidirectionalCursor(pageEl, contentEl, selectionLayerEl, caretLayerEl) {
+  this.pageEl = pageEl;
+  this.contentEl = contentEl;
+  this.selectionLayerEl = selectionLayerEl;
+  this.caretLayerEl = caretLayerEl;
+  this.segments = [];
+  this.visualLines = [];
+  this.scale = 1;
+  this._sharedRange = document.createRange();
+}
+
+TypstBidirectionalCursor.prototype.rebuildIndex = function() {
+  this.segments = [];
+  var self = this;
+
+  function walk(el) {
+    for (var c = el.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType === 1) {
+        if (c.hasAttribute('data-seg-start')) {
+          var s = parseInt(c.getAttribute('data-seg-start'), 10);
+          var e = parseInt(c.getAttribute('data-seg-end'), 10);
+          var kind = c.getAttribute('data-seg-kind') || 'run';
+          var textNode = c.firstChild && c.firstChild.nodeType === 3 ? c.firstChild : null;
+          self.segments.push({
+            start: s,
+            end: e,
+            el: c,
+            textNode: textNode,
+            kind: kind
+          });
+        } else {
+          walk(c);
+        }
+      }
+    }
+  }
+
+  walk(this.contentEl);
+  this.segments.sort(function(a, b) {
+    return a.start !== b.start ? a.start - b.start : a.end - b.end;
+  });
+
+  this.buildVisualLines();
+};
+
+TypstBidirectionalCursor.prototype.buildVisualLines = function() {
+  var pageRect = this.pageEl.getBoundingClientRect();
+  var scale = this.scale || 1;
+  var vlineEls = this.contentEl.querySelectorAll('.vline');
+  var lines = [];
+
+  for (var i = 0; i < vlineEls.length; i++) {
+    var vl = vlineEls[i];
+    if (vl.querySelector('.vline')) continue;
+    var r = vl.getBoundingClientRect();
+    var s = parseInt(vl.getAttribute('data-line-start'), 10);
+    var e = parseInt(vl.getAttribute('data-line-end'), 10);
+    if (!isNaN(s) && !isNaN(e) && r.height > 0) {
+      lines.push({
+        el: vl,
+        top: (r.top - pageRect.top) / scale,
+        bottom: (r.bottom - pageRect.top) / scale,
+        midY: ((r.top + r.bottom) / 2 - pageRect.top) / scale,
+        clientTop: r.top,
+        clientBottom: r.bottom,
+        clientMidY: (r.top + r.bottom) / 2,
+        start: s,
+        end: e
+      });
+    }
+  }
+
+  lines.sort(function(a, b) {
+    return Math.abs(a.top - b.top) > EditorConfig.hitTest.lineGroupToleranceY ? a.top - b.top : a.start - b.start;
+  });
+  this.visualLines = lines;
+};
+
+TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
+  var pageRect = this.pageEl.getBoundingClientRect();
+  var scale = this.scale || 1;
+  var segs = this.segments;
+  var chosen = null;
+
+  for (var i = 0; i < segs.length; i++) {
+    var seg = segs[i];
+    if (offset >= seg.start && offset <= seg.end) {
+      chosen = seg;
+      if (offset === seg.end && i + 1 < segs.length && segs[i + 1].start === offset) {
+        var nextSeg = segs[i + 1];
+        if (seg.kind === 'run' && (nextSeg.kind === 'bracket-close' || nextSeg.kind === 'pill')) {
+          chosen = seg;
+        } else if (seg.kind !== 'chip-inner' && nextSeg.kind !== 'bracket-close') {
+          chosen = nextSeg;
+        }
+      }
+      break;
+    }
+  }
+
+  if (!chosen && segs.length > 0) {
+    var bestSeg = segs[0];
+    var bestDist = Infinity;
+    for (var n = 0; n < segs.length; n++) {
+      var dEdge = offset < segs[n].start ? segs[n].start - offset : offset - segs[n].end;
+      if (dEdge < bestDist) {
+        bestDist = dEdge;
+        bestSeg = segs[n];
+      }
+    }
+    chosen = bestSeg;
+  }
+
+  var clientX = pageRect.left + EditorConfig.page.paddingH * scale;
+  var clientY = pageRect.top + EditorConfig.page.paddingV * scale;
+  var height = 18 * scale;
+
+  if (chosen) {
+    if ((chosen.kind === 'run' || chosen.kind === 'chip-inner') && chosen.textNode) {
+      var localOff = Math.max(0, Math.min(chosen.textNode.nodeValue.length, offset - chosen.start));
+      this._sharedRange.setStart(chosen.textNode, localOff);
+      this._sharedRange.setEnd(chosen.textNode, localOff);
+      var rects = this._sharedRange.getClientRects();
+      var rect = rects.length > 0 ? rects[0] : chosen.el.getBoundingClientRect();
+      clientX = rect.left;
+      clientY = rect.top;
+      height = rect.height || (17 * scale);
+    } else {
+      var elRect = chosen.el.getBoundingClientRect();
+      if (chosen.end > chosen.start) {
+        var frac = Math.max(0, Math.min(1, (offset - chosen.start) / (chosen.end - chosen.start)));
+        clientX = elRect.left + frac * elRect.width;
+      } else {
+        clientX = elRect.left;
+      }
+      clientY = elRect.top;
+      height = elRect.height || (17 * scale);
+    }
+  }
+
+  var y = (clientY - pageRect.top) / scale;
+  var x = (clientX - pageRect.left) / scale;
+  var unscaledH = height / scale;
+
+  var vlineIdx = 0;
+  var bestDist2 = Infinity;
+  for (var j = 0; j < this.visualLines.length; j++) {
+    var vl = this.visualLines[j];
+    if (offset >= vl.start && offset <= vl.end) {
+      vlineIdx = j;
+      break;
+    }
+    var d = Math.abs(vl.midY - (y + unscaledH / 2));
+    if (d < bestDist2) {
+      bestDist2 = d;
+      vlineIdx = j;
+    }
+  }
+
+  return {
+    x: x,
+    y: y,
+    height: Math.min(EditorConfig.hitTest.caretMaxHeightPx, Math.max(EditorConfig.hitTest.caretMinHeightPx, unscaledH)),
+    clientX: clientX,
+    clientY: clientY,
+    vlineIndex: vlineIdx
+  };
+};
+
+TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, clientY) {
+  if (this.visualLines.length === 0) return 0;
+
+  var candidateLines = [];
+  var bestYDist = Infinity;
+  for (var i = 0; i < this.visualLines.length; i++) {
+    var vl = this.visualLines[i];
+    var dy = 0;
+    if (clientY < vl.clientTop) dy = vl.clientTop - clientY;
+    else if (clientY > vl.clientBottom) dy = clientY - vl.clientBottom;
+    if (dy < bestYDist - EditorConfig.hitTest.pillBoxTolerancePx) {
+      bestYDist = dy;
+      candidateLines = [vl];
+    } else if (Math.abs(dy - bestYDist) <= EditorConfig.hitTest.pillBoxTolerancePx) {
+      candidateLines.push(vl);
+    }
+  }
+
+  var targetLine = candidateLines[0];
+  if (candidateLines.length > 1) {
+    var bestHoriz = Infinity;
+    for (var c = 0; c < candidateLines.length; c++) {
+      var tdParent = candidateLines[c].el.closest ? candidateLines[c].el.closest('td') : null;
+      var box = tdParent ? tdParent.getBoundingClientRect() : candidateLines[c].el.getBoundingClientRect();
+      var hx = clientX < box.left ? box.left - clientX : (clientX > box.right ? clientX - box.right : 0);
+      if (hx < bestHoriz) {
+        bestHoriz = hx;
+        targetLine = candidateLines[c];
+      }
+    }
+  }
+
+  if (targetLine.start === targetLine.end) return targetLine.start;
+
+  var bestOffset = targetLine.start;
+  var bestDist = Infinity;
+  var vWeight = EditorConfig.hitTest.verticalWeight;
+  var tol = EditorConfig.hitTest.pillBoxTolerancePx;
+  var eps = EditorConfig.hitTest.tieBreakEpsilon;
+
+  for (var sIdx = 0; sIdx < this.segments.length; sIdx++) {
+    var seg = this.segments[sIdx];
+    if (seg.end < targetLine.start || seg.start > targetLine.end) continue;
+    if (!targetLine.el.contains(seg.el)) continue;
+
+    if ((seg.kind === 'run' || seg.kind === 'chip-inner') && seg.textNode) {
+      var txt = seg.textNode.nodeValue || '';
+      var len = txt.length;
+      for (var k = 0; k <= len; k++) {
+        this._sharedRange.setStart(seg.textNode, k);
+        this._sharedRange.setEnd(seg.textNode, k);
+        var cRects = this._sharedRange.getClientRects();
+        var r = cRects.length > 0 ? cRects[0] : seg.el.getBoundingClientRect();
+        var dx = Math.abs(clientX - r.left);
+        var dy = 0;
+        if (clientY < r.top) dy = r.top - clientY;
+        else if (clientY > r.bottom) dy = clientY - r.bottom;
+        var dist = dx + dy * vWeight;
+        var candOff = seg.start + k;
+        if (
+          dist < bestDist - eps ||
+          (Math.abs(dist - bestDist) <= eps && seg.kind === 'chip-inner' && candOff >= bestOffset)
+        ) {
+          bestDist = dist;
+          bestOffset = candOff;
+        }
+      }
+    } else if (seg.kind === 'pill') {
+      var pillRect = seg.el.getBoundingClientRect();
+      var withinPillY = clientY >= pillRect.top - tol && clientY <= pillRect.bottom + tol;
+      var withinPillX = clientX >= pillRect.left - tol && clientX <= pillRect.right + tol;
+      if (withinPillY && withinPillX) {
+        var explicitFocus = parseInt(seg.el.getAttribute('data-focus-offset'), 10);
+        if (!isNaN(explicitFocus)) {
+          var ratio = pillRect.width > 0 ? Math.max(0, Math.min(1, (clientX - pillRect.left) / pillRect.width)) : 0.5;
+          var spanLen = Math.max(1, seg.end - seg.start);
+          return seg.start + Math.max(1, Math.min(spanLen - 1, Math.round(ratio * spanLen)));
+        }
+      }
+      var pillEdgeDist = Math.min(Math.abs(clientX - pillRect.left), Math.abs(clientX - pillRect.right)) +
+        (withinPillY ? 0 : Math.min(Math.abs(clientY - pillRect.top), Math.abs(clientY - pillRect.bottom)) * vWeight);
+      if (pillEdgeDist < bestDist) {
+        bestDist = pillEdgeDist;
+        bestOffset = clientX < (pillRect.left + pillRect.right) / 2 ? seg.start : seg.end;
+      }
+    } else {
+      var elRect = seg.el.getBoundingClientRect();
+      var dLeft = Math.abs(clientX - elRect.left);
+      var dRight = Math.abs(clientX - elRect.right);
+      var dyBox = 0;
+      if (clientY < elRect.top) dyBox = elRect.top - clientY;
+      else if (clientY > elRect.bottom) dyBox = clientY - elRect.bottom;
+      if (seg.kind === 'bracket-close') {
+        var closeDist = dLeft + dyBox * vWeight;
+        if (closeDist < bestDist) {
+          bestDist = closeDist;
+          bestOffset = clientX > elRect.right + tol ? seg.end : seg.start;
+        }
+      } else {
+        if (dLeft + dyBox * vWeight < bestDist) {
+          bestDist = dLeft + dyBox * vWeight;
+          bestOffset = seg.start;
+        }
+        if (dRight + dyBox * vWeight < bestDist) {
+          bestDist = dRight + dyBox * vWeight;
+          bestOffset = seg.end;
+        }
+      }
+    }
+  }
+
+  return bestOffset;
+};
+
+TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
+  this.selectionLayerEl.innerHTML = '';
+  if (!selections || selections.length === 0) return;
+
+  var pageRect = this.pageEl.getBoundingClientRect();
+  var scale = this.scale || 1;
+  var rawRects = [];
+  var minDim = EditorConfig.hitTest.rectMinDimensionPx;
+
+  for (var s = 0; s < selections.length; s++) {
+    var sel = selections[s];
+    if (sel.anchor === sel.head) continue;
+    var selMin = Math.min(sel.anchor, sel.head);
+    var selMax = Math.max(sel.anchor, sel.head);
+
+    for (var i = 0; i < this.segments.length; i++) {
+      var seg = this.segments[i];
+      if (seg.end <= selMin || seg.start >= selMax) continue;
+
+      var overStart = Math.max(seg.start, selMin);
+      var overEnd = Math.min(seg.end, selMax);
+      if (overStart >= overEnd) continue;
+
+      if ((seg.kind === 'run' || seg.kind === 'chip-inner') && seg.textNode) {
+        var nodeLen = seg.textNode.nodeValue.length;
+        var lStart = Math.max(0, Math.min(nodeLen, overStart - seg.start));
+        var lEnd = Math.max(lStart, Math.min(nodeLen, overEnd - seg.start));
+        if (lEnd > lStart) {
+          this._sharedRange.setStart(seg.textNode, lStart);
+          this._sharedRange.setEnd(seg.textNode, lEnd);
+          var clientRects = this._sharedRange.getClientRects();
+          for (var rIdx = 0; rIdx < clientRects.length; rIdx++) {
+            var cr = clientRects[rIdx];
+            if (cr.width > minDim && cr.height > minDim) {
+              rawRects.push({
+                left: (cr.left - pageRect.left) / scale,
+                top: (cr.top - pageRect.top) / scale,
+                right: (cr.right - pageRect.left) / scale,
+                bottom: (cr.bottom - pageRect.top) / scale
+              });
+            }
+          }
+        }
+      } else {
+        var er = seg.el.getBoundingClientRect();
+        if (er.width > minDim && er.height > minDim) {
+          var fracStart = seg.end > seg.start ? (overStart - seg.start) / (seg.end - seg.start) : 0;
+          var fracEnd = seg.end > seg.start ? (overEnd - seg.start) / (seg.end - seg.start) : 1;
+          var leftPx = er.left + fracStart * er.width;
+          var rightPx = er.left + fracEnd * er.width;
+          rawRects.push({
+            left: (leftPx - pageRect.left) / scale,
+            top: (er.top - pageRect.top) / scale,
+            right: (rightPx - pageRect.left) / scale,
+            bottom: (er.bottom - pageRect.top) / scale
+          });
+        }
+      }
+    }
+  }
+
+  if (rawRects.length === 0) return;
+
+  rawRects.sort(function(a, b) {
+    return Math.abs(a.top - b.top) > 5 ? a.top - b.top : a.left - b.left;
+  });
+
+  var merged = [rawRects[0]];
+  for (var m = 1; m < rawRects.length; m++) {
+    var prev = merged[merged.length - 1];
+    var cur = rawRects[m];
+    if (
+      Math.abs(cur.top - prev.top) <= EditorConfig.hitTest.selectionMergeTopPx &&
+      Math.abs(cur.bottom - prev.bottom) <= EditorConfig.hitTest.selectionMergeBottomPx &&
+      cur.left <= prev.right + EditorConfig.hitTest.selectionMergeGapX
+    ) {
+      prev.left = Math.min(prev.left, cur.left);
+      prev.right = Math.max(prev.right, cur.right);
+      prev.top = Math.min(prev.top, cur.top);
+      prev.bottom = Math.max(prev.bottom, cur.bottom);
+    } else {
+      merged.push(cur);
+    }
+  }
+
+  var frag = document.createDocumentFragment();
+  for (var k = 0; k < merged.length; k++) {
+    var mr = merged[k];
+    var div = document.createElement('div');
+    div.className = 'sel-rect';
+    div.style.left = mr.left.toFixed(1) + 'px';
+    div.style.top = mr.top.toFixed(1) + 'px';
+    div.style.width = Math.max(EditorConfig.hitTest.selectionMinWidthPx, mr.right - mr.left).toFixed(1) + 'px';
+    div.style.height = Math.max(EditorConfig.hitTest.selectionMinHeightPx, mr.bottom - mr.top).toFixed(1) + 'px';
+    frag.appendChild(div);
+  }
+  this.selectionLayerEl.appendChild(frag);
+};
+
+TypstBidirectionalCursor.prototype.renderCarets = function(cursors) {
+  this.caretLayerEl.innerHTML = '';
+  if (!cursors || cursors.length === 0) return;
+  var frag = document.createDocumentFragment();
+  for (var i = 0; i < cursors.length; i++) {
+    var c = cursors[i];
+    var pos = this.sourceToVisualPosition(c.head);
+    var caret = document.createElement('div');
+    caret.className = 'editor-caret' + (i > 0 ? ' secondary-caret' : '');
+    caret.style.left = pos.x.toFixed(1) + 'px';
+    caret.style.top = pos.y.toFixed(1) + 'px';
+    caret.style.height = pos.height.toFixed(1) + 'px';
+    frag.appendChild(caret);
+  }
+  this.caretLayerEl.appendChild(frag);
+};
+
+TypstBidirectionalCursor.prototype.getEquationBoundsAt = function(rawSource, offset) {
+  var lineStart = rawSource.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+  var lineEnd = rawSource.indexOf('\n', offset);
+  if (lineEnd === -1) lineEnd = rawSource.length;
+
+  var i = lineStart;
+  while (i < lineEnd) {
+    if (rawSource[i] === '$') {
+      var closeIdx = rawSource.indexOf('$', i + 1);
+      var eqEnd = (closeIdx !== -1 && closeIdx < lineEnd) ? closeIdx + 1 : lineEnd;
+      var innerStart = i + 1;
+      var innerEnd = (closeIdx !== -1 && closeIdx < lineEnd) ? closeIdx : lineEnd;
+      if (offset >= i && offset <= eqEnd) {
+        return {
+          outerStart: i,
+          innerStart: innerStart,
+          innerEnd: innerEnd,
+          outerEnd: eqEnd
+        };
+      }
+      i = eqEnd;
+    } else {
+      i++;
+    }
+  }
+  return null;
+};
+
+TypstBidirectionalCursor.prototype.moveByVisualLine = function(currentOffset, deltaLines, preferredClientX) {
+  if (this.visualLines.length === 0) return currentOffset;
+  var curPos = this.sourceToVisualPosition(currentOffset);
+  var targetLineIdx = Math.max(0, Math.min(this.visualLines.length - 1, curPos.vlineIndex + deltaLines));
+  var targetLine = this.visualLines[targetLineIdx];
+  var xToUse = preferredClientX !== null && preferredClientX !== undefined ? preferredClientX : curPos.clientX;
+  return this.visualToSourcePosition(xToUse, targetLine.clientMidY);
+};
+
+export { TypstBidirectionalCursor };

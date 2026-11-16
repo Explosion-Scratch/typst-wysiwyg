@@ -1,0 +1,799 @@
+// *************************************************************************/
+// Extracted from new.html lines 4686-5472.
+
+import { EditorConfig, escapeHtml } from './config.js';
+import { TypstBidirectionalCursor } from './cursor.js';
+import { TypstBidirectionalTranspiler } from './transpiler.js';
+import { TypstSyntaxHighlighter } from './highlight.js';
+import { TypstVFS } from './vfs.js';
+import { TypstWasmBridge } from './wasm-bridge.js';
+
+/*************************************************************************
+ * 10. MAIN COMPARTMENTALIZED TYPST WYSIWYG SDK & RENDERER
+ *************************************************************************/
+function TypstWYSIWYGEditor(opts) {
+  this.workspaceEl = opts.workspaceEl;
+  this.scaleStageEl = opts.scaleStageEl;
+  this.pageEl = opts.pageEl;
+  this.contentEl = opts.contentEl;
+  this.selectionLayerEl = opts.selectionLayerEl;
+  this.caretLayerEl = opts.caretLayerEl;
+  this.hiddenInput = opts.hiddenInput;
+
+  this.rawSource = TypstVFS.getFile(TypstVFS.activeFile).content;
+  this.cursors = [{ anchor: 0, head: 0, preferredX: null }];
+  this.undoStack = [];
+  this.redoStack = [];
+
+  this.cursorEngine = new TypstBidirectionalCursor(
+    this.pageEl,
+    this.contentEl,
+    this.selectionLayerEl,
+    this.caretLayerEl
+  );
+
+  this.lastCompile = null;
+  this.hoveredOwnerId = null;
+  this.ownerSeq = 0;
+
+  // Mouse & Drag state (with drag-threshold to prevent accidental selection on click)
+  this.isMouseSelecting = false;
+  this.mouseDownClientX = 0;
+  this.mouseDownClientY = 0;
+  this.hasExceededDragThreshold = false;
+  this.activeScrub = null;
+  this.lspItems = [];
+  this.lspActiveIndex = 0;
+
+  // Table multi-cell & context menu state
+  this.tableRegistry = [];
+  this.selectedTableCells = null;
+  this.isTableCellDragging = false;
+  this.contextTableTarget = { tableIdx: 0, rowIdx: 0, colIdx: 0 };
+
+  this.pendingImageDataUrl = null;
+}
+
+TypstWYSIWYGEditor.prototype.hasActiveRangeSelection = function() {
+  for (var i = 0; i < this.cursors.length; i++) {
+    if (this.cursors[i].anchor !== this.cursors[i].head) return true;
+  }
+  return false;
+};
+
+// Checks if a collapsed caret is inside [start, end]
+TypstWYSIWYGEditor.prototype.isRangeFocused = function(start, end, inclusiveEnd) {
+  if (this.hasActiveRangeSelection()) return false;
+  for (var i = 0; i < this.cursors.length; i++) {
+    var h = this.cursors[i].head;
+    if (inclusiveEnd ? (h >= start && h <= end) : (h >= start && h < end)) {
+      return true;
+    }
+  }
+  return false;
+};
+
+// Checks if either a collapsed caret OR a selection overlaps [start, end] (used for equations so partial equation selection has exact character positions!)
+TypstWYSIWYGEditor.prototype.isEquationActiveOrSelected = function(start, end) {
+  for (var i = 0; i < this.cursors.length; i++) {
+    var c = this.cursors[i];
+    var minC = Math.min(c.anchor, c.head);
+    var maxC = Math.max(c.anchor, c.head);
+    if (c.anchor === c.head) {
+      if (c.head >= start && c.head <= end) return true;
+    } else {
+      if (maxC > start && minC < end) return true;
+    }
+  }
+  return false;
+};
+
+TypstWYSIWYGEditor.prototype.isHeaderFocused = function(callStart, headerEnd) {
+  if (this.hasActiveRangeSelection()) return false;
+  for (var i = 0; i < this.cursors.length; i++) {
+    var h = this.cursors[i].head;
+    if (h >= callStart && h < headerEnd) return true;
+  }
+  return false;
+};
+
+TypstWYSIWYGEditor.prototype.pushUndo = function() {
+  var snap = {
+    source: this.rawSource,
+    cursors: JSON.parse(JSON.stringify(this.cursors))
+  };
+  if (this.undoStack.length > 0 && this.undoStack[this.undoStack.length - 1].source === snap.source) {
+    return;
+  }
+  this.undoStack.push(snap);
+  if (this.undoStack.length > EditorConfig.files.maxUndoHistory) this.undoStack.shift();
+  this.redoStack = [];
+};
+
+TypstWYSIWYGEditor.prototype.syncToVFS = function() {
+  var entry = TypstVFS.getFile(TypstVFS.activeFile);
+  if (entry) {
+    entry.content = this.rawSource;
+  }
+};
+
+TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile) {
+  var self = this;
+  this.syncToVFS();
+  var activeHeads = this.cursors.map(function(c) { return c.head; });
+  var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads);
+  this.lastCompile = compiled;
+  this.ownerSeq = 0;
+  this.tableRegistry = [];
+
+  var html = this.renderBlockNodes(compiled.astNodes, compiled.scope, null);
+  this.contentEl.innerHTML = html;
+
+  if (this.hoveredOwnerId) {
+    this.applyOwnerHoverClass(this.hoveredOwnerId, true);
+  }
+
+  this.applySelectedTableCellsHighlight();
+  this.cursorEngine.rebuildIndex();
+  this.cursorEngine.renderSelections(this.cursors);
+  this.cursorEngine.renderCarets(this.cursors);
+
+  this.updateLspPopup();
+  this.updateDebugInspector();
+
+  if (!skipFullWasmCompile) {
+    TypstWasmBridge.compileDocumentFull(this.rawSource, function() {
+      self.updateDebugInspector();
+      self.updateSidebarPanes();
+    });
+  } else {
+    this.updateSidebarPanes();
+  }
+};
+
+TypstWYSIWYGEditor.prototype.renderHeaderChip = function(callStart, headerEnd, badgeLabel, ownerId) {
+  var focused = this.isHeaderFocused(callStart, headerEnd);
+  var rawHeader = this.rawSource.slice(callStart, headerEnd);
+  var focusTarget = Math.min(headerEnd - 1, callStart + 1);
+  var ownerAttr = ownerId ? ' data-owner-chip="' + ownerId + '"' : '';
+
+  if (focused) {
+    return (
+      '<span class="src-expanded"' + ownerAttr + '>' +
+        '<span class="chip-badge-icon">⟨/⟩</span>' +
+        TypstSyntaxHighlighter.renderSyntaxSpan(rawHeader, callStart, 'chip-inner') +
+      '</span>'
+    );
+  }
+  return (
+    '<span class="code-chip" data-seg-start="' + callStart + '" data-seg-end="' + headerEnd + '" data-seg-kind="pill" data-focus-offset="' + focusTarget + '"' + ownerAttr + '>' +
+      '<span class="chip-badge-icon">⟨/⟩</span>' +
+      TypstSyntaxHighlighter.renderSyntaxSpan(rawHeader, callStart, 'chip-inner') +
+    '</span>'
+  );
+};
+
+// Renders an equation ($...$) using real Typst WASM SVG (or syntax-highlighted source when cursor/selection is inside)
+TypstWYSIWYGEditor.prototype.renderMathSnippetHtml = function(fullDollarCode, mathInner, scope) {
+  var wasmSvg = TypstWasmBridge.getSnippetSvg(fullDollarCode, this.rawSource, false);
+  if (wasmSvg) {
+    return wasmSvg;
+  }
+  return '<span style="font-family:var(--font-math);font-style:italic;">' + escapeHtml(mathInner.trim() || '∅') + '</span>';
+};
+
+TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentContainerFn) {
+  var out = '';
+  var enumCounter = 1;
+
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i];
+    if (n.type !== 'list-item' || n.listKind !== 'enum') {
+      enumCounter = 1;
+    }
+
+    if (n.type === 'empty-line') {
+      out +=
+        '<div class="vline empty-vline" data-line-start="' + n.start + '" data-line-end="' + n.start + '">' +
+          '<span class="t-run" data-seg-start="' + n.start + '" data-seg-end="' + n.start + '" data-seg-kind="run"></span>' +
+        '</div>';
+      continue;
+    }
+
+    // Consecutive Non-Rendered Code / Comment Lines:
+    // Compress into a compact summary chip until a collapsed cursor is placed inside (do NOT expand on range selection!)
+    if (n.type === 'code-group') {
+      var groupFocused = this.isRangeFocused(n.start, n.end, true);
+      if (groupFocused) {
+        out += '<div class="code-group-box focused">';
+        out += '<span class="code-group-icon">⟨/⟩</span>';
+        for (var g = 0; g < n.items.length; g++) {
+          var item = n.items[g];
+          var cStart = item.callStart !== undefined ? item.callStart : item.start;
+          var cRaw = this.rawSource.slice(cStart, item.end);
+          out +=
+            '<div class="vline" data-line-start="' + cStart + '" data-line-end="' + item.end + '">' +
+              TypstSyntaxHighlighter.renderSyntaxSpan(cRaw, cStart, 'chip-inner') +
+            '</div>';
+        }
+        out += '</div>';
+      } else {
+        var summaryLabels = [];
+        for (var sIdx = 0; sIdx < n.items.length; sIdx++) {
+          var itRaw = this.rawSource.slice(n.items[sIdx].callStart, n.items[sIdx].end).trim();
+          if (itRaw.startsWith('//')) {
+            summaryLabels.push('// …');
+          } else {
+            var mHead = itRaw.match(/^#(let\s+[a-zA-Z0-9_-]+|import\s+"[^"]+"|[a-zA-Z0-9_-]+)/);
+            summaryLabels.push(mHead ? '#' + mHead[1] : itRaw.slice(0, 18));
+          }
+        }
+        var previewSummary = summaryLabels.slice(0, 4).join(' · ') + (summaryLabels.length > 4 ? ' …' : '');
+        out +=
+          '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
+            '<span class="code-group-compressed" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + n.callStart + '" title="Click to expand ' + n.items.length + ' directives/comments">' +
+              '<span class="chip-badge-icon">⟨/⟩ ' + n.items.length + ' lines</span>' +
+              '<span>' + escapeHtml(previewSummary) + '</span>' +
+            '</span>' +
+          '</div>';
+      }
+      continue;
+    }
+
+    // Single Directive or Comment Line
+    if (n.type === 'directive' || n.type === 'comment-line') {
+      var dStart = n.callStart !== undefined ? n.callStart : n.start;
+      var dRaw = this.rawSource.slice(dStart, n.end);
+      var dFocused = this.isRangeFocused(dStart, n.end, true);
+      var chipCls = n.type === 'comment-line'
+        ? (dFocused ? 'src-expanded comment-chip' : 'code-chip comment-chip')
+        : (dFocused ? 'src-expanded' : 'code-chip');
+      out +=
+        '<div class="vline" data-line-start="' + dStart + '" data-line-end="' + n.end + '">' +
+          '<span class="' + chipCls + '" data-focus-offset="' + Math.min(n.end, dStart + 1) + '">' +
+            '<span class="chip-badge-icon">⟨/⟩</span>' +
+            TypstSyntaxHighlighter.renderSyntaxSpan(dRaw, dStart, 'chip-inner') +
+          '</span>' +
+        '</div>';
+      continue;
+    }
+
+    // Multi-line Fenced Codeblock ```
+    if (n.type === 'codeblock') {
+      var cbFocused = this.isRangeFocused(n.start, n.end, true);
+      var lines = this.rawSource.slice(n.start, n.end).split('\n');
+      var runOff = n.start;
+      out += '<div class="code-group-box' + (cbFocused ? ' focused' : '') + '"><span class="code-group-icon">```</span>';
+      for (var cl = 0; cl < lines.length; cl++) {
+        var lStr = lines[cl];
+        var lStart = runOff;
+        var lEnd = lStart + lStr.length;
+        out +=
+          '<div class="vline" data-line-start="' + lStart + '" data-line-end="' + lEnd + '">' +
+            TypstSyntaxHighlighter.renderSyntaxSpan(lStr, lStart, 'chip-inner') +
+          '</div>';
+        runOff = lEnd + 1;
+      }
+      out += '</div>';
+      continue;
+    }
+
+    // Standalone Display Math Block ($ ... $) rendered via Real Typst WASM SVG
+    if (n.type === 'block-math') {
+      var bmActive = this.isEquationActiveOrSelected(n.callStart, n.end);
+      var fullBlockMathRaw = this.rawSource.slice(n.callStart, n.end);
+      var renderedBlockSvg = this.renderMathSnippetHtml('$ ' + n.mathSrc + ' $', n.mathSrc, scope);
+      out += '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">';
+      if (bmActive) {
+        out +=
+          '<div class="math-wrapper typ-math-block">' +
+            '<div class="math-live-tooltip">' + renderedBlockSvg + '</div>' +
+            '<span class="src-expanded">' +
+              TypstSyntaxHighlighter.renderSyntaxSpan(fullBlockMathRaw, n.callStart, 'chip-inner') +
+            '</span>' +
+          '</div>';
+      } else {
+        out +=
+          '<div class="typ-math-rendered typ-math-block" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + n.innerStart + '">' +
+            renderedBlockSvg +
+          '</div>';
+      }
+      out += '</div>';
+      continue;
+    }
+
+    // Function with Positional Quoted Text: e.g. #block(text(weight: 700, 1.75em, "CS280 Algorithms - Homework 6"))
+    if (n.type === 'func-quoted-block') {
+      var fqOwnerId = 'own-' + (++this.ownerSeq);
+      var headerChipHtml = this.renderHeaderChip(n.callStart, n.quoteStart, n.fnName, fqOwnerId);
+      var closeTailRaw = this.rawSource.slice(n.quoteEnd - 1, n.end);
+      out +=
+        '<div class="vline owner-scope" data-owner-id="' + fqOwnerId + '" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '" style="margin:0.35em 0;">' +
+          headerChipHtml +
+          '<span class="subtle-bracket" data-seg-start="' + n.quoteStart + '" data-seg-end="' + n.textStart + '" data-seg-kind="bracket-open">"</span>' +
+          '<span class="t-run" style="' + escapeHtml(n.styleCss) + '" data-seg-start="' + n.textStart + '" data-seg-end="' + n.textEnd + '" data-seg-kind="run">' +
+            escapeHtml(n.text) +
+          '</span>' +
+          '<span class="subtle-bracket" data-seg-start="' + n.textEnd + '" data-seg-end="' + n.end + '" data-seg-kind="bracket-close">' +
+            escapeHtml(closeTailRaw) +
+          '</span>' +
+        '</div>';
+      continue;
+    }
+
+    // Container Block (#align, #rect, #block, #showybox, #pseudocode-list, or custom [...] block functions)
+    if (n.type === 'container-block') {
+      var cbOwnerId = 'own-' + (++this.ownerSeq);
+      var contStyles = [];
+      var extraBoxClass = '';
+
+      if (n.fnName === 'align') {
+        var alignPos = (n.args._pos[0] && n.args._pos[0].raw) ? n.args._pos[0].raw : 'center';
+        if (alignPos.indexOf('center') !== -1) contStyles.push('text-align:center');
+        else if (alignPos.indexOf('right') !== -1) contStyles.push('text-align:right');
+      } else if (n.fnName === 'pseudocode-list') {
+        extraBoxClass = ' typ-pseudocode-box';
+      } else if (n.fnName === 'rect' || n.fnName === 'block' || n.fnName === 'showybox') {
+        if (n.args.fill) contStyles.push('background:' + n.args.fill.css);
+        if (n.args.stroke) {
+          var st = n.args.stroke.type === 'stroke' ? n.args.stroke.css : ('1pt solid ' + n.args.stroke.css);
+          contStyles.push('border:' + st);
+        } else if (n.fnName === 'rect') {
+          contStyles.push('border:1pt solid #cbd5e1');
+        }
+        contStyles.push('padding:' + (n.args.inset ? n.args.inset.css : '10pt'));
+        contStyles.push('border-radius:' + (n.args.radius ? n.args.radius.css : '4pt'));
+      }
+
+      var headerBeforeBracket = n.bodyStart - 1;
+      var barChipHtml = this.renderHeaderChip(n.callStart, headerBeforeBracket, n.fnName, cbOwnerId);
+      var openBrk = '<span class="subtle-bracket" data-seg-start="' + headerBeforeBracket + '" data-seg-end="' + n.bodyStart + '" data-seg-kind="bracket-open">[</span>';
+      var closeBrkPos = n.end - 1;
+      var closeBrk = '<span class="subtle-bracket" data-seg-start="' + closeBrkPos + '" data-seg-end="' + n.end + '" data-seg-kind="bracket-close">]</span>';
+
+      out +=
+        '<div class="typ-container owner-scope' + extraBoxClass + '" data-owner-id="' + cbOwnerId + '" style="' + escapeHtml(contStyles.join(';')) + '">' +
+          '<div class="typ-container-bar vline" data-line-start="' + n.callStart + '" data-line-end="' + n.bodyStart + '">' +
+            barChipHtml + openBrk +
+          '</div>' +
+          this.renderBlockNodes(n.children, scope, n.fnName) +
+          '<div class="typ-container-bar vline" data-line-start="' + closeBrkPos + '" data-line-end="' + n.end + '">' +
+            closeBrk +
+          '</div>' +
+        '</div>';
+      continue;
+    }
+
+    // Vertical Spacing #v(...)
+    if (n.type === 'vspace') {
+      var numMatch = String(n.amount).match(/^(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%)?$/);
+      var numVal = numMatch ? parseFloat(numMatch[1]) : 8;
+      var unitSuf = (numMatch && numMatch[2]) ? numMatch[2] : 'pt';
+      var pxHeight = Math.max(12, Math.round(numVal * (96 / 72)));
+      var marginOffset = numVal < 0 ? Math.round(numVal * (96 / 72)) : 0;
+      var vRaw = this.rawSource.slice(n.callStart, n.end);
+
+      out +=
+        '<div class="typ-vspace vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '" style="height:' + pxHeight + 'px;margin-top:' + marginOffset + 'px;">' +
+          '<span class="code-chip vspace-drag-handle" ' +
+            'data-unit-start="' + n.argsStart + '" ' +
+            'data-unit-end="' + n.argsEnd + '" ' +
+            'data-unit-val="' + numVal + '" ' +
+            'data-unit-suffix="' + escapeHtml(unitSuf) + '" ' +
+            'title="Drag up/down to adjust #v(' + escapeHtml(n.amount) + '), hold Shift for 0.1 steps">' +
+            '<span class="chip-badge-icon">↕</span>' +
+            TypstSyntaxHighlighter.renderSyntaxSpan(vRaw, n.callStart, 'chip-inner') +
+          '</span>' +
+        '</div>';
+      continue;
+    }
+
+    // Geometric Line #line(...)
+    if (n.type === 'line-el') {
+      var lChip = this.renderHeaderChip(n.callStart, n.end, 'line', null);
+      out +=
+        '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
+          lChip +
+          '<span class="typ-line-el" style="width:' + escapeHtml(n.lengthCss) + ';border-bottom:' + escapeHtml(n.strokeCss) + ';margin-left:6px;"></span>' +
+        '</div>';
+      continue;
+    }
+
+    // Explicit Page Break #pagebreak()
+    if (n.type === 'pagebreak') {
+      var pbChip = this.renderHeaderChip(n.callStart, n.end, 'pagebreak', null);
+      out +=
+        '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
+          pbChip +
+          '<div class="page-break-divider">— PAGE BREAK —</div>' +
+        '</div>';
+      continue;
+    }
+
+    // Workspace Image Block #image("...", width: ...)
+    if (n.type === 'image-block') {
+      var imgChip = this.renderHeaderChip(n.callStart, n.end, 'image', null);
+      var vfsImg = TypstVFS.getFile(n.path);
+      var imgPreviewHtml = '';
+      if (vfsImg && vfsImg.content) {
+        imgPreviewHtml = '<div><img class="typ-image-render" src="' + vfsImg.content + '" alt="' + escapeHtml(n.path) + '" style="width:' + escapeHtml(n.widthCss) + ';" /></div>';
+      } else {
+        imgPreviewHtml =
+          '<div style="display:inline-flex;align-items:center;gap:6px;padding:8px 12px;border:1px dashed #cbd5e1;border-radius:6px;color:#64748b;font-family:var(--font-sans);font-size:12px;margin:4px 0;">' +
+            '<span>🖼 ' + escapeHtml(n.path || 'image') + ' (' + escapeHtml(n.widthCss) + ')</span>' +
+          '</div>';
+      }
+      out +=
+        '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
+          imgChip + imgPreviewHtml +
+        '</div>';
+      continue;
+    }
+
+    // Authentic Typst Default Table Block (#table)
+    if (n.type === 'table-block') {
+      var tblIdx = this.tableRegistry.length;
+      this.tableRegistry.push(n);
+      var tblOwnerId = 'own-' + (++this.ownerSeq);
+      var tblHeaderChip = this.renderHeaderChip(n.callStart, n.headerEnd, 'table', tblOwnerId);
+
+      var cellTdStyle = [];
+      if (n.parsedArgs && n.parsedArgs.inset) {
+        cellTdStyle.push('padding:' + n.parsedArgs.inset.css);
+      }
+      if (n.parsedArgs && n.parsedArgs.stroke) {
+        if (n.parsedArgs.stroke.raw === 'none') cellTdStyle.push('border:none');
+        else if (n.parsedArgs.stroke.css) cellTdStyle.push('border:' + n.parsedArgs.stroke.css);
+      }
+      if (n.parsedArgs && n.parsedArgs.fill && n.parsedArgs.fill.type === 'color') {
+        cellTdStyle.push('background:' + n.parsedArgs.fill.css);
+      }
+      var tdStyleAttr = cellTdStyle.length ? ' style="' + escapeHtml(cellTdStyle.join(';')) + '"' : '';
+
+      out +=
+        '<div class="typ-table-wrap owner-scope" data-owner-id="' + tblOwnerId + '" data-table-idx="' + tblIdx + '">' +
+          '<button type="button" class="table-corner-btn" data-table-corner="' + tblIdx + '" title="Table Options (Add / Remove Rows &amp; Columns)">⊞</button>' +
+          '<div class="typ-container-bar vline" data-line-start="' + n.callStart + '" data-line-end="' + n.headerEnd + '">' +
+            tblHeaderChip +
+          '</div>' +
+          '<table class="typ-table" data-table-idx="' + tblIdx + '"><tbody>';
+
+      var cols = Math.max(1, n.columns || 1);
+      var totalCells = n.cells.length;
+      var rowCount = Math.max(1, Math.ceil(totalCells / cols));
+
+      for (var r = 0; r < rowCount; r++) {
+        out += '<tr>';
+        for (var c = 0; c < cols; c++) {
+          var cellIdx = r * cols + c;
+          var cell = n.cells[cellIdx];
+          if (!cell) {
+            out += '<td' + tdStyleAttr + '></td>';
+            continue;
+          }
+          var cellHtml = this.renderTableCellLines(cell, scope);
+          out +=
+            '<td' + tdStyleAttr + ' data-table-idx="' + tblIdx + '" data-cell-idx="' + cellIdx + '" data-row-idx="' + r + '" data-col-idx="' + c + '" data-cell-start="' + cell.bodyStart + '" data-cell-end="' + cell.bodyEnd + '">' +
+              cellHtml +
+            '</td>';
+        }
+        out += '</tr>';
+      }
+
+      var tblClosePos = n.end - 1;
+      out +=
+          '</tbody></table>' +
+          '<div class="typ-container-bar vline" data-line-start="' + tblClosePos + '" data-line-end="' + n.end + '">' +
+            '<span class="subtle-bracket" data-seg-start="' + tblClosePos + '" data-seg-end="' + n.end + '" data-seg-kind="bracket-close">)</span>' +
+          '</div>' +
+        '</div>';
+      continue;
+    }
+
+    // Headings (=, ==, ===)
+    if (n.type === 'heading') {
+      var hMarkerFocused = this.isHeaderFocused(n.markerStart, n.markerEnd);
+      var hMarkerRaw = this.rawSource.slice(n.markerStart, n.markerEnd);
+      var hChip =
+        '<span class="' + (hMarkerFocused ? 'src-expanded' : 'code-chip') + '" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="pill" data-focus-offset="' + n.markerStart + '">' +
+          TypstSyntaxHighlighter.renderSyntaxSpan(hMarkerRaw.trim(), n.markerStart, 'chip-inner') +
+        '</span> ';
+      var hInlines = this.renderInlineNodes(n.inlines, scope);
+      if (!hInlines) {
+        hInlines = '<span class="t-run" data-seg-start="' + n.markerEnd + '" data-seg-end="' + n.end + '" data-seg-kind="run"></span>';
+      }
+      out +=
+        '<div class="vline heading-' + n.level + '" data-line-start="' + n.markerStart + '" data-line-end="' + n.end + '">' +
+          hChip + hInlines +
+        '</div>';
+      continue;
+    }
+
+    // Bullet & Numbered List Items (including Lovelace #pseudocode-list numbered algorithm lines!)
+    if (n.type === 'list-item') {
+      var listBody = this.renderInlineNodes(n.inlines, scope);
+      if (!listBody) {
+        listBody = '<span class="t-run" data-seg-start="' + n.markerEnd + '" data-seg-end="' + n.end + '" data-seg-kind="run"></span>';
+      }
+      var indentEm = n.indentSpaces ? (n.indentSpaces * 0.55).toFixed(2) : 0;
+
+      if (parentContainerFn === 'pseudocode-list' && n.listKind === 'enum') {
+        var lineNum = enumCounter++;
+        out +=
+          '<div class="vline typ-pseudocode-line" data-line-start="' + n.markerStart + '" data-line-end="' + n.end + '">' +
+            '<span class="typ-pseudocode-lineno" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="bracket-open">' + lineNum + '</span>' +
+            '<span style="padding-left:' + indentEm + 'em;flex:1;">' + listBody + '</span>' +
+          '</div>';
+        continue;
+      }
+
+      var markerGlyph = n.listKind === 'bullet' ? '•' : (enumCounter++ + '.');
+      out +=
+        '<div class="vline list-' + n.listKind + '" style="margin-left:' + indentEm + 'em;" data-line-start="' + n.markerStart + '" data-line-end="' + n.end + '">' +
+          '<span class="list-marker-gutter" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="bracket-open">' + markerGlyph + '</span>' +
+          listBody +
+        '</div>';
+      continue;
+    }
+
+    // Standard Paragraph
+    if (n.type === 'paragraph') {
+      var pInlines = this.renderInlineNodes(n.inlines, scope);
+      if (!pInlines) {
+        pInlines = '<span class="t-run" data-seg-start="' + n.start + '" data-seg-end="' + n.end + '" data-seg-kind="run"></span>';
+      }
+      out +=
+        '<div class="vline par-line" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
+          pInlines +
+        '</div>';
+    }
+  }
+
+  return out;
+};
+
+TypstWYSIWYGEditor.prototype.renderTableCellLines = function(cell, scope) {
+  var rawCell = this.rawSource.slice(cell.bodyStart, cell.bodyEnd);
+  var subLines = rawCell.split('\n');
+  var html = '';
+  var offset = cell.bodyStart;
+
+  for (var i = 0; i < subLines.length; i++) {
+    var lineStr = subLines[i];
+    var lStart = offset;
+    var lEnd = lStart + lineStr.length;
+    var inlines = TypstBidirectionalTranspiler.parseInlines(this.rawSource, lStart, lEnd, scope, []);
+    var inner = this.renderInlineNodes(inlines, scope);
+    if (!inner) {
+      inner = '<span class="t-run" data-seg-start="' + lStart + '" data-seg-end="' + lEnd + '" data-seg-kind="run"></span>';
+    }
+    var openBrk = i === 0
+      ? '<span class="subtle-bracket" data-seg-start="' + cell.openBracket + '" data-seg-end="' + cell.bodyStart + '" data-seg-kind="bracket-open">[</span>'
+      : '';
+    var closeBrk = i === subLines.length - 1
+      ? '<span class="subtle-bracket" data-seg-start="' + cell.bodyEnd + '" data-seg-end="' + cell.closeBracket + '" data-seg-kind="bracket-close">]</span>'
+      : '';
+    html +=
+      '<div class="vline" data-line-start="' + lStart + '" data-line-end="' + lEnd + '">' +
+        openBrk + inner + closeBrk +
+      '</div>';
+    offset = lEnd + 1;
+  }
+  return html;
+};
+
+TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
+  if (!inlines || inlines.length === 0) return '';
+  var out = '';
+
+  for (var i = 0; i < inlines.length; i++) {
+    var tok = inlines[i];
+
+    if (tok.type === 'text') {
+      out +=
+        '<span class="t-run" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="run">' +
+          escapeHtml(tok.text) +
+        '</span>';
+      continue;
+    }
+
+    if (tok.type === 'intersymbol-nl') {
+      out +=
+        '<span class="intersymbol" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-open" title="Line break in paragraph">↵</span><br/>';
+      continue;
+    }
+
+    if (tok.type === 'inline-comment') {
+      out +=
+        '<span class="code-chip comment-chip">' +
+          TypstSyntaxHighlighter.renderSyntaxSpan(tok.raw, tok.start, 'chip-inner') +
+        '</span>';
+      continue;
+    }
+
+    if (tok.type === 'inline-code-expr') {
+      var exprFocused = this.isRangeFocused(tok.start, tok.end, true);
+      out +=
+        '<span class="' + (exprFocused ? 'src-expanded' : 'code-chip') + '" data-focus-offset="' + tok.end + '">' +
+          '<span class="chip-badge-icon">⟨/⟩</span>' +
+          TypstSyntaxHighlighter.renderSyntaxSpan(tok.raw, tok.start, 'chip-inner') +
+        '</span>';
+      continue;
+    }
+
+    if (tok.type === 'var-ref') {
+      var vFocused = this.isRangeFocused(tok.start, tok.end, true);
+      var vRaw = this.rawSource.slice(tok.start, tok.end);
+      if (vFocused) {
+        out +=
+          '<span class="src-expanded">' +
+            '<span class="chip-badge-icon">⟨/⟩</span>' +
+            TypstSyntaxHighlighter.renderSyntaxSpan(vRaw, tok.start, 'chip-inner') +
+          '</span>';
+      } else {
+        out +=
+          '<span class="var-substituted" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + (tok.start + 1) + '" title="' + escapeHtml(vRaw) + ' = ' + escapeHtml(tok.displayValue) + '">' +
+            escapeHtml(tok.displayValue) +
+          '</span>';
+      }
+      continue;
+    }
+
+    if (tok.type === 'custom-fn-call') {
+      var cfActive = this.isEquationActiveOrSelected(tok.start, tok.end);
+      var cfRaw = this.rawSource.slice(tok.start, tok.end);
+      var cfSvg = this.renderMathSnippetHtml(cfRaw, cfRaw, scope);
+      if (cfActive) {
+        out +=
+          '<span class="math-wrapper">' +
+            '<span class="math-live-tooltip">' + cfSvg + '</span>' +
+            '<span class="src-expanded">' +
+              '<span class="chip-badge-icon">⟨/⟩</span>' +
+              TypstSyntaxHighlighter.renderSyntaxSpan(cfRaw, tok.start, 'chip-inner') +
+            '</span>' +
+          '</span>';
+      } else {
+        out +=
+          '<span class="typ-math-rendered" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + (tok.start + 1) + '">' +
+            cfSvg +
+          '</span>';
+      }
+      continue;
+    }
+
+    if (tok.type === 'inline-func') {
+      var ifOwnerId = 'own-' + (++this.ownerSeq);
+      var cssList = [];
+      var extraClass = '';
+
+      if (tok.fnName === 'comment') {
+        extraClass = ' typ-inline-comment-fn';
+      } else if (tok.fnName === 'text') {
+        if (tok.args.size) cssList.push('font-size:' + tok.args.size.css);
+        if (tok.args.fill) cssList.push('color:' + tok.args.fill.css);
+        if (tok.args.weight) cssList.push('font-weight:' + tok.args.weight.value);
+        if (tok.args.style && tok.args.style.value === 'italic') cssList.push('font-style:italic');
+        for (var p = 0; p < tok.args._pos.length; p++) {
+          if (tok.args._pos[p].type === 'length') cssList.push('font-size:' + tok.args._pos[p].css);
+          else if (tok.args._pos[p].type === 'color') cssList.push('color:' + tok.args._pos[p].css);
+        }
+      } else if (tok.fnName === 'underline') {
+        cssList.push('text-decoration:underline');
+        if (tok.args.stroke) {
+          var uColor = tok.args.stroke.color || tok.args.stroke.css;
+          var uThick = tok.args.stroke.thickness || '1.5pt';
+          cssList.push('text-decoration-color:' + uColor);
+          cssList.push('text-decoration-thickness:' + uThick);
+        }
+        if (tok.args.offset) {
+          cssList.push('text-underline-offset:' + tok.args.offset.css);
+        }
+      } else if (tok.fnName === 'h') {
+        var hWidth = (tok.args._pos[0] && tok.args._pos[0].css) ? tok.args._pos[0].css : '8pt';
+        out +=
+          '<span class="owner-scope" data-owner-id="' + ifOwnerId + '">' +
+            this.renderHeaderChip(tok.start, tok.end, 'h', ifOwnerId) +
+            '<span style="display:inline-block;width:' + escapeHtml(hWidth) + ';"></span>' +
+          '</span>';
+        continue;
+      }
+
+      var openDelimPos = tok.bodyStart - 1;
+      var closeDelimPos = tok.bodyEnd;
+      var openDelimChar = this.rawSource[openDelimPos] || '[';
+      var closeDelimText = this.rawSource.slice(closeDelimPos, tok.end) || ']';
+
+      var chipHtml = this.renderHeaderChip(tok.start, openDelimPos, tok.fnName, ifOwnerId);
+      var bodyHtml = this.renderInlineNodes(tok.children, scope);
+      if (!bodyHtml) {
+        bodyHtml = '<span class="t-run" data-seg-start="' + tok.bodyStart + '" data-seg-end="' + tok.bodyEnd + '" data-seg-kind="run"></span>';
+      }
+
+      out +=
+        '<span class="owner-scope' + extraClass + '" data-owner-id="' + ifOwnerId + '">' +
+          chipHtml +
+          '<span class="subtle-bracket" data-seg-start="' + openDelimPos + '" data-seg-end="' + tok.bodyStart + '" data-seg-kind="bracket-open">' + escapeHtml(openDelimChar) + '</span>' +
+          (tok.fnName === 'comment' ? '<span style="user-select:none;opacity:0.65;">// </span>' : '') +
+          '<span style="' + escapeHtml(cssList.join(';')) + '">' + bodyHtml + '</span>' +
+          '<span class="subtle-bracket" data-seg-start="' + closeDelimPos + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-close">' + escapeHtml(closeDelimText) + '</span>' +
+        '</span>';
+      continue;
+    }
+
+    // Inline Equations ($...$): Rendered with Real Typst WASM SVG when unfocused;
+    // When cursor OR partial selection is inside, expands to exact 11.5px syntax-highlighted source so cursor/selection positions are 100% exact!
+    if (tok.type === 'math') {
+      var mActive = this.isEquationActiveOrSelected(tok.start, tok.end);
+      var rawMathFull = this.rawSource.slice(tok.start, tok.end);
+      var mathSvgHtml = this.renderMathSnippetHtml('$' + tok.mathSrc + '$', tok.mathSrc, scope);
+      if (mActive) {
+        out +=
+          '<span class="math-wrapper">' +
+            '<span class="math-live-tooltip">' + mathSvgHtml + '</span>' +
+            '<span class="src-expanded">' +
+              TypstSyntaxHighlighter.renderSyntaxSpan(rawMathFull, tok.start, 'chip-inner') +
+            '</span>' +
+          '</span>';
+      } else {
+        out +=
+          '<span class="typ-math-rendered" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + tok.innerStart + '">' +
+            mathSvgHtml +
+          '</span>';
+      }
+      continue;
+    }
+
+    if (tok.type === 'styled-span') {
+      var stOwnerId = 'own-' + (++this.ownerSeq);
+      var spanCls = tok.styleKind === 'bold' ? 't-bold' : (tok.styleKind === 'italic' ? 't-italic' : 't-code');
+      var innerSpanHtml = this.renderInlineNodes(tok.children, scope);
+      if (!innerSpanHtml) {
+        innerSpanHtml = '<span class="t-run" data-seg-start="' + tok.innerStart + '" data-seg-end="' + tok.innerEnd + '" data-seg-kind="run"></span>';
+      }
+      var closeSpanHtml = !tok.healed
+        ? '<span class="subtle-bracket" data-seg-start="' + tok.innerEnd + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-close">' + escapeHtml(tok.delim) + '</span>'
+        : '';
+      out +=
+        '<span class="owner-scope ' + spanCls + '" data-owner-id="' + stOwnerId + '">' +
+          '<span class="subtle-bracket" data-seg-start="' + tok.start + '" data-seg-end="' + tok.innerStart + '" data-seg-kind="bracket-open">' + escapeHtml(tok.delim) + '</span>' +
+          innerSpanHtml +
+          closeSpanHtml +
+        '</span>';
+    }
+  }
+
+  return out;
+};
+
+TypstWYSIWYGEditor.prototype.applyOwnerHoverClass = function(ownerId, isHovered) {
+  if (!ownerId) return;
+  var scopes = this.contentEl.querySelectorAll('[data-owner-id="' + ownerId + '"]');
+  for (var i = 0; i < scopes.length; i++) {
+    scopes[i].classList.toggle('owner-hovered', isHovered);
+  }
+  var chips = this.contentEl.querySelectorAll('[data-owner-chip="' + ownerId + '"]');
+  for (var j = 0; j < chips.length; j++) {
+    chips[j].classList.toggle('chip-owner-hover', isHovered);
+  }
+};
+
+TypstWYSIWYGEditor.prototype.setupHoverDelegation = function() {
+  var self = this;
+  this.contentEl.addEventListener('mouseover', function(e) {
+    var scopeEl = e.target.closest ? e.target.closest('.owner-scope') : null;
+    var newId = scopeEl ? scopeEl.getAttribute('data-owner-id') : null;
+    if (newId !== self.hoveredOwnerId) {
+      if (self.hoveredOwnerId) self.applyOwnerHoverClass(self.hoveredOwnerId, false);
+      self.hoveredOwnerId = newId;
+      if (newId) self.applyOwnerHoverClass(newId, true);
+    }
+  });
+  this.contentEl.addEventListener('mouseleave', function() {
+    if (self.hoveredOwnerId) {
+      self.applyOwnerHoverClass(self.hoveredOwnerId, false);
+      self.hoveredOwnerId = null;
+    }
+  });
+};
+
+export { TypstWYSIWYGEditor };

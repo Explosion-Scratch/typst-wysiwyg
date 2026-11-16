@@ -1,3509 +1,670 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Typst WYSIWYG — Bidirectional Transpiler &amp; Cursor Engine</title>
-    <link rel="preconnect" href="https://fonts.googleapis.com" />
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link
-      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&display=swap"
-      rel="stylesheet"
-    />
-
-  <style>
-    :root {
-      --bg-canvas: #eef2f6;
-      --bg-page: #ffffff;
-      --text-main: #0f172a;
-      --text-muted: #64748b;
-      --accent: #2563eb;
-      --selection-bg: rgba(37, 99, 235, 0.22);
-      --pill-bg: #f1f5f9;
-      --pill-border: #cbd5e1;
-      --pill-text: #334155;
-      --font-serif: "Linux Libertine", "Libertinus Serif", "Georgia", "Times New Roman", serif;
-      --font-mono: "JetBrains Mono", "Fira Code", "SFMono-Regular", Consolas, monospace;
-      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    }
-
-    * {
-      box-sizing: border-box;
-    }
-
-    html, body {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      background: var(--bg-canvas);
-      color: var(--text-main);
-      font-family: var(--font-sans);
-      overflow: hidden;
-      -webkit-font-smoothing: antialiased;
-    }
-
-    /* Minimal Top Toolbar */
-    .topbar {
-      height: 42px;
-      background: #ffffff;
-      border-bottom: 1px solid #e2e8f0;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 14px;
-      gap: 6px;
-      user-select: none;
-      z-index: 30;
-    }
-
-    .topbar-left, .topbar-right {
-      display: flex;
-      align-items: center;
-      gap: 3px;
-    }
-
-    .brand {
-      font-weight: 600;
-      font-size: 13px;
-      color: #0f172a;
-      margin-right: 8px;
-      display: flex;
-      align-items: center;
-      gap: 6px;
-    }
-
-    .brand-dot {
-      width: 8px;
-      height: 8px;
-      border-radius: 50%;
-      background: #0d9488;
-    }
-
-    .tb-btn {
-      background: transparent;
-      border: 1px solid transparent;
-      border-radius: 5px;
-      padding: 4px 7px;
-      font-size: 12px;
-      font-family: var(--font-sans);
-      color: #334155;
-      cursor: pointer;
-      display: inline-flex;
-      align-items: center;
-      gap: 4px;
-      transition: background 0.1s, border-color 0.1s;
-    }
-
-    .tb-btn:hover {
-      background: #f1f5f9;
-      border-color: #e2e8f0;
-    }
-
-    .tb-btn.active {
-      background: #eff6ff;
-      border-color: #bfdbfe;
-      color: #1d4ed8;
-    }
-
-    .tb-sep {
-      width: 1px;
-      height: 18px;
-      background: #e2e8f0;
-      margin: 0 4px;
-    }
-
-    .perf-badge {
-      font-family: var(--font-mono);
-      font-size: 11px;
-      color: #059669;
-      background: #ecfdf5;
-      border: 1px solid #a7f3d0;
-      padding: 2px 7px;
-      border-radius: 4px;
-    }
-
-    /* Main Workspace & 8.5 x 11 Page */
-    .main-area {
-      display: flex;
-      width: 100%;
-      height: calc(100vh - 42px);
-      position: relative;
-    }
-
-    .workspace {
-      flex: 1;
-      height: 100%;
-      overflow-y: auto;
-      overflow-x: auto;
-      padding: 28px 24px 96px 24px;
-      display: flex;
-      justify-content: center;
-      align-items: flex-start;
-      cursor: text;
-    }
-
-    .typst-page {
-      position: relative;
-      width: 8.5in;
-      min-height: 11in;
-      padding: 0.85in 1in;
-      background: var(--bg-page);
-      box-shadow: 0 6px 24px rgba(15, 23, 42, 0.08), 0 0 0 1px rgba(15, 23, 42, 0.06);
-      border-radius: 2px;
-      font-family: var(--font-serif);
-      font-size: 11pt;
-      line-height: 1.5;
-      color: var(--text-main);
-      cursor: text;
-      user-select: none;
-      -webkit-user-select: none;
-      overflow-wrap: break-word;
-    }
-
-    .typst-page * {
-      cursor: text;
-    }
-
-    /* Page Content & Selection Layer ON TOP of Chips */
-    .page-content {
-      position: relative;
-      z-index: 2;
-    }
-
-    .selection-layer {
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      pointer-events: none;
-      z-index: 6;
-      mix-blend-mode: multiply;
-    }
-
-    .sel-rect {
-      position: absolute;
-      background: var(--selection-bg);
-      border-radius: 2px;
-      pointer-events: none;
-    }
-
-    /* Primary & Multi-Cursor Carets */
-    .caret-layer {
-      position: absolute;
-      top: 0;
-      left: 0;
-      right: 0;
-      bottom: 0;
-      pointer-events: none;
-      z-index: 10;
-    }
-
-    .editor-caret {
-      position: absolute;
-      width: 2px;
-      background: var(--accent);
-      pointer-events: none;
-      animation: caretBlink 1.05s steps(1) infinite;
-    }
-
-    .editor-caret.secondary-caret {
-      background: #7c3aed;
-    }
-
-    @keyframes caretBlink {
-      0%, 49% { opacity: 1; }
-      50%, 100% { opacity: 0; }
-    }
-
-    .hidden-input {
-      position: fixed;
-      top: 0;
-      left: 0;
-      width: 1px;
-      height: 1px;
-      opacity: 0;
-      border: none;
-      padding: 0;
-      margin: 0;
-      pointer-events: none;
-      z-index: -1;
-    }
-
-    /* Visual Lines & Blocks */
-    .vline {
-      position: relative;
-      min-height: 1.5em;
-      margin: 0;
-      padding: 0;
-    }
-
-    .vline.empty-vline {
-      height: 1.3em;
-      min-height: 1.3em;
-    }
-
-    .vline.par-line {
-      margin-bottom: 0.12em;
-    }
-
-    .vline.heading-1 {
-      font-size: 1.65em;
-      font-weight: 700;
-      line-height: 1.25;
-      margin: 0.55em 0 0.22em 0;
-    }
-
-    .vline.heading-2 {
-      font-size: 1.32em;
-      font-weight: 700;
-      line-height: 1.3;
-      margin: 0.45em 0 0.18em 0;
-    }
-
-    .vline.heading-3 {
-      font-size: 1.12em;
-      font-weight: 700;
-      line-height: 1.35;
-      margin: 0.35em 0 0.14em 0;
-    }
-
-    /* Subtle Fixed-Gutter Bullet & Numbered Lists (Zero Indentation Shift) */
-    .vline.list-bullet, .vline.list-enum {
-      padding-left: 1.35em;
-      position: relative;
-    }
-
-    .list-marker-gutter {
-      position: absolute;
-      left: 0.2em;
-      top: 0;
-      width: 1em;
-      text-align: center;
-      color: #475569;
-      font-weight: 600;
-      user-select: none;
-    }
-
-    /* Inline Typst Spans */
-    .t-run {
-      white-space: pre-wrap;
-    }
-
-    .t-bold { font-weight: 700; }
-    .t-italic { font-style: italic; }
-    .t-code {
-      font-family: var(--font-mono);
-      font-size: 0.88em;
-      background: #f1f5f9;
-      padding: 1px 4px;
-      border-radius: 3px;
-    }
-
-    .intersymbol {
-      font-family: var(--font-mono);
-      font-size: 10px !important;
-      color: #94a3b8;
-      padding: 0 2px;
-      border-radius: 3px;
-      background: rgba(148, 163, 184, 0.10);
-      margin-right: 2px;
-      vertical-align: middle;
-    }
-
-    /* Code Chips & Expanded Code: Isolated from Heading 22pt / Underline Styles! */
-    .code-chip, .src-expanded {
-      display: inline-flex !important;
-      align-items: center;
-      gap: 3px;
-      font-family: var(--font-mono) !important;
-      font-size: 11px !important;
-      line-height: 1.3 !important;
-      font-weight: 500 !important;
-      font-style: normal !important;
-      text-decoration: none !important;
-      color: var(--pill-text) !important;
-      background: var(--pill-bg);
-      border: 1px solid var(--pill-border);
-      border-radius: 4px;
-      padding: 1px 5px;
-      margin: 0 2px;
-      vertical-align: middle;
-      white-space: pre-wrap;
-    }
-
-    .code-chip:hover {
-      background: #e2e8f0;
-      border-color: #94a3b8;
-    }
-
-    .src-expanded {
-      background: #f8fafc;
-      border-color: #60a5fa;
-      box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.12);
-      color: #0f172a !important;
-    }
-
-    .chip-icon {
-      font-size: 10px;
-      color: #2563eb;
-      font-weight: 700;
-      cursor: pointer !important;
-      padding-right: 2px;
-      user-select: none;
-    }
-
-    .comment-chip {
-      background: #fefce8;
-      border-color: #fde047;
-      color: #854d0e !important;
-    }
-
-    .var-substituted {
-      border-bottom: 1px dashed rgba(37, 99, 235, 0.35);
-      padding: 0 1px;
-      border-radius: 2px;
-    }
-
-    .color-swatch {
-      display: inline-block;
-      width: 11px;
-      height: 11px;
-      border-radius: 3px;
-      border: 1px solid rgba(15, 23, 42, 0.28);
-      vertical-align: middle;
-      cursor: pointer !important;
-      margin: 0 2px;
-      transition: transform 0.1s;
-    }
-
-    .color-swatch:hover {
-      transform: scale(1.2);
-    }
-
-    .src-block-expanded {
-      font-family: var(--font-mono) !important;
-      font-size: 11.5px !important;
-      line-height: 1.45 !important;
-      font-weight: 400 !important;
-      font-style: normal !important;
-      background: #f8fafc;
-      border: 1px solid #cbd5e1;
-      border-radius: 6px;
-      padding: 6px 10px;
-      margin: 4px 0;
-      white-space: pre-wrap;
-      text-align: left !important;
-    }
-
-    /* Syntax Highlighting Colors */
-    .tok-kw { color: #7c3aed; font-weight: 600; }
-    .tok-fn { color: #2563eb; }
-    .tok-str { color: #059669; }
-    .tok-num { color: #d97706; }
-    .tok-sym { color: #64748b; }
-    .tok-math { color: #0d9488; }
-    .tok-unclosed {
-      color: #dc2626;
-      background: #fef2f2;
-      border-bottom: 1px dashed #ef4444;
-    }
-
-    /* Structural Containers: #align, #rect, #v, #line, #table */
-    .typ-container {
-      position: relative;
-      margin: 2px 0;
-    }
-
-    .typ-container-bar {
-      display: flex;
-      align-items: center;
-      justify-content: flex-start;
-      margin-bottom: 1px;
-      text-align: left !important;
-    }
-
-    .typ-vspace {
-      position: relative;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      width: 100%;
-      min-height: 12px;
-    }
-
-    .vspace-drag-handle {
-      opacity: 0.42;
-      font-size: 10px !important;
-      padding: 0 5px;
-      cursor: ns-resize !important;
-      user-select: none;
-      transition: opacity 0.12s, background 0.12s;
-    }
-
-    .typ-vspace:hover .vspace-drag-handle,
-    .vspace-drag-handle.dragging {
-      opacity: 1;
-      background: #dbeafe;
-      border-color: #60a5fa;
-      color: #1d4ed8 !important;
-    }
-
-    .typ-line-el {
-      display: inline-block;
-      vertical-align: middle;
-    }
-
-    /* Equations & Subtle Floating Live Preview Tooltip */
-    .math-wrapper {
-      position: relative;
-      display: inline-block;
-    }
-
-    .math-live-tooltip {
-      position: absolute;
-      bottom: calc(100% + 5px);
-      left: 50%;
-      transform: translateX(-50%);
-      background: #0f172a;
-      color: #f8fafc;
-      padding: 3px 8px;
-      border-radius: 5px;
-      font-family: "Libertinus Math", "Cambria Math", var(--font-serif);
-      font-size: 12.5px !important;
-      line-height: 1.3 !important;
-      font-style: normal !important;
-      font-weight: 400 !important;
-      text-decoration: none !important;
-      white-space: nowrap;
-      box-shadow: 0 4px 12px rgba(15, 23, 42, 0.18);
-      pointer-events: none;
-      z-index: 25;
-    }
-
-    .math-live-tooltip::after {
-      content: "";
-      position: absolute;
-      top: 100%;
-      left: 50%;
-      margin-left: -4px;
-      border-width: 4px;
-      border-style: solid;
-      border-color: #0f172a transparent transparent transparent;
-    }
-
-    .typ-math-rendered {
-      font-family: "Libertinus Math", "Cambria Math", "Latin Modern Math", var(--font-serif);
-      padding: 0 2px;
-      border-radius: 3px;
-    }
-
-    .typ-math-rendered:hover {
-      background: rgba(13, 148, 136, 0.08);
-    }
-
-    .typ-math-block {
-      display: block;
-      text-align: center;
-      margin: 0.45em 0;
-      font-size: 1.08em;
-    }
-
-    .m-frac {
-      display: inline-flex;
-      flex-direction: column;
-      align-items: center;
-      vertical-align: middle;
-      margin: 0 2px;
-      font-size: 0.9em;
-    }
-    .m-num {
-      border-bottom: 1px solid currentColor;
-      padding: 0 3px;
-      line-height: 1.1;
-    }
-    .m-den {
-      padding: 0 3px;
-      line-height: 1.1;
-    }
-
-    /* WYSIWYG Tables */
-    .typ-table {
-      border-collapse: collapse;
-      width: 100%;
-      margin: 6px 0;
-    }
-
-    .typ-table td {
-      border: 1px solid #cbd5e1;
-      padding: 6px 10px;
-      vertical-align: top;
-    }
-
-    .typ-table tr:first-child td {
-      background: #f8fafc;
-      font-weight: 600;
-    }
-
-    /* Visual Page Break Divider (8.5 x 11 Pagination) */
-    .page-break-divider {
-      margin: 28px -1in;
-      height: 28px;
-      background: var(--bg-canvas);
-      border-top: 1px solid #cbd5e1;
-      border-bottom: 1px solid #cbd5e1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      font-family: var(--font-mono);
-      font-size: 10px;
-      color: #64748b;
-      user-select: none;
-      box-shadow: inset 0 3px 6px rgba(15, 23, 42, 0.05);
-    }
-
-    /* Openable Debug Drawer */
-    .debug-drawer {
-      width: 380px;
-      height: 100%;
-      background: #0f172a;
-      color: #e2e8f0;
-      border-left: 1px solid #1e293b;
-      display: none;
-      flex-direction: column;
-      font-family: var(--font-mono);
-      font-size: 11.5px;
-      z-index: 25;
-    }
-
-    .debug-drawer.open {
-      display: flex;
-    }
-
-    .debug-header {
-      padding: 10px 12px;
-      border-bottom: 1px solid #1e293b;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      font-weight: 600;
-      font-size: 12px;
-    }
-
-    .debug-stats {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 6px;
-      padding: 8px 12px;
-      background: #1e293b;
-      font-size: 11px;
-    }
-
-    .stat-box {
-      background: #0f172a;
-      padding: 5px 8px;
-      border-radius: 4px;
-      border: 1px solid #334155;
-    }
-
-    .stat-label {
-      color: #94a3b8;
-      font-size: 9.5px;
-      text-transform: uppercase;
-    }
-
-    .stat-val {
-      color: #38bdf8;
-      font-weight: 600;
-      margin-top: 2px;
-    }
-
-    .debug-tabs {
-      display: flex;
-      border-bottom: 1px solid #1e293b;
-      background: #0f172a;
-    }
-
-    .debug-tab {
-      flex: 1;
-      background: transparent;
-      border: none;
-      border-bottom: 2px solid transparent;
-      color: #94a3b8;
-      padding: 8px 6px;
-      font-family: var(--font-mono);
-      font-size: 11px;
-      cursor: pointer;
-    }
-
-    .debug-tab:hover {
-      color: #f8fafc;
-      background: #1e293b;
-    }
-
-    .debug-tab.active {
-      color: #38bdf8;
-      border-bottom-color: #38bdf8;
-      background: rgba(56, 189, 248, 0.08);
-    }
-
-    .debug-body {
-      flex: 1;
-      overflow-y: auto;
-      padding: 10px 12px;
-    }
-
-    .debug-pane {
-      display: none;
-      white-space: pre-wrap;
-      word-break: break-all;
-      line-height: 1.45;
-    }
-
-    .debug-pane.active {
-      display: block;
-    }
-  </style>
-  </head>
-  <body>
-  <!-- Minimalist Top Toolbar -->
-  <header class="topbar">
-    <div class="topbar-left">
-      <div class="brand">
-        <span class="brand-dot"></span>
-        <span>Typst WYSIWYG</span>
-      </div>
-      <button class="tb-btn" data-action="bold" title="Bold (Cmd+B)"><b>B</b></button>
-      <button class="tb-btn" data-action="italic" title="Italic (Cmd+I)"><i>I</i></button>
-      <button class="tb-btn" data-action="underline" title="Underline (Cmd+U)"><u>U</u></button>
-      <button class="tb-btn" data-action="code" title="Inline Code (`code`)"><code>`c`</code></button>
-      <span class="tb-sep"></span>
-      <button class="tb-btn" data-action="heading" title="Heading (==)">H1/H2</button>
-      <button class="tb-btn" data-action="math" title="Inline Equation (Cmd+E)">$x^2$</button>
-      <button class="tb-btn" data-action="center" title="Center Align (#align(center)[...])">#align</button>
-      <button class="tb-btn" data-action="rect" title="Styled Box (#rect[...])">#rect</button>
-      <button class="tb-btn" data-action="table" title="WYSIWYG Table (#table(...))">#table</button>
-      <button class="tb-btn" data-action="pagebreak" title="Page Break (#pagebreak())">Page Break</button>
-    </div>
-
-    <div class="topbar-right">
-      <span id="perfBadge" class="perf-badge">0.3 ms</span>
-      <button class="tb-btn" id="btnExport" data-action="export" title="Download .typ">Export .typ</button>
-      <button class="tb-btn active" id="btnDebug" data-action="debug" title="Toggle Debug Inspector">Debug</button>
-    </div>
-  </header>
-
-  <!-- Main Workspace & Openable Debug Drawer -->
-  <div class="main-area">
-    <main class="workspace" id="workspace">
-      <div class="typst-page" id="typstPage" spellcheck="false">
-        <div class="page-content" id="pageContent"></div>
-        <div class="selection-layer" id="selectionLayer"></div>
-        <div class="caret-layer" id="caretLayer"></div>
-      </div>
-    </main>
-
-    <aside class="debug-drawer open" id="debugDrawer" aria-hidden="false">
-      <div class="debug-header">
-        <span>AST &amp; Bidirectional Cursor Inspector</span>
-        <button class="tb-btn" id="btnCloseDebug" style="color:#94a3b8;padding:2px 6px;">✕</button>
-      </div>
-      <div class="debug-stats">
-        <div class="stat-box">
-          <div class="stat-label">Cursors / Sel</div>
-          <div class="stat-val" id="dbgCaret">0</div>
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <title>
+            Typst WYSIWYG — Compartmentalized SDK &amp; Real WASM Typesetting
+            Engine
+        </title>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+        <link
+            href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&family=Libertinus+Math&family=Libertinus+Serif:ital,wght@0,400;0,600;0,700;1,400&display=swap"
+            rel="stylesheet"
+        />
+        <!-- Real @myriaddreamin/typst.ts WASM Compiler & Renderer Bundle -->
+        <script
+            type="module"
+            src="https://cdn.jsdelivr.net/npm/@myriaddreamin/typst.ts/dist/esm/contrib/all-in-one-lite.bundle.js"
+            id="typst-wasm-bundle"
+        ></script>
+    </head>
+    <body>
+        <!-- Top Toolbar with Menu Acceleration -->
+        <header class="topbar">
+            <div class="topbar-left">
+                <button
+                    class="tb-btn"
+                    id="btnToggleSidebar"
+                    title="Toggle Sidebar (Cmd+\)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <rect x="3" y="3" width="18" height="18" rx="2" />
+                        <line x1="9" y1="3" x2="9" y2="21" />
+                    </svg>
+                </button>
+                <div class="brand">
+                    <span class="brand-dot" id="wasmStatusDot"></span>
+                    <span>Typst</span>
+                    <span class="doc-filename" id="activeFileNameLabel"
+                        >/ main.typ</span
+                    >
+                </div>
+
+                <!-- Menu Accelerators -->
+                <div class="menu-wrap">
+                    <button class="tb-btn" data-menu-toggle="menuFile">
+                        File
+                    </button>
+                    <div class="dropdown-menu" id="menuFile">
+                        <button class="menu-item" data-action="open-folder">
+                            <span>Open Folder…</span
+                            ><span class="menu-kbd">⌘O</span>
+                        </button>
+                        <button class="menu-item" data-action="save-typ">
+                            <span>Save .typ</span
+                            ><span class="menu-kbd">⌘S</span>
+                        </button>
+                        <button class="menu-item" data-action="save-pdf-tab">
+                            <span>Compile PDF in New Tab</span
+                            ><span class="menu-kbd">⇧⌘S</span>
+                        </button>
+                        <div class="menu-divider"></div>
+                        <button class="menu-item" data-action="export-svg">
+                            <span>Export Typst SVG</span>
+                        </button>
+                        <button class="menu-item" data-action="export-png">
+                            <span>Export Typst PNG (2×)</span>
+                        </button>
+                        <button class="menu-item" data-action="export-html">
+                            <span>Export Compiled HTML</span>
+                        </button>
+                        <div class="menu-divider"></div>
+                        <button class="menu-item" data-action="print">
+                            <span>Print Typst Output</span
+                            ><span class="menu-kbd">⌘P</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="menu-wrap">
+                    <button class="tb-btn" data-menu-toggle="menuEdit">
+                        Edit
+                    </button>
+                    <div class="dropdown-menu" id="menuEdit">
+                        <button class="menu-item" data-action="undo">
+                            <span>Undo</span><span class="menu-kbd">⌘Z</span>
+                        </button>
+                        <button class="menu-item" data-action="redo">
+                            <span>Redo</span><span class="menu-kbd">⇧⌘Z</span>
+                        </button>
+                        <div class="menu-divider"></div>
+                        <button class="menu-item" data-action="select-all">
+                            <span>Select All (Context)</span
+                            ><span class="menu-kbd">⌘A</span>
+                        </button>
+                    </div>
+                </div>
+
+                <div class="menu-wrap">
+                    <button class="tb-btn" data-menu-toggle="menuInsert">
+                        Insert
+                    </button>
+                    <div class="dropdown-menu" id="menuInsert">
+                        <button class="menu-item" data-action="math">
+                            <span>Inline Equation</span
+                            ><span class="menu-kbd">⌘E</span>
+                        </button>
+                        <button class="menu-item" data-action="block-math">
+                            <span>Block Equation</span
+                            ><span class="menu-kbd">⇧⌘E</span>
+                        </button>
+                        <button class="menu-item" data-action="table">
+                            <span>Table (3×3)</span>
+                        </button>
+                        <button class="menu-item" data-action="rect">
+                            <span>Callout Box (#rect)</span>
+                        </button>
+                        <button class="menu-item" data-action="center">
+                            <span>Center Block (#align)</span>
+                        </button>
+                        <button class="menu-item" data-action="upload-image">
+                            <span>Image (#image)</span>
+                        </button>
+                        <button class="menu-item" data-action="pagebreak">
+                            <span>Page Break</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Center Minimal Icon Formatting Bar -->
+            <div class="topbar-center">
+                <button class="tb-btn" data-action="undo" title="Undo (Cmd+Z)">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M3 7v6h6" />
+                        <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="redo"
+                    title="Redo (Cmd+Shift+Z)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <path d="M21 7v6h-6" />
+                        <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7" />
+                    </svg>
+                </button>
+                <span class="tb-sep"></span>
+
+                <button
+                    class="tb-btn"
+                    data-action="heading1"
+                    title="Heading 1 (=)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <path d="M4 12h8" />
+                        <path d="M4 18V6" />
+                        <path d="M12 18V6" />
+                        <path d="m17 12 3-2v8" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="heading"
+                    title="Heading 2 (==)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <path d="M4 12h8" />
+                        <path d="M4 18V6" />
+                        <path d="M12 18V6" />
+                        <path d="M21 18h-4c0-4 4-3 4-6 0-1.5-2-2.5-4-1" />
+                    </svg>
+                </button>
+                <button class="tb-btn" data-action="bold" title="Bold (Cmd+B)">
+                    <svg viewBox="0 0 24 24">
+                        <path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" />
+                        <path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="italic"
+                    title="Italic (Cmd+I)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <line x1="19" y1="4" x2="10" y2="4" />
+                        <line x1="14" y1="20" x2="5" y2="20" />
+                        <line x1="15" y1="4" x2="9" y2="20" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="underline"
+                    title="Underline (Cmd+U)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <path d="M6 4v6a6 6 0 0 0 12 0V4" />
+                        <line x1="4" y1="20" x2="20" y2="20" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="code"
+                    title="Inline Code (`code`)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <polyline points="16 18 22 12 16 6" />
+                        <polyline points="8 6 2 12 8 18" />
+                    </svg>
+                </button>
+                <span class="tb-sep"></span>
+
+                <button
+                    class="tb-btn"
+                    data-action="bullet-list"
+                    title="Bullet List (-)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <line x1="8" y1="6" x2="21" y2="6" />
+                        <line x1="8" y1="12" x2="21" y2="12" />
+                        <line x1="8" y1="18" x2="21" y2="18" />
+                        <line x1="3" y1="6" x2="3.01" y2="6" />
+                        <line x1="3" y1="12" x2="3.01" y2="12" />
+                        <line x1="3" y1="18" x2="3.01" y2="18" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="center"
+                    title="Center Align (#align(center)[...])"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <line x1="21" y1="6" x2="3" y2="6" />
+                        <line x1="17" y1="12" x2="7" y2="12" />
+                        <line x1="19" y1="18" x2="5" y2="18" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="math"
+                    title="Equation ($...$, Cmd+E)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <path d="M18 4H6l6 8-6 8h12" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="table"
+                    title="Insert Table (#table)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <rect x="3" y="3" width="18" height="18" rx="2" />
+                        <line x1="3" y1="9" x2="21" y2="9" />
+                        <line x1="3" y1="15" x2="21" y2="15" />
+                        <line x1="9" y1="3" x2="9" y2="21" />
+                        <line x1="15" y1="3" x2="15" y2="21" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="rect"
+                    title="Styled Box (#rect)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <rect x="3" y="5" width="18" height="14" rx="3" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="upload-image"
+                    title="Insert Image (#image)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <rect x="3" y="3" width="18" height="18" rx="2" />
+                        <circle cx="8.5" cy="8.5" r="1.5" />
+                        <polyline points="21 15 16 10 5 21" />
+                    </svg>
+                </button>
+                <button
+                    class="tb-btn"
+                    data-action="pagebreak"
+                    title="Page Break (#pagebreak())"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <path d="M4 4h16v6H4z" />
+                        <line
+                            x1="2"
+                            y1="12"
+                            x2="22"
+                            y2="12"
+                            stroke-dasharray="2 2"
+                        />
+                        <path d="M4 14h16v6H4z" />
+                    </svg>
+                </button>
+            </div>
+
+            <!-- Right Status, Compiler Diagnostics, Export & Inspector Controls -->
+            <div class="topbar-right">
+                <span
+                    id="compilerBadge"
+                    class="compiler-badge"
+                    title="Typst.ts WASM Compiler Status"
+                    >WASM Loading…</span
+                >
+                <span
+                    id="zoomBadge"
+                    class="zoom-badge"
+                    title="Responsive Page Scale"
+                    >100%</span
+                >
+                <span id="perfBadge" class="perf-badge">0.2 ms</span>
+
+                <div class="menu-wrap">
+                    <button
+                        class="tb-btn"
+                        data-menu-toggle="menuExport"
+                        title="Export Compiled Typst Document"
+                    >
+                        <svg viewBox="0 0 24 24">
+                            <path
+                                d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"
+                            />
+                            <polyline points="7 10 12 15 17 10" />
+                            <line x1="12" y1="15" x2="12" y2="3" />
+                        </svg>
+                        <span>Export</span>
+                    </button>
+                    <div class="dropdown-menu align-right" id="menuExport">
+                        <button class="menu-item" data-action="save-pdf-tab">
+                            <span>Open Compiled PDF in New Tab</span
+                            ><span class="menu-kbd">⇧⌘S</span>
+                        </button>
+                        <button class="menu-item" data-action="save-typ">
+                            <span>Download .typ</span
+                            ><span class="menu-kbd">⌘S</span>
+                        </button>
+                        <button class="menu-item" data-action="export-svg">
+                            <span>Export Typst SVG Vector</span>
+                        </button>
+                        <button class="menu-item" data-action="export-png">
+                            <span>Export Typst PNG (2×)</span>
+                        </button>
+                        <button class="menu-item" data-action="export-html">
+                            <span>Export Compiled HTML</span>
+                        </button>
+                    </div>
+                </div>
+
+                <button
+                    class="tb-btn"
+                    data-action="print"
+                    title="Print Typst Document (Cmd+P)"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <polyline points="6 9 6 2 18 2 18 9" />
+                        <path
+                            d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"
+                        />
+                        <rect x="6" y="14" width="12" height="8" />
+                    </svg>
+                </button>
+
+                <button
+                    class="tb-btn"
+                    id="btnDebug"
+                    data-action="debug"
+                    title="Toggle AST &amp; Compiler Diagnostics Inspector"
+                >
+                    <svg viewBox="0 0 24 24">
+                        <circle cx="12" cy="12" r="3" />
+                        <path
+                            d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"
+                        />
+                    </svg>
+                </button>
+            </div>
+        </header>
+
+        <!-- Main Workspace, Toggleable Sidebar & Debug Drawer -->
+        <div class="main-area">
+            <!-- Left Sidebar: Closed by Default -->
+            <aside class="left-sidebar" id="leftSidebar" aria-hidden="true">
+                <div class="sidebar-tabs">
+                    <button class="sidebar-tab active" data-side-tab="thumbs">
+                        Pages
+                    </button>
+                    <button class="sidebar-tab" data-side-tab="outline">
+                        Outline
+                    </button>
+                    <button class="sidebar-tab" data-side-tab="files">
+                        Files
+                    </button>
+                    <button class="sidebar-tab" data-side-tab="packages">
+                        Universe
+                    </button>
+                </div>
+
+                <div class="sidebar-pane active" id="sidePane-thumbs"></div>
+                <div class="sidebar-pane" id="sidePane-outline"></div>
+
+                <div class="sidebar-pane" id="sidePane-files">
+                    <div class="side-section-header">
+                        <span>Workspace Files</span>
+                        <div style="display: flex; gap: 4px">
+                            <button
+                                class="side-btn"
+                                id="btnSideOpenFolder"
+                                title="Open Local Folder (Recursive)"
+                            >
+                                Folder
+                            </button>
+                            <button
+                                class="side-btn"
+                                id="btnSideUploadFile"
+                                title="Upload File"
+                            >
+                                Upload
+                            </button>
+                            <button
+                                class="side-btn"
+                                id="btnSideNewFile"
+                                title="New .typ File"
+                            >
+                                + New
+                            </button>
+                        </div>
+                    </div>
+                    <div id="fileTreeList"></div>
+                </div>
+
+                <div class="sidebar-pane" id="sidePane-packages">
+                    <div class="side-section-header">
+                        <span>Typst Universe Registry</span>
+                        <button
+                            class="side-btn"
+                            id="btnRefreshUniverse"
+                            title="Query packages.typst.org/preview/index.json"
+                        >
+                            Sync
+                        </button>
+                    </div>
+                    <div class="pkg-input-row">
+                        <input
+                            type="text"
+                            class="pkg-input"
+                            id="pkgSearchInput"
+                            placeholder="Search @preview/ packages…"
+                        />
+                    </div>
+                    <div
+                        id="pkgRegistryStatus"
+                        style="font-size: 11px; color: var(--text-faint)"
+                    >
+                        Querying packages.typst.org…
+                    </div>
+                    <div id="pkgInstalledList"></div>
+                </div>
+            </aside>
+
+            <!-- Main Scaled Page Canvas -->
+            <main class="workspace" id="workspace">
+                <div class="page-scale-stage" id="pageScaleStage">
+                    <div class="typst-page" id="typstPage" spellcheck="false">
+                        <div class="page-content" id="pageContent"></div>
+                        <div class="selection-layer" id="selectionLayer"></div>
+                        <div class="caret-layer" id="caretLayer"></div>
+                    </div>
+                </div>
+            </main>
+
+            <!-- Debug Inspector Drawer (With Real Compiler Diagnostics Tab) -->
+            <aside class="debug-drawer" id="debugDrawer" aria-hidden="true">
+                <div class="debug-header">
+                    <span>AST, Bidirectional Cursor &amp; WASM Diagnostics</span>
+                    <button
+                        class="tb-btn"
+                        id="btnCloseDebug"
+                        style="color: #94a3b8; padding: 2px 6px"
+                    >
+                        ✕
+                    </button>
+                </div>
+                <div class="debug-stats">
+                    <div class="stat-box">
+                        <div class="stat-label">Cursors / Sel</div>
+                        <div class="stat-val" id="dbgCaret">0</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">Visual Line</div>
+                        <div class="stat-val" id="dbgVLine">0 / 0</div>
+                    </div>
+                    <div class="stat-box">
+                        <div class="stat-label">AST / WASM</div>
+                        <div class="stat-val" id="dbgTime">0.0 ms</div>
+                    </div>
+                </div>
+                <div class="debug-tabs">
+                    <button
+                        type="button"
+                        class="debug-tab active"
+                        data-debug-tab="inter"
+                    >
+                        Intermediate
+                    </button>
+                    <button
+                        type="button"
+                        class="debug-tab"
+                        data-debug-tab="diagnostics"
+                    >
+                        Diagnostics
+                    </button>
+                    <button
+                        type="button"
+                        class="debug-tab"
+                        data-debug-tab="heals"
+                    >
+                        Heals &amp; Scope
+                    </button>
+                    <button
+                        type="button"
+                        class="debug-tab"
+                        data-debug-tab="segments"
+                    >
+                        AST &amp; VLines
+                    </button>
+                </div>
+                <div class="debug-body">
+                    <div class="debug-pane active" id="dbgPane-inter"></div>
+                    <div class="debug-pane" id="dbgPane-diagnostics"></div>
+                    <div class="debug-pane" id="dbgPane-heals"></div>
+                    <div class="debug-pane" id="dbgPane-segments"></div>
+                </div>
+            </aside>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">Visual Line</div>
-          <div class="stat-val" id="dbgVLine">0 / 0</div>
+
+        <!-- Context-Aware Compiler & Symbol Completion Menu -->
+        <div class="lsp-popup" id="lspPopup"></div>
+
+        <!-- Table Corner Context Menu -->
+        <div class="table-context-menu" id="tableContextMenu">
+            <div class="ctx-item">
+                <span>Add</span>
+                <span>▸</span>
+                <div class="ctx-submenu">
+                    <div class="ctx-item">
+                        <span>Column</span>
+                        <span>▸</span>
+                        <div class="ctx-submenu">
+                            <div class="ctx-item" data-tbl-op="add-col-before">
+                                Add Column Left
+                            </div>
+                            <div class="ctx-item" data-tbl-op="add-col-after">
+                                Add Column Right
+                            </div>
+                        </div>
+                    </div>
+                    <div class="ctx-item">
+                        <span>Row</span>
+                        <span>▸</span>
+                        <div class="ctx-submenu">
+                            <div class="ctx-item" data-tbl-op="add-row-above">
+                                Add Row Above
+                            </div>
+                            <div class="ctx-item" data-tbl-op="add-row-below">
+                                Add Row Below
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="ctx-item">
+                <span>Remove</span>
+                <span>▸</span>
+                <div class="ctx-submenu">
+                    <div class="ctx-item" data-tbl-op="remove-col">
+                        Remove Column
+                    </div>
+                    <div class="ctx-item" data-tbl-op="remove-row">
+                        Remove Row
+                    </div>
+                </div>
+            </div>
         </div>
-        <div class="stat-box">
-          <div class="stat-label">AST Compile</div>
-          <div class="stat-val" id="dbgTime">0.0 ms</div>
+
+        <!-- Pasted Image Name Prompt Modal -->
+        <div class="modal-backdrop" id="imagePasteModal">
+            <div class="modal-card">
+                <div class="modal-title">Upload Image to Workspace</div>
+                <div
+                    style="
+                        font-size: 12px;
+                        color: var(--text-muted);
+                        margin-bottom: 8px;
+                    "
+                >
+                    Enter a file name for the pasted image:
+                </div>
+                <input
+                    type="text"
+                    class="modal-input"
+                    id="imagePasteNameInput"
+                    value=""
+                />
+                <div class="modal-actions">
+                    <button class="side-btn" id="btnCancelImagePaste">
+                        Cancel
+                    </button>
+                    <button
+                        class="side-btn"
+                        id="btnConfirmImagePaste"
+                        style="
+                            background: #191919;
+                            color: #fff;
+                            border-color: #191919;
+                        "
+                    >
+                        Insert #image
+                    </button>
+                </div>
+            </div>
         </div>
-      </div>
-      <div class="debug-tabs">
-        <button type="button" class="debug-tab active" data-debug-tab="inter">Intermediate Typst</button>
-        <button type="button" class="debug-tab" data-debug-tab="heals">Heals &amp; Scope</button>
-        <button type="button" class="debug-tab" data-debug-tab="segments">AST &amp; VLines</button>
-      </div>
-      <div class="debug-body">
-        <div class="debug-pane active" id="dbgPane-inter"></div>
-        <div class="debug-pane" id="dbgPane-heals"></div>
-        <div class="debug-pane" id="dbgPane-segments"></div>
-      </div>
-    </aside>
-  </div>
 
-  <textarea id="hiddenInput" class="hidden-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false"></textarea>
-  <input type="color" id="colorPickerInput" style="position:fixed;opacity:0;pointer-events:none;width:1px;height:1px;top:0;left:0;" />
-
-  <script>
-  (function () {
-    "use strict";
-
-    /*************************************************************************
-     * 1. DEFAULT INITIAL TYPST DOCUMENT
-     *************************************************************************/
-    var INITIAL_TYPST_SOURCE = [
-      '// Click any ⟨/⟩ chip to edit parameters, swatch to pick color, or drag #v(...) up/down',
-      '#let author = "Jane Doe"',
-      '#let year = 2026',
-      '#let col = rgb("#1D5942")',
-      '#align(center)[',
-      '  #v(6pt)',
-      '  #text(size: 10pt, style: "italic")[#author — #year]',
-      '  #v(-3pt)',
-      '  #text(size: 22pt)[#underline(stroke: 2pt + col.transparentize(70%), offset: 4pt)[SOCI254 Quiz 2 Review]]',
-      '  #v(-5pt)',
-      '  #text(size: 13pt, style: "italic")[Marx, Weber, Mosca, Gramsci, Schumpeter, Lipset]',
-      '  #v(8pt)',
-      '  #line(length: 24%, stroke: 0.6pt)',
-      '  #v(14pt)',
-      ']',
-      '',
-      '== Theorists & Core Concepts',
-      '- Press Enter at the end of a bullet to create a new bullet automatically',
-      '- Double-click any word or triple-click a paragraph to select',
-      '',
-      '#table(columns: 3, [Theorist], [Concept], [Formula / Law], [Karl Marx], [Surplus Value], [$s / v = (L - V) / V$], [Max Weber], [Iron Cage], [$R = f(B, C)$])',
-      '',
-      '#rect(fill: rgb("#f0fdf4"), stroke: 1pt + col, inset: 10pt, radius: 5pt)[',
-      '  *Zero Layout Shift*: Clicking inside styled text edits the text directly. Click the `⟨/⟩` chip to edit its code parameters, or use `Cmd+B`, `Cmd+I`, `Cmd+U`, `Cmd+E`, and `Cmd+Click` for multiple cursors.',
-      ']'
-    ].join('\n');
-
-    function escapeHtml(str) {
-      return String(str)
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;');
-    }
-
-    function rgbToHex(r, g, b) {
-      var toHex = function(n) {
-        var h = Math.max(0, Math.min(255, Math.round(n || 0))).toString(16);
-        return h.length === 1 ? '0' + h : h;
-      };
-      return '#' + toHex(r) + toHex(g) + toHex(b);
-    }
-
-    /*************************************************************************
-     * 2. SCOPE & EXPRESSION EVALUATOR (#let variables, functions, rgb(), etc.)
-     *************************************************************************/
-    var TypstScopeEvaluator = {
-      createScope: function() {
-        return {
-          vars: {
-            black: { type: 'color', r: 15, g: 23, b: 42, a: 1, hex: '#0f172a', css: 'rgb(15, 23, 42)' },
-            white: { type: 'color', r: 255, g: 255, b: 255, a: 1, hex: '#ffffff', css: 'rgb(255, 255, 255)' },
-            red:   { type: 'color', r: 220, g: 38, b: 38, a: 1, hex: '#dc2626', css: 'rgb(220, 38, 38)' },
-            blue:  { type: 'color', r: 37, g: 99, b: 235, a: 1, hex: '#2563eb', css: 'rgb(37, 99, 235)' },
-            green: { type: 'color', r: 22, g: 163, b: 74, a: 1, hex: '#16a34a', css: 'rgb(22, 163, 74)' },
-            gray:  { type: 'color', r: 100, g: 116, b: 139, a: 1, hex: '#64748b', css: 'rgb(100, 116, 139)' }
-          },
-          fns: {}
-        };
-      },
-
-      parseHexColor: function(hex) {
-        var clean = hex.replace(/^#/, '').trim();
-        var r = 15, g = 23, b = 42, a = 1;
-        if (clean.length === 3) {
-          r = parseInt(clean[0] + clean[0], 16);
-          g = parseInt(clean[1] + clean[1], 16);
-          b = parseInt(clean[2] + clean[2], 16);
-        } else if (clean.length >= 6) {
-          r = parseInt(clean.slice(0, 2), 16);
-          g = parseInt(clean.slice(2, 4), 16);
-          b = parseInt(clean.slice(4, 6), 16);
-          if (clean.length === 8) {
-            a = +(parseInt(clean.slice(6, 8), 16) / 255).toFixed(2);
-          }
-        }
-        r = isNaN(r) ? 0 : r;
-        g = isNaN(g) ? 0 : g;
-        b = isNaN(b) ? 0 : b;
-        a = isNaN(a) ? 1 : a;
-        return {
-          type: 'color',
-          r: r, g: g, b: b, a: a,
-          hex: rgbToHex(r, g, b),
-          css: a < 1 ? 'rgba(' + r + ', ' + g + ', ' + b + ', ' + a + ')' : 'rgb(' + r + ', ' + g + ', ' + b + ')'
-        };
-      },
-
-      evalExpr: function(rawExpr, scope) {
-        if (!rawExpr) return { type: 'string', value: '', css: '' };
-        var expr = rawExpr.trim();
-
-        var methodMatch = expr.match(/^(.+?)\.(transparentize|lighten|darken|opacify)\(\s*([^)]+)\s*\)$/);
-        if (methodMatch) {
-          var baseVal = this.evalExpr(methodMatch[1], scope);
-          var method = methodMatch[2];
-          var argRaw = parseFloat(methodMatch[3]);
-          var ratio = isNaN(argRaw) ? 0 : Math.max(0, Math.min(100, argRaw)) / 100;
-          if (baseVal && baseVal.type === 'color') {
-            var r = baseVal.r, g = baseVal.g, b = baseVal.b, a = baseVal.a;
-            if (method === 'transparentize') a = +(Math.max(0, a * (1 - ratio))).toFixed(3);
-            else if (method === 'opacify') a = +(Math.min(1, a + (1 - a) * ratio)).toFixed(3);
-            else if (method === 'lighten') {
-              r = Math.round(r + (255 - r) * ratio);
-              g = Math.round(g + (255 - g) * ratio);
-              b = Math.round(b + (255 - b) * ratio);
-            } else if (method === 'darken') {
-              r = Math.round(r * (1 - ratio));
-              g = Math.round(g * (1 - ratio));
-              b = Math.round(b * (1 - ratio));
-            }
-            return {
-              type: 'color',
-              r: r, g: g, b: b, a: a,
-              hex: rgbToHex(r, g, b),
-              css: a < 1 ? 'rgba(' + r + ', ' + g + ', ' + b + ', ' + a + ')' : 'rgb(' + r + ', ' + g + ', ' + b + ')'
-            };
-          }
-        }
-
-        var rgbHexMatch = expr.match(/^rgb\(\s*["']([^"']+)["']\s*\)$/);
-        if (rgbHexMatch) return this.parseHexColor(rgbHexMatch[1]);
-
-        if (expr.indexOf('+') !== -1 && !/^["']/.test(expr)) {
-          var parts = expr.split('+');
-          var thickness = '1pt';
-          var colorCss = '#0f172a';
-          for (var i = 0; i < parts.length; i++) {
-            var p = parts[i].trim();
-            if (/^-?\d+(?:\.\d+)?(?:pt|px|em|mm|cm)$/.test(p)) thickness = p;
-            else {
-              var ev = this.evalExpr(p, scope);
-              if (ev && ev.type === 'color') colorCss = ev.css;
-            }
-          }
-          return { type: 'stroke', thickness: thickness, color: colorCss, css: thickness + ' solid ' + colorCss };
-        }
-
-        if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) {
-          var s = expr.slice(1, -1);
-          return { type: 'string', value: s, css: s };
-        }
-
-        var cleanIdent = expr.replace(/^#/, '');
-        if (scope && scope.vars && Object.prototype.hasOwnProperty.call(scope.vars, cleanIdent)) {
-          return scope.vars[cleanIdent];
-        }
-
-        if (/^-?\d+(?:\.\d+)?(?:pt|px|em|%|mm|cm|in)?$/.test(expr)) {
-          return { type: 'length', value: expr, css: expr };
-        }
-
-        return { type: 'raw', value: expr, css: expr };
-      },
-
-      parseArgsAndCells: function(argsStr, argsStartOffset, scope) {
-        var result = { _pos: [], _cells: [] };
-        if (!argsStr || !argsStr.trim()) return result;
-
-        var items = [];
-        var depthParen = 0, depthBracket = 0, depthBrace = 0, inQuote = null;
-        var itemStart = 0;
-
-        for (var i = 0; i < argsStr.length; i++) {
-          var ch = argsStr[i];
-          if (inQuote) {
-            if (ch === '\\') { i++; continue; }
-            if (ch === inQuote) inQuote = null;
-          } else if (ch === '"' || ch === "'") {
-            inQuote = ch;
-          } else if (ch === '(') depthParen++;
-          else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
-          else if (ch === '[') depthBracket++;
-          else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
-          else if (ch === '{') depthBrace++;
-          else if (ch === '}') depthBrace = Math.max(0, depthBrace - 1);
-          else if (ch === ',' && depthParen === 0 && depthBracket === 0 && depthBrace === 0) {
-            items.push({ raw: argsStr.slice(itemStart, i), relStart: itemStart, relEnd: i });
-            itemStart = i + 1;
-          }
-        }
-        if (itemStart <= argsStr.length) {
-          var tail = argsStr.slice(itemStart);
-          if (tail.trim()) items.push({ raw: tail, relStart: itemStart, relEnd: argsStr.length });
-        }
-
-        for (var j = 0; j < items.length; j++) {
-          var it = items[j];
-          var trimmed = it.raw.trim();
-          var leadWs = it.raw.indexOf(trimmed);
-          var absStart = argsStartOffset + it.relStart + leadWs;
-          var absEnd = absStart + trimmed.length;
-
-          // Content block cell [ ... ] (used in #table)
-          if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
-            result._cells.push({
-              openBracket: absStart,
-              bodyStart: absStart + 1,
-              bodyEnd: absEnd - 1,
-              closeBracket: absEnd
-            });
-            continue;
-          }
-
-          // Check top-level colon for named argument
-          var colonIdx = -1;
-          var dp = 0, db = 0, q = null;
-          for (var k = 0; k < trimmed.length; k++) {
-            var c = trimmed[k];
-            if (q) {
-              if (c === '\\') { k++; continue; }
-              if (c === q) q = null;
-            } else if (c === '"' || c === "'") q = c;
-            else if (c === '(') dp++;
-            else if (c === ')') dp = Math.max(0, dp - 1);
-            else if (c === '[') db++;
-            else if (c === ']') db = Math.max(0, db - 1);
-            else if (c === ':' && dp === 0 && db === 0) {
-              colonIdx = k;
-              break;
-            }
-          }
-
-          if (colonIdx !== -1) {
-            var key = trimmed.slice(0, colonIdx).trim();
-            var valRaw = trimmed.slice(colonIdx + 1).trim();
-            result[key] = this.evalExpr(valRaw, scope);
-            result[key + '_raw'] = valRaw;
-          } else {
-            result._pos.push(this.evalExpr(trimmed, scope));
-          }
-        }
-        return result;
-      }
-    };
-
-    /*************************************************************************
-     * 3. MATH RENDERER ($...$)
-     *************************************************************************/
-    var TypstMathRenderer = {
-      symbols: {
-        'alpha': 'α', 'beta': 'β', 'gamma': 'γ', 'delta': 'δ', 'epsilon': 'ε',
-        'theta': 'θ', 'lambda': 'λ', 'mu': 'μ', 'pi': 'π', 'sigma': 'σ',
-        'tau': 'τ', 'phi': 'φ', 'omega': 'ω', 'Delta': 'Δ', 'Sigma': 'Σ',
-        'Omega': 'Ω', 'sum': '∑', 'prod': '∏', 'integral': '∫', 'infty': '∞',
-        'approx': '≈', 'neq': '≠', 'leq': '≤', 'geq': '≥', 'times': '×',
-        'cdot': '·', 'pm': '±', 'to': '→', 'Rightarrow': '⇒', 'in': '∈'
-      },
-
-      renderMathToHtml: function(mathSrc) {
-        var s = mathSrc.trim();
-        if (!s) return '<span style="color:#94a3b8">∅</span>';
-        var html = escapeHtml(s);
-
-        html = html.replace(/\(([^()]+)\)\s*\/\s*\(([^()]+)\)/g, '<span class="m-frac"><span class="m-num">$1</span><span class="m-den">$2</span></span>');
-        html = html.replace(/\(([^()]+)\)\s*\/\s*([a-zA-Z0-9]+)/g, '<span class="m-frac"><span class="m-num">$1</span><span class="m-den">$2</span></span>');
-        html = html.replace(/\b([a-zA-Z0-9]+)\s*\/\s*([a-zA-Z0-9]+)\b/g, '<span class="m-frac"><span class="m-num">$1</span><span class="m-den">$2</span></span>');
-
-        html = html.replace(/\^\(([^()]+)\)/g, '<sup>$1</sup>');
-        html = html.replace(/\^([a-zA-Z0-9+\-]+)/g, '<sup>$1</sup>');
-        html = html.replace(/_\(([^()]+)\)/g, '<sub>$1</sub>');
-        html = html.replace(/_([a-zA-Z0-9+\-]+)/g, '<sub>$1</sub>');
-
-        var symMap = this.symbols;
-        html = html.replace(/\b([a-zA-Z]+)\b/g, function(full, word) {
-          return symMap[word] ? symMap[word] : full;
-        });
-
-        return html;
-      }
-    };
-
-    /*************************************************************************
-     * 4. BALANCED AST SCANNER & BIDIRECTIONAL TRANSPILER
-     *************************************************************************/
-    var TypstBidirectionalTranspiler = {
-      // Balances (), [], {} with full string/escape/comment awareness
-      findBalancedClose: function(src, openIdx, openChar, closeChar, maxEnd) {
-        var limit = maxEnd !== undefined ? maxEnd : src.length;
-        var depth = 0;
-        var inQuote = null;
-        for (var i = openIdx; i < limit; i++) {
-          var ch = src[i];
-          if (inQuote) {
-            if (ch === '\\') { i++; continue; }
-            if (ch === inQuote) inQuote = null;
-          } else {
-            if (ch === '/' && src[i + 1] === '/') {
-              var nl = src.indexOf('\n', i + 2);
-              if (nl === -1 || nl >= limit) break;
-              i = nl;
-              continue;
-            }
-            if (ch === '"' || ch === "'") {
-              inQuote = ch;
-            } else if (ch === openChar) {
-              depth++;
-            } else if (ch === closeChar) {
-              depth--;
-              if (depth === 0) return i;
-            }
-          }
-        }
-        return -1;
-      },
-
-      // Scans a complete multi-line #let / #show / #set / #import / #context statement balancing (), [], {}
-      scanCodeStatementEnd: function(src, startPos, rangeEnd) {
-        var depthParen = 0, depthBracket = 0, depthBrace = 0;
-        var inQuote = null;
-        var i = startPos;
-
-        while (i < rangeEnd) {
-          var ch = src[i];
-          if (inQuote) {
-            if (ch === '\\') { i += 2; continue; }
-            if (ch === inQuote) inQuote = null;
-            i++;
-            continue;
-          }
-          if (ch === '/' && src[i + 1] === '/') {
-            var nl = src.indexOf('\n', i + 2);
-            i = (nl === -1 || nl > rangeEnd) ? rangeEnd : nl;
-            continue;
-          }
-          if (ch === '"' || ch === "'") {
-            inQuote = ch;
-          } else if (ch === '(') depthParen++;
-          else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
-          else if (ch === '[') depthBracket++;
-          else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
-          else if (ch === '{') depthBrace++;
-          else if (ch === '}') depthBrace = Math.max(0, depthBrace - 1);
-          else if (ch === '\n' && depthParen === 0 && depthBracket === 0 && depthBrace === 0) {
-            return i;
-          }
-          i++;
-        }
-        return rangeEnd;
-      },
-
-      // Matches #func(args)[body] or #func[body] or #func(args)
-      matchFunctionCallAt: function(src, pos, rangeEnd) {
-        var limit = rangeEnd !== undefined ? rangeEnd : src.length;
-        var sub = src.slice(pos, limit);
-        var m = sub.match(/^#([a-zA-Z_][a-zA-Z0-9_-]*)/);
-        if (!m) return null;
-
-        var fnName = m[1];
-        var cur = pos + m[0].length;
-        var argsStart = -1, argsEnd = -1, argsStr = '';
-        var healedParen = false;
-
-        if (cur < limit && src[cur] === '(') {
-          argsStart = cur;
-          var closeParen = this.findBalancedClose(src, cur, '(', ')', limit);
-          if (closeParen === -1) {
-            // Heal unclosed paren at end of line
-            var lineEnd = src.indexOf('\n', cur);
-            if (lineEnd === -1 || lineEnd > limit) lineEnd = limit;
-            argsEnd = lineEnd;
-            argsStr = src.slice(argsStart + 1, lineEnd);
-            cur = lineEnd;
-            healedParen = true;
-          } else {
-            argsEnd = closeParen + 1;
-            argsStr = src.slice(argsStart + 1, closeParen);
-            cur = argsEnd;
-          }
-        }
-
-        var wsCursor = cur;
-        while (wsCursor < limit && (src[wsCursor] === ' ' || src[wsCursor] === '\t')) wsCursor++;
-
-        var bodyStart = -1, bodyEnd = -1, hasBody = false, healedBracket = false;
-        if (wsCursor < limit && src[wsCursor] === '[') {
-          var closeBracket = this.findBalancedClose(src, wsCursor, '[', ']', limit);
-          hasBody = true;
-          bodyStart = wsCursor + 1;
-          if (closeBracket !== -1) {
-            bodyEnd = closeBracket;
-            cur = closeBracket + 1;
-          } else {
-            bodyEnd = limit;
-            cur = limit;
-            healedBracket = true;
-          }
-        }
-
-        return {
-          fnName: fnName,
-          callStart: pos,
-          argsStart: argsStart,
-          argsEnd: argsEnd,
-          headerEnd: hasBody ? bodyStart : cur,
-          argsStr: argsStr,
-          hasArgs: argsStart !== -1,
-          hasBody: hasBody,
-          bodyStart: bodyStart,
-          bodyEnd: bodyEnd,
-          callEnd: cur,
-          healed: healedParen || healedBracket
-        };
-      },
-
-      compile: function(rawSource) {
-        var t0 = performance.now();
-        var scope = TypstScopeEvaluator.createScope();
-        var heals = [];
-        var intermediateParts = [];
-
-        var astNodes = this.parseBlockRange(rawSource, 0, rawSource.length, scope, heals, intermediateParts);
-        var elapsedMs = +(performance.now() - t0).toFixed(2);
-
-        return {
-          astNodes: astNodes,
-          scope: scope,
-          heals: heals,
-          intermediateTypst: intermediateParts.join('\n'),
-          elapsedMs: elapsedMs
-        };
-      },
-
-      parseBlockRange: function(src, rangeStart, rangeEnd, scope, heals, intermediateParts) {
-        var nodes = [];
-        var pos = rangeStart;
-
-        while (pos < rangeEnd) {
-          if (src[pos] === '\n') {
-            nodes.push({ type: 'empty-line', start: pos, end: pos + 1 });
-            if (intermediateParts) intermediateParts.push('');
-            pos += 1;
-            continue;
-          }
-
-          var nextNl = src.indexOf('\n', pos);
-          var lineEnd = (nextNl === -1 || nextNl > rangeEnd) ? rangeEnd : nextNl;
-          var lineRaw = src.slice(pos, lineEnd);
-          var trimmedLead = lineRaw.match(/^(\s*)/)[1].length;
-          var contentPos = pos + trimmedLead;
-          var trimmedLine = lineRaw.slice(trimmedLead);
-
-          // 1. Line Comment // ... or Block Comment /* ... */
-          if (trimmedLine.startsWith('//')) {
-            nodes.push({
-              type: 'comment-line',
-              start: pos,
-              callStart: contentPos,
-              end: lineEnd,
-              raw: lineRaw
-            });
-            if (intermediateParts) intermediateParts.push(lineRaw);
-            pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-            continue;
-          }
-
-          if (trimmedLine.startsWith('/*')) {
-            var closeComm = src.indexOf('*/', contentPos + 2);
-            var commEnd = (closeComm !== -1 && closeComm + 2 <= rangeEnd) ? closeComm + 2 : rangeEnd;
-            nodes.push({
-              type: 'comment-line',
-              start: pos,
-              callStart: contentPos,
-              end: commEnd,
-              raw: src.slice(pos, commEnd)
-            });
-            pos = commEnd < rangeEnd && src[commEnd] === '\n' ? commEnd + 1 : commEnd;
-            continue;
-          }
-
-          // 2. Fenced Code Block ```
-          if (trimmedLine.startsWith('```')) {
-            var closeFenceIdx = src.indexOf('```', contentPos + 3);
-            var blockEnd = rangeEnd;
-            var isHealed = false;
-            if (closeFenceIdx !== -1 && closeFenceIdx < rangeEnd) {
-              var afterFenceNl = src.indexOf('\n', closeFenceIdx + 3);
-              blockEnd = (afterFenceNl === -1 || afterFenceNl > rangeEnd) ? rangeEnd : afterFenceNl;
-            } else {
-              isHealed = true;
-              heals.push({ type: 'unclosed-codeblock', at: contentPos, fix: 'Appended closing ```' });
-            }
-            nodes.push({
-              type: 'codeblock',
-              start: pos,
-              end: blockEnd,
-              raw: src.slice(pos, blockEnd),
-              healed: isHealed
-            });
-            if (intermediateParts) intermediateParts.push(src.slice(pos, blockEnd) + (isHealed ? '\n```' : ''));
-            pos = blockEnd < rangeEnd && src[blockEnd] === '\n' ? blockEnd + 1 : blockEnd;
-            continue;
-          }
-
-          // 3. Statements & Functions starting with '#'
-          if (trimmedLine.startsWith('#')) {
-            // 3a. Multi-line or single-line #let / #show / #set / #import / #context
-            if (/^#(let|show|set|import|include|context)\b/.test(trimmedLine)) {
-              var stmtEnd = this.scanCodeStatementEnd(src, contentPos, rangeEnd);
-              var stmtRaw = src.slice(pos, stmtEnd);
-              var stmtTrim = src.slice(contentPos, stmtEnd);
-
-              // Evaluate #let var = expr OR #let fn(...) = ...
-              var letVarMatch = stmtTrim.match(/^#let\s+([a-zA-Z_][a-zA-Z0-9_-]*)\s*=\s*([\s\S]+)$/);
-              var evalVal = null;
-              var varName = null;
-              if (letVarMatch) {
-                varName = letVarMatch[1];
-                evalVal = TypstScopeEvaluator.evalExpr(letVarMatch[2].trim(), scope);
-                scope.vars[varName] = evalVal;
-              } else {
-                var letFnMatch = stmtTrim.match(/^#let\s+([a-zA-Z_][a-zA-Z0-9_-]*)\(([^)]*)\)\s*=\s*([\s\S]+)$/);
-                if (letFnMatch) {
-                  varName = letFnMatch[1];
-                  scope.fns[varName] = { params: letFnMatch[2], body: letFnMatch[3].trim() };
-                }
-              }
-
-              nodes.push({
-                type: 'directive',
-                varName: varName,
-                evalValue: evalVal,
-                start: pos,
-                callStart: contentPos,
-                end: stmtEnd,
-                raw: stmtRaw
-              });
-              if (intermediateParts) intermediateParts.push(stmtRaw);
-              pos = stmtEnd < rangeEnd && src[stmtEnd] === '\n' ? stmtEnd + 1 : stmtEnd;
-              continue;
-            }
-
-            // 3b. Block functions: #align, #rect, #showybox, #block, #table, #v, #line, #pagebreak
-            var fnCall = this.matchFunctionCallAt(src, contentPos, rangeEnd);
-            if (fnCall) {
-              var fn = fnCall.fnName;
-              var parsedArgs = TypstScopeEvaluator.parseArgsAndCells(fnCall.argsStr, fnCall.argsStart + 1, scope);
-
-              if (fn === 'pagebreak') {
-                nodes.push({
-                  type: 'pagebreak',
-                  start: pos,
-                  callStart: fnCall.callStart,
-                  end: lineEnd,
-                  raw: lineRaw.trim()
-                });
-                if (intermediateParts) intermediateParts.push('#pagebreak()');
-                pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-                continue;
-              }
-
-              if (fn === 'table' && fnCall.hasArgs) {
-                var colCount = 2;
-                if (parsedArgs.columns) {
-                  var nCols = parseInt(parsedArgs.columns.value, 10);
-                  if (!isNaN(nCols) && nCols > 0) colCount = nCols;
-                  else if (parsedArgs.columns_raw && parsedArgs.columns_raw.startsWith('(')) {
-                    colCount = parsedArgs.columns_raw.split(',').length;
-                  }
-                }
-                var cells = parsedArgs._cells.map(function(c) {
-                  return {
-                    openBracket: c.openBracket,
-                    bodyStart: c.bodyStart,
-                    bodyEnd: c.bodyEnd,
-                    closeBracket: c.closeBracket,
-                    inlines: TypstBidirectionalTranspiler.parseInlines(src, c.bodyStart, c.bodyEnd, scope, heals)
-                  };
-                });
-                nodes.push({
-                  type: 'table-block',
-                  columns: colCount,
-                  cells: cells,
-                  argsRaw: fnCall.argsStr,
-                  start: pos,
-                  callStart: fnCall.callStart,
-                  headerEnd: cells.length ? cells[0].openBracket : fnCall.callEnd,
-                  end: fnCall.callEnd
-                });
-                if (intermediateParts) intermediateParts.push(src.slice(pos, fnCall.callEnd));
-                var afterTbl = fnCall.callEnd;
-                while (afterTbl < rangeEnd && (src[afterTbl] === ' ' || src[afterTbl] === '\t')) afterTbl++;
-                pos = (afterTbl < rangeEnd && src[afterTbl] === '\n') ? afterTbl + 1 : afterTbl;
-                continue;
-              }
-
-              if ((fn === 'align' || fn === 'rect' || fn === 'showybox' || fn === 'block') && fnCall.hasBody) {
-                var childInter = [];
-                var innerStart = fnCall.bodyStart;
-                var innerEnd = fnCall.bodyEnd;
-                if (innerStart < innerEnd && src[innerStart] === '\n') innerStart++;
-                if (innerEnd > innerStart && src[innerEnd - 1] === '\n') innerEnd--;
-
-                var children = this.parseBlockRange(src, innerStart, innerEnd, scope, heals, childInter);
-                nodes.push({
-                  type: 'container-block',
-                  fnName: fn,
-                  args: parsedArgs,
-                  argsRaw: fnCall.argsStr,
-                  start: pos,
-                  callStart: fnCall.callStart,
-                  headerEnd: fnCall.headerEnd,
-                  bodyStart: fnCall.bodyStart,
-                  bodyEnd: fnCall.bodyEnd,
-                  end: fnCall.callEnd,
-                  children: children
-                });
-                if (intermediateParts) {
-                  intermediateParts.push('#' + fn + '(' + fnCall.argsStr + ')[\n' + childInter.join('\n') + '\n]');
-                }
-                var afterCall = fnCall.callEnd;
-                while (afterCall < rangeEnd && (src[afterCall] === ' ' || src[afterCall] === '\t')) afterCall++;
-                pos = (afterCall < rangeEnd && src[afterCall] === '\n') ? afterCall + 1 : afterCall;
-                continue;
-              }
-
-              if (fn === 'v' && fnCall.hasArgs) {
-                var vLen = (parsedArgs._pos[0] && parsedArgs._pos[0].css) ? parsedArgs._pos[0].css : fnCall.argsStr.trim();
-                nodes.push({
-                  type: 'vspace',
-                  amount: vLen,
-                  argsStart: fnCall.argsStart + 1,
-                  argsEnd: fnCall.argsEnd - 1,
-                  start: pos,
-                  callStart: fnCall.callStart,
-                  end: lineEnd,
-                  raw: lineRaw.trim()
-                });
-                if (intermediateParts) intermediateParts.push(lineRaw);
-                pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-                continue;
-              }
-
-              if (fn === 'line' && fnCall.hasArgs) {
-                var lengthCss = (parsedArgs.length && parsedArgs.length.css) ? parsedArgs.length.css : '100%';
-                var strokeCss = '0.8pt solid #0f172a';
-                if (parsedArgs.stroke) {
-                  if (parsedArgs.stroke.type === 'stroke') strokeCss = parsedArgs.stroke.css;
-                  else if (parsedArgs.stroke.type === 'color') strokeCss = '1pt solid ' + parsedArgs.stroke.css;
-                  else strokeCss = parsedArgs.stroke.css + ' solid #0f172a';
-                }
-                nodes.push({
-                  type: 'line-el',
-                  lengthCss: lengthCss,
-                  strokeCss: strokeCss,
-                  start: pos,
-                  callStart: fnCall.callStart,
-                  end: lineEnd,
-                  raw: lineRaw.trim()
-                });
-                if (intermediateParts) intermediateParts.push(lineRaw);
-                pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-                continue;
-              }
-            }
-
-            // 3c. In-progress '#' line (e.g. '#' or '#al' before brackets are typed): render as code chip to prevent layout flash!
-            if (!/^#(text|underline|h|box)\b/.test(trimmedLine) && (!fnCall || (!fnCall.hasBody && !scope.vars[fnCall.fnName]))) {
-              nodes.push({
-                type: 'directive',
-                start: pos,
-                callStart: contentPos,
-                end: lineEnd,
-                raw: lineRaw
-              });
-              if (intermediateParts) intermediateParts.push(lineRaw);
-              pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-              continue;
-            }
-          }
-
-          // 4. Headings (=, ==, ===)
-          var headingMatch = lineRaw.match(/^(\s*)(={1,3})(\s+)(.*)$/);
-          if (headingMatch) {
-            var leadLen = headingMatch[1].length;
-            var eqLen = headingMatch[2].length;
-            var spLen = headingMatch[3].length;
-            var markerStart = pos + leadLen;
-            var markerEnd = markerStart + eqLen + spLen;
-            nodes.push({
-              type: 'heading',
-              level: eqLen,
-              start: pos,
-              markerStart: markerStart,
-              markerEnd: markerEnd,
-              end: lineEnd,
-              inlines: this.parseInlines(src, markerEnd, lineEnd, scope, heals)
-            });
-            if (intermediateParts) intermediateParts.push(lineRaw);
-            pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-            continue;
-          }
-
-          // 5. Bullet List Item (- item) or Numbered List Item (+ item)
-          var listMatch = lineRaw.match(/^(\s*)([-+])(\s+)(.*)$/);
-          if (listMatch) {
-            var lLead = listMatch[1].length;
-            var sym = listMatch[2];
-            var lSp = listMatch[3].length;
-            var mStart = pos + lLead;
-            var mEnd = mStart + 1 + lSp;
-            nodes.push({
-              type: 'list-item',
-              listKind: sym === '-' ? 'bullet' : 'enum',
-              start: pos,
-              markerStart: mStart,
-              markerEnd: mEnd,
-              end: lineEnd,
-              inlines: this.parseInlines(src, mEnd, lineEnd, scope, heals)
-            });
-            if (intermediateParts) intermediateParts.push(lineRaw);
-            pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-            continue;
-          }
-
-          // 6. Paragraph Block (with inline ↵ intersymbol for single linebreaks)
-          var parStart = pos;
-          var parInlines = [];
-          var parInterLines = [];
-
-          while (pos < rangeEnd) {
-            var curNl = src.indexOf('\n', pos);
-            var curLineEnd = (curNl === -1 || curNl > rangeEnd) ? rangeEnd : curNl;
-            var curLineStr = src.slice(pos, curLineEnd);
-
-            var lineInlines = this.parseInlines(src, pos, curLineEnd, scope, heals);
-            for (var li = 0; li < lineInlines.length; li++) {
-              parInlines.push(lineInlines[li]);
-            }
-            parInterLines.push(curLineStr);
-
-            if (curLineEnd < rangeEnd && src[curLineEnd] === '\n') {
-              var nextLineStart = curLineEnd + 1;
-              if (nextLineStart < rangeEnd && src[nextLineStart] !== '\n') {
-                var nextNl2 = src.indexOf('\n', nextLineStart);
-                var nextLineEnd2 = (nextNl2 === -1 || nextNl2 > rangeEnd) ? rangeEnd : nextNl2;
-                var nextTrim = src.slice(nextLineStart, nextLineEnd2).trim();
-                var isSpecialNext = (
-                  nextTrim === '' ||
-                  nextTrim.startsWith('//') ||
-                  nextTrim.startsWith('/*') ||
-                  nextTrim.startsWith('=') ||
-                  nextTrim.startsWith('- ') ||
-                  nextTrim.startsWith('+ ') ||
-                  nextTrim.startsWith('```') ||
-                  nextTrim.startsWith('#')
-                );
-                if (!isSpecialNext) {
-                  parInlines.push({
-                    type: 'intersymbol-nl',
-                    start: curLineEnd,
-                    end: curLineEnd + 1
-                  });
-                  pos = nextLineStart;
-                  continue;
-                }
-              }
-              pos = curLineEnd + 1;
-              break;
-            } else {
-              pos = curLineEnd;
-              break;
-            }
-          }
-
-          nodes.push({
-            type: 'paragraph',
-            start: parStart,
-            end: parInlines.length ? parInlines[parInlines.length - 1].end : parStart,
-            inlines: parInlines
-          });
-          if (intermediateParts) intermediateParts.push(parInterLines.join(' #[↵] '));
-        }
-
-        if (rangeStart === 0 && (src.length === 0 || src[src.length - 1] === '\n')) {
-          nodes.push({ type: 'empty-line', start: src.length, end: src.length });
-        }
-
-        return nodes;
-      },
-
-      parseInlines: function(src, start, end, scope, heals) {
-        var tokens = [];
-        var i = start;
-        var plainStart = start;
-
-        var flushPlain = function(upTo) {
-          if (upTo > plainStart) {
-            tokens.push({
-              type: 'text',
-              start: plainStart,
-              end: upTo,
-              text: src.slice(plainStart, upTo)
-            });
-          }
-        };
-
-        while (i < end) {
-          var ch = src[i];
-
-          // Inline comment //
-          if (ch === '/' && src[i + 1] === '/') {
-            flushPlain(i);
-            tokens.push({
-              type: 'inline-comment',
-              start: i,
-              end: end,
-              raw: src.slice(i, end)
-            });
-            i = end;
-            plainStart = i;
-            break;
-          }
-
-          if (ch === '#') {
-            var fnCall = this.matchFunctionCallAt(src, i, end);
-            if (fnCall && fnCall.callEnd <= end && (fnCall.hasBody || fnCall.hasArgs)) {
-              flushPlain(i);
-              var parsedArgs = TypstScopeEvaluator.parseArgsAndCells(fnCall.argsStr, fnCall.argsStart + 1, scope);
-              var innerInlines = fnCall.hasBody
-                ? this.parseInlines(src, fnCall.bodyStart, fnCall.bodyEnd, scope, heals)
-                : [];
-              tokens.push({
-                type: 'inline-func',
-                fnName: fnCall.fnName,
-                args: parsedArgs,
-                argsRaw: fnCall.argsStr,
-                start: i,
-                headerEnd: fnCall.headerEnd,
-                bodyStart: fnCall.bodyStart,
-                bodyEnd: fnCall.bodyEnd,
-                end: fnCall.callEnd,
-                children: innerInlines
-              });
-              i = fnCall.callEnd;
-              plainStart = i;
-              continue;
-            }
-
-            var varMatch = src.slice(i, end).match(/^#([a-zA-Z_][a-zA-Z0-9_-]*)/);
-            if (varMatch) {
-              var vName = varMatch[1];
-              if (scope && scope.vars && Object.prototype.hasOwnProperty.call(scope.vars, vName)) {
-                flushPlain(i);
-                var valObj = scope.vars[vName];
-                tokens.push({
-                  type: 'var-ref',
-                  varName: vName,
-                  displayValue: String(valObj.value !== undefined ? valObj.value : valObj.css),
-                  start: i,
-                  end: i + varMatch[0].length
-                });
-                i += varMatch[0].length;
-                plainStart = i;
-                continue;
-              }
-            }
-          }
-
-          if (ch === '$') {
-            flushPlain(i);
-            var closeDollar = src.indexOf('$', i + 1);
-            if (closeDollar !== -1 && closeDollar < end) {
-              var mathInner = src.slice(i + 1, closeDollar);
-              tokens.push({
-                type: 'math',
-                start: i,
-                innerStart: i + 1,
-                innerEnd: closeDollar,
-                end: closeDollar + 1,
-                mathSrc: mathInner,
-                isDisplay: mathInner.startsWith(' ') && mathInner.endsWith(' '),
-                healed: false
-              });
-              i = closeDollar + 1;
-            } else {
-              var unclosedMath = src.slice(i + 1, end);
-              heals.push({ type: 'unclosed-math', at: i, fix: 'Auto-closed $ at end of line' });
-              tokens.push({
-                type: 'math',
-                start: i,
-                innerStart: i + 1,
-                innerEnd: end,
-                end: end,
-                mathSrc: unclosedMath,
-                isDisplay: false,
-                healed: true
-              });
-              i = end;
-            }
-            plainStart = i;
-            continue;
-          }
-
-          if (ch === '*' || ch === '_' || ch === '`') {
-            flushPlain(i);
-            var delim = ch;
-            var closeIdx = src.indexOf(delim, i + 1);
-            var kind = delim === '*' ? 'bold' : (delim === '_' ? 'italic' : 'code');
-            if (closeIdx !== -1 && closeIdx < end) {
-              tokens.push({
-                type: 'styled-span',
-                styleKind: kind,
-                delim: delim,
-                start: i,
-                innerStart: i + 1,
-                innerEnd: closeIdx,
-                end: closeIdx + 1,
-                healed: false,
-                children: delim === '`'
-                  ? [{ type: 'text', start: i + 1, end: closeIdx, text: src.slice(i + 1, closeIdx) }]
-                  : this.parseInlines(src, i + 1, closeIdx, scope, heals)
-              });
-              i = closeIdx + 1;
-            } else {
-              heals.push({ type: 'unclosed-' + kind, at: i, fix: 'Auto-closed ' + delim + ' at end of line' });
-              tokens.push({
-                type: 'styled-span',
-                styleKind: kind,
-                delim: delim,
-                start: i,
-                innerStart: i + 1,
-                innerEnd: end,
-                end: end,
-                healed: true,
-                children: delim === '`'
-                  ? [{ type: 'text', start: i + 1, end: end, text: src.slice(i + 1, end) }]
-                  : this.parseInlines(src, i + 1, end, scope, heals)
-              });
-              i = end;
-            }
-            plainStart = i;
-            continue;
-          }
-
-          i++;
-        }
-
-        flushPlain(end);
-        return tokens;
-      }
-    };
-
-    /*************************************************************************
-     * 5. BIDIRECTIONAL CURSOR ENGINE (Exact Inside-Chip Mapping & Selection)
-     *************************************************************************/
-    function TypstBidirectionalCursor(pageEl, contentEl, selectionLayerEl, caretLayerEl) {
-      this.pageEl = pageEl;
-      this.contentEl = contentEl;
-      this.selectionLayerEl = selectionLayerEl;
-      this.caretLayerEl = caretLayerEl;
-      this.segments = [];
-      this.visualLines = [];
-      this._sharedRange = document.createRange();
-    }
-
-    TypstBidirectionalCursor.prototype.rebuildIndex = function() {
-      this.segments = [];
-      var self = this;
-
-      function walk(el) {
-        for (var c = el.firstChild; c; c = c.nextSibling) {
-          if (c.nodeType === 1) {
-            if (c.hasAttribute('data-seg-start')) {
-              var s = parseInt(c.getAttribute('data-seg-start'), 10);
-              var e = parseInt(c.getAttribute('data-seg-end'), 10);
-              var kind = c.getAttribute('data-seg-kind') || 'run';
-              var textNode = c.firstChild && c.firstChild.nodeType === 3 ? c.firstChild : null;
-              self.segments.push({
-                start: s,
-                end: e,
-                el: c,
-                textNode: textNode,
-                kind: kind
-              });
-            } else {
-              walk(c);
-            }
-          }
-        }
-      }
-
-      walk(this.contentEl);
-      this.segments.sort(function(a, b) {
-        return a.start !== b.start ? a.start - b.start : a.end - b.end;
-      });
-
-      this.buildVisualLines();
-    };
-
-    TypstBidirectionalCursor.prototype.buildVisualLines = function() {
-      var pageRect = this.pageEl.getBoundingClientRect();
-      var vlineEls = this.contentEl.querySelectorAll('.vline');
-      var lines = [];
-
-      for (var i = 0; i < vlineEls.length; i++) {
-        var vl = vlineEls[i];
-        if (vl.querySelector('.vline')) continue;
-        var r = vl.getBoundingClientRect();
-        var s = parseInt(vl.getAttribute('data-line-start'), 10);
-        var e = parseInt(vl.getAttribute('data-line-end'), 10);
-        if (!isNaN(s) && !isNaN(e) && r.height > 0) {
-          lines.push({
-            el: vl,
-            top: r.top - pageRect.top,
-            bottom: r.bottom - pageRect.top,
-            midY: (r.top + r.bottom) / 2 - pageRect.top,
-            clientTop: r.top,
-            clientBottom: r.bottom,
-            clientMidY: (r.top + r.bottom) / 2,
-            start: s,
-            end: e
-          });
-        }
-      }
-
-      lines.sort(function(a, b) {
-        return Math.abs(a.top - b.top) > 3 ? a.top - b.top : a.start - b.start;
-      });
-      this.visualLines = lines;
-    };
-
-    TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
-      var pageRect = this.pageEl.getBoundingClientRect();
-      var segs = this.segments;
-      var chosen = null;
-
-      for (var i = 0; i < segs.length; i++) {
-        var seg = segs[i];
-        if (offset >= seg.start && offset <= seg.end) {
-          chosen = seg;
-          // If at boundary between a chip and body text, prefer the segment where offset is strictly inside or at start of run
-          if (offset === seg.end && i + 1 < segs.length && segs[i + 1].start === offset && seg.kind !== 'chip-inner') {
-            chosen = segs[i + 1];
-          }
-          break;
-        }
-      }
-
-      if (!chosen && segs.length > 0) {
-        // No segment covers this offset (e.g. table separators, container close brackets):
-        // fall back to the NEAREST segment by source distance instead of doc start/end.
-        var bestSeg = segs[0];
-        var bestDist = Infinity;
-        for (var n = 0; n < segs.length; n++) {
-          var dEdge = offset < segs[n].start ? segs[n].start - offset : offset - segs[n].end;
-          if (dEdge < bestDist) {
-            bestDist = dEdge;
-            bestSeg = segs[n];
-          }
-        }
-        chosen = bestSeg;
-      }
-
-      var clientX = pageRect.left + 96;
-      var clientY = pageRect.top + 82;
-      var height = 19;
-
-      if (chosen) {
-        if ((chosen.kind === 'run' || chosen.kind === 'chip-inner') && chosen.textNode) {
-          var localOff = Math.max(0, Math.min(chosen.textNode.nodeValue.length, offset - chosen.start));
-          this._sharedRange.setStart(chosen.textNode, localOff);
-          this._sharedRange.setEnd(chosen.textNode, localOff);
-          var rects = this._sharedRange.getClientRects();
-          var rect = rects.length > 0 ? rects[0] : chosen.el.getBoundingClientRect();
-          clientX = rect.left;
-          clientY = rect.top;
-          height = rect.height || 18;
-        } else {
-          var elRect = chosen.el.getBoundingClientRect();
-          if (chosen.end > chosen.start) {
-            var frac = Math.max(0, Math.min(1, (offset - chosen.start) / (chosen.end - chosen.start)));
-            clientX = elRect.left + frac * elRect.width;
-          } else {
-            clientX = elRect.left;
-          }
-          clientY = elRect.top;
-          height = elRect.height || 18;
-        }
-      }
-
-      var y = clientY - pageRect.top;
-      var x = clientX - pageRect.left;
-
-      var vlineIdx = 0;
-      var bestDist = Infinity;
-      for (var j = 0; j < this.visualLines.length; j++) {
-        var vl = this.visualLines[j];
-        if (offset >= vl.start && offset <= vl.end) {
-          vlineIdx = j;
-          break;
-        }
-        var d = Math.abs(vl.midY - (y + height / 2));
-        if (d < bestDist) {
-          bestDist = d;
-          vlineIdx = j;
-        }
-      }
-
-      return {
-        x: x,
-        y: y,
-        height: Math.min(28, Math.max(14, height)),
-        clientX: clientX,
-        clientY: clientY,
-        vlineIndex: vlineIdx
-      };
-    };
-
-    TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, clientY) {
-      if (this.visualLines.length === 0) return 0;
-
-      // 1. Find closest visual line (supporting multi-column table cells on same row)
-      var candidateLines = [];
-      var bestYDist = Infinity;
-      for (var i = 0; i < this.visualLines.length; i++) {
-        var vl = this.visualLines[i];
-        var dy = 0;
-        if (clientY < vl.clientTop) dy = vl.clientTop - clientY;
-        else if (clientY > vl.clientBottom) dy = clientY - vl.clientBottom;
-        if (dy < bestYDist - 2) {
-          bestYDist = dy;
-          candidateLines = [vl];
-        } else if (Math.abs(dy - bestYDist) <= 2) {
-          candidateLines.push(vl);
-        }
-      }
-
-      var targetLine = candidateLines[0];
-      if (candidateLines.length > 1) {
-        var bestHoriz = Infinity;
-        for (var c = 0; c < candidateLines.length; c++) {
-          var box = candidateLines[c].el.getBoundingClientRect();
-          var hx = clientX < box.left ? box.left - clientX : (clientX > box.right ? clientX - box.right : 0);
-          if (hx < bestHoriz) {
-            bestHoriz = hx;
-            targetLine = candidateLines[c];
-          }
-        }
-      }
-
-      if (targetLine.start === targetLine.end) return targetLine.start;
-
-      var bestOffset = targetLine.start;
-      var bestXDist = Infinity;
-
-      for (var sIdx = 0; sIdx < this.segments.length; sIdx++) {
-        var seg = this.segments[sIdx];
-        if (seg.end < targetLine.start || seg.start > targetLine.end) continue;
-
-        if ((seg.kind === 'run' || seg.kind === 'chip-inner') && seg.textNode) {
-          var len = seg.textNode.nodeValue.length;
-          for (var k = 0; k <= len; k++) {
-            this._sharedRange.setStart(seg.textNode, k);
-            this._sharedRange.setEnd(seg.textNode, k);
-            var rList = this._sharedRange.getClientRects();
-            var r = rList.length ? rList[0] : seg.el.getBoundingClientRect();
-            var dx = Math.abs(clientX - r.left) + Math.abs(clientY - (r.top + r.height / 2)) * 2.0;
-            if (dx < bestXDist) {
-              bestXDist = dx;
-              bestOffset = seg.start + k;
-            }
-          }
-        } else if (seg.kind === 'pill') {
-          // Proportional inside-chip click calculation so clicking inside a chip jumps to that exact character inside it!
-          var pBox = seg.el.getBoundingClientRect();
-          if (seg.end - seg.start < 2) {
-            var dEdge = Math.abs(clientX - pBox.left);
-            if (dEdge < bestXDist) { bestXDist = dEdge; bestOffset = seg.start; }
-            continue;
-          }
-          if (clientX >= pBox.left && clientX <= pBox.right && pBox.width > 0) {
-            var ratio = (clientX - pBox.left) / pBox.width;
-            var insideOff = seg.start + Math.max(1, Math.min(seg.end - seg.start - 1, Math.round(ratio * (seg.end - seg.start))));
-            return isNaN(insideOff) ? seg.start : insideOff;
-          }
-          var dL = Math.abs(clientX - pBox.left);
-          if (dL < bestXDist) { bestXDist = dL; bestOffset = seg.start; }
-          var dR = Math.abs(clientX - pBox.right);
-          if (dR < bestXDist) { bestXDist = dR; bestOffset = seg.end; }
-        } else {
-          var sBox = seg.el.getBoundingClientRect();
-          var dS = Math.abs(clientX - sBox.left);
-          if (dS < bestXDist) { bestXDist = dS; bestOffset = seg.start; }
-        }
-      }
-
-      return bestOffset;
-    };
-
-    // Renders selection rects ON TOP of text AND chips
-    TypstBidirectionalCursor.prototype.renderSelections = function(cursors) {
-      this.selectionLayerEl.innerHTML = '';
-      var pageRect = this.pageEl.getBoundingClientRect();
-
-      // Support both renderSelections([{anchor, head}]) and renderSelections(start, end)
-      var rangeList = [];
-      if (Array.isArray(cursors)) {
-        for (var cIdx = 0; cIdx < cursors.length; cIdx++) {
-          var c = cursors[cIdx];
-          var a = c.anchor !== undefined ? c.anchor : c.start;
-          var h = c.head !== undefined ? c.head : c.end;
-          if (a !== h) {
-            rangeList.push({ start: Math.min(a, h), end: Math.max(a, h) });
-          }
-        }
-      } else if (typeof cursors === 'number' && typeof arguments[1] === 'number') {
-        if (cursors !== arguments[1]) {
-          rangeList.push({
-            start: Math.min(cursors, arguments[1]),
-            end: Math.max(cursors, arguments[1])
-          });
-        }
-      }
-
-      if (rangeList.length === 0) return;
-
-      var rawRects = [];
-
-      for (var rIdx = 0; rIdx < rangeList.length; rIdx++) {
-        var selStart = rangeList[rIdx].start;
-        var selEnd = rangeList[rIdx].end;
-
-        for (var i = 0; i < this.segments.length; i++) {
-          var seg = this.segments[i];
-          if (seg.end < selStart || seg.start > selEnd) continue;
-
-          // 1. Contiguous text runs (including expanded-chip inner runs): exact character sub-range via shared DOM Range
-          if ((seg.kind === 'run' || seg.kind === 'chip-inner') && seg.textNode && seg.end > seg.start) {
-            var sOff = Math.max(0, selStart - seg.start);
-            var eOff = Math.min(seg.textNode.nodeValue.length, selEnd - seg.start);
-            if (eOff > sOff) {
-              this._sharedRange.setStart(seg.textNode, sOff);
-              this._sharedRange.setEnd(seg.textNode, eOff);
-              var clientRects = this._sharedRange.getClientRects();
-              for (var r = 0; r < clientRects.length; r++) {
-                var cr = clientRects[r];
-                if (cr.width > 0 && cr.height > 0) {
-                  rawRects.push({
-                    left: cr.left - pageRect.left,
-                    top: cr.top - pageRect.top,
-                    right: cr.right - pageRect.left,
-                    bottom: cr.bottom - pageRect.top
-                  });
-                }
-              }
-            }
-          }
-          // 2. Chips / Pills / Substituted Variables / Rendered Math overlapped by selection
-          else if (seg.kind === 'pill' || seg.kind === 'chip') {
-            var overlapsChip = (seg.start < selEnd && seg.end > selStart) ||
-                               (seg.start === seg.end && seg.start >= selStart && seg.start < selEnd);
-            if (overlapsChip) {
-              var chipBox = seg.el.getBoundingClientRect();
-              if (chipBox.width > 0 && chipBox.height > 0) {
-                rawRects.push({
-                  left: chipBox.left - pageRect.left,
-                  top: chipBox.top - pageRect.top,
-                  right: chipBox.right - pageRect.left,
-                  bottom: chipBox.bottom - pageRect.top
-                });
-              }
-            }
-          }
-          // 3. End-of-line / Empty-line sentinels included in selection
-          else if (seg.kind === 'sentinel' && seg.start >= selStart && seg.end < selEnd) {
-            var sBox = seg.el.getBoundingClientRect();
-            if (sBox.height > 0) {
-              rawRects.push({
-                left: sBox.left - pageRect.left,
-                top: sBox.top - pageRect.top,
-                right: sBox.left - pageRect.left + 7,
-                bottom: sBox.bottom - pageRect.top
-              });
-            }
-          }
-        }
-      }
-
-      // Sort raw rects top-to-bottom, then left-to-right
-      rawRects.sort(function(a, b) {
-        if (Math.abs(a.top - b.top) > 4) return a.top - b.top;
-        return a.left - b.left;
-      });
-
-      // Merge adjacent or overlapping rects on the same visual line so highlights never double-darken
-      var merged = [];
-      for (var m = 0; m < rawRects.length; m++) {
-        var cur = rawRects[m];
-        var last = merged.length ? merged[merged.length - 1] : null;
-        if (
-          last &&
-          Math.abs(last.top - cur.top) < 5 &&
-          Math.abs(last.bottom - cur.bottom) < 5 &&
-          cur.left <= last.right + 4
-        ) {
-          last.right = Math.max(last.right, cur.right);
-          last.top = Math.min(last.top, cur.top);
-          last.bottom = Math.max(last.bottom, cur.bottom);
-        } else {
-          merged.push({
-            left: cur.left,
-            top: cur.top,
-            right: cur.right,
-            bottom: cur.bottom
-          });
-        }
-      }
-
-      var frag = document.createDocumentFragment();
-      for (var j = 0; j < merged.length; j++) {
-        var mr = merged[j];
-        var div = document.createElement('div');
-        div.className = 'sel-rect';
-        div.style.left = mr.left + 'px';
-        div.style.top = mr.top + 'px';
-        div.style.width = Math.max(4, mr.right - mr.left) + 'px';
-        div.style.height = Math.max(14, mr.bottom - mr.top) + 'px';
-        frag.appendChild(div);
-      }
-      this.selectionLayerEl.appendChild(frag);
-    };
-
-    // Alias singular renderSelection for backwards compatibility
-    TypstBidirectionalCursor.prototype.renderSelection = function(selStart, selEnd) {
-      this.renderSelections([{ anchor: selStart, head: selEnd }]);
-    };
-
-    /*************************************************************************
-     * 6. WYSIWYG EDITOR & RENDERER (Multi-Cursor, Chips, Color Picker, #v Drag)
-     *************************************************************************/
-    function TypstWYSIWYGEditor(opts) {
-      opts = opts || {};
-      this.pageEl = opts.pageEl || document.getElementById('typstPage');
-      this.contentEl = document.getElementById('pageContent');
-      this.selectionLayerEl = document.getElementById('selectionLayer');
-      this.caretLayerEl = document.getElementById('caretLayer');
-      this.hiddenInput = document.getElementById('hiddenInput');
-      this.colorPicker = document.getElementById('colorPickerInput');
-
-      this.rawSource = opts.initialSource !== undefined ? opts.initialSource : INITIAL_TYPST_SOURCE;
-      this.cursors = [{ anchor: 0, head: 0 }];
-      this.selAnchor = 0;
-      this.selHead = 0;
-      this.goalColumnX = null;
-      this.currentVLineIndex = 0;
-      this.mouseDown = false;
-      this.isDragging = false;
-      this.mouseDownX = 0;
-      this.mouseDownY = 0;
-      this.dragCursorIdx = 0;
-      this.vspaceDrag = null;
-      this.colorSession = null;
-      this.undoStack = [];
-      this.redoStack = [];
-      this.lastCompileResult = null;
-
-      this.cursorEngine = new TypstBidirectionalCursor(
-        this.pageEl,
-        this.contentEl,
-        this.selectionLayerEl,
-        this.caretLayerEl
-      );
-
-      this.bindEvents();
-      this.compileAndRender();
-    }
-
-    TypstWYSIWYGEditor.prototype.clampOffset = function(off) {
-      return Math.max(0, Math.min(this.rawSource.length, off));
-    };
-
-    TypstWYSIWYGEditor.prototype.syncPrimaryCursor = function() {
-      if (!this.cursors.length) {
-        this.cursors = [{ anchor: 0, head: 0 }];
-      }
-      this.selAnchor = this.cursors[0].anchor;
-      this.selHead = this.cursors[0].head;
-    };
-
-    TypstWYSIWYGEditor.prototype.setSingleCursor = function(anchor, head) {
-      var a = this.clampOffset(anchor);
-      var h = head !== undefined ? this.clampOffset(head) : a;
-      this.cursors = [{ anchor: a, head: h }];
-      this.syncPrimaryCursor();
-    };
-
-    TypstWYSIWYGEditor.prototype.getSelectionRange = function() {
-      return {
-        start: Math.min(this.selAnchor, this.selHead),
-        end: Math.max(this.selAnchor, this.selHead)
-      };
-    };
-
-    // Strict header check: pills expand only when a cursor is strictly inside the
-    // header range (or a selection overlaps it) — NEVER when the cursor merely
-    // sits at the start of the body text. This decouples chip editing from content.
-    TypstWYSIWYGEditor.prototype.isCursorInHeader = function(headerStart, headerEnd) {
-      for (var i = 0; i < this.cursors.length; i++) {
-        var c = this.cursors[i];
-        var s = Math.min(c.anchor, c.head);
-        var e = Math.max(c.anchor, c.head);
-        if (s === e) {
-          if (s > headerStart && s < headerEnd) return true;
-        } else {
-          if (e > headerStart && s < headerEnd) return true;
-        }
-      }
-      return false;
-    };
-
-    TypstWYSIWYGEditor.prototype.isCursorInSpan = function(spanStart, spanEnd) {
-      for (var i = 0; i < this.cursors.length; i++) {
-        var c = this.cursors[i];
-        var s = Math.min(c.anchor, c.head);
-        var e = Math.max(c.anchor, c.head);
-        if (e >= spanStart && s <= spanEnd) return true;
-      }
-      return false;
-    };
-
-    TypstWYSIWYGEditor.prototype.pushUndo = function() {
-      this.undoStack.push({
-        rawSource: this.rawSource,
-        cursors: JSON.parse(JSON.stringify(this.cursors))
-      });
-      if (this.undoStack.length > 120) this.undoStack.shift();
-      this.redoStack = [];
-    };
-
-    TypstWYSIWYGEditor.prototype.undo = function() {
-      if (!this.undoStack.length) return;
-      this.redoStack.push({
-        rawSource: this.rawSource,
-        cursors: JSON.parse(JSON.stringify(this.cursors))
-      });
-      var prev = this.undoStack.pop();
-      this.rawSource = prev.rawSource;
-      this.cursors = prev.cursors;
-      this.goalColumnX = null;
-      this.syncPrimaryCursor();
-      this.compileAndRender();
-    };
-
-    TypstWYSIWYGEditor.prototype.redo = function() {
-      if (!this.redoStack.length) return;
-      this.undoStack.push({
-        rawSource: this.rawSource,
-        cursors: JSON.parse(JSON.stringify(this.cursors))
-      });
-      var next = this.redoStack.pop();
-      this.rawSource = next.rawSource;
-      this.cursors = next.cursors;
-      this.goalColumnX = null;
-      this.syncPrimaryCursor();
-      this.compileAndRender();
-    };
-
-    // Decorate rgb("#...") occurrences in code with clickable color picker swatches.
-    // Inner runs use chip-inner segments so caret mapping stays character-accurate.
-    TypstWYSIWYGEditor.prototype.renderCodeWithSwatches = function(startOffset, rawText) {
-      var regex = /rgb\(\s*["'](#[0-9a-fA-F]{3,8})["']\s*\)/g;
-      var out = '';
-      var lastIdx = 0;
-      var m;
-      while ((m = regex.exec(rawText)) !== null) {
-        if (m.index > lastIdx) {
-          out += this.renderChipInner(startOffset + lastIdx, startOffset + m.index, rawText.slice(lastIdx, m.index));
-        }
-        var hexVal = m[1];
-        var hexStartInMatch = m[0].indexOf(hexVal);
-        var absHexStart = startOffset + m.index + hexStartInMatch;
-        var absHexEnd = absHexStart + hexVal.length;
-        out += '<span class="color-swatch" style="background:' + escapeHtml(hexVal) + '" data-color-start="' + absHexStart + '" data-color-end="' + absHexEnd + '" data-color-hex="' + escapeHtml(hexVal) + '" title="Click to change color"></span>';
-        out += this.renderChipInner(startOffset + m.index, startOffset + m.index + m[0].length, m[0]);
-        lastIdx = m.index + m[0].length;
-      }
-      if (lastIdx < rawText.length) {
-        out += this.renderChipInner(startOffset + lastIdx, startOffset + rawText.length, rawText.slice(lastIdx));
-      }
-      return out;
-    };
-
-    TypstWYSIWYGEditor.prototype.compileAndRender = function() {
-      // Clamp every cursor into [0, rawSource.length]
-      for (var i = 0; i < this.cursors.length; i++) {
-        this.cursors[i].anchor = this.clampOffset(this.cursors[i].anchor);
-        this.cursors[i].head = this.clampOffset(this.cursors[i].head);
-      }
-      this.syncPrimaryCursor();
-
-      var compiled = TypstBidirectionalTranspiler.compile(this.rawSource);
-      this.lastCompileResult = compiled;
-
-      var html = this.renderBlockNodes(compiled.astNodes, true);
-      this.contentEl.innerHTML = html;
-
-      this.cursorEngine.rebuildIndex();
-      this.updateCaretOverlay();
-      this.updateDebugPanel();
-    };
-
-    TypstWYSIWYGEditor.prototype.renderSegRun = function(start, end, text, extraClass) {
-      var cls = 't-run' + (extraClass ? ' ' + extraClass : '');
-      return '<span class="' + cls + '" data-seg-start="' + start + '" data-seg-end="' + end + '" data-seg-kind="run">' + escapeHtml(text) + '</span>';
-    };
-
-    // Character-accurate inner run for expanded chips (stays inside chip at boundaries)
-    TypstWYSIWYGEditor.prototype.renderChipInner = function(start, end, text, extraClass) {
-      var cls = 't-run chip-inner' + (extraClass ? ' ' + extraClass : '');
-      return '<span class="' + cls + '" data-seg-start="' + start + '" data-seg-end="' + end + '" data-seg-kind="chip-inner">' + escapeHtml(text) + '</span>';
-    };
-
-    TypstWYSIWYGEditor.prototype.renderSentinel = function(pos) {
-      return '<span class="eol-sentinel" data-seg-start="' + pos + '" data-seg-end="' + pos + '" data-seg-kind="sentinel">&#8203;</span>';
-    };
-
-    TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, isTopLevel) {
-      var out = [];
-      var approxLines = 0;
-      var pageNum = 1;
-
-      for (var i = 0; i < nodes.length; i++) {
-        var n = nodes[i];
-        approxLines += 1;
-
-        // Automatic visual page break every ~42 lines at top level
-        if (isTopLevel && approxLines >= 42) {
-          approxLines = 0;
-          pageNum++;
-          out.push('<div class="page-break-divider">Page ' + (pageNum - 1) + ' &nbsp;•&nbsp; US Letter (8.5in × 11in) &nbsp;—&nbsp; Page ' + pageNum + '</div>');
-        }
-
-        if (n.type === 'pagebreak') {
-          approxLines = 0;
-          pageNum++;
-          var pbActive = this.isCursorInSpan(n.start, n.end);
-          out.push(
-            '<div class="vline" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-              (pbActive
-                ? '<span class="src-expanded">' + this.renderChipInner(n.start, n.end, n.raw) + '</span>'
-                : '<div class="page-break-divider" data-seg-start="' + n.start + '" data-seg-end="' + n.end + '" data-seg-kind="pill">⟨/⟩ #pagebreak() &nbsp;—&nbsp; Page ' + pageNum + '</div>') +
-              this.renderSentinel(n.end) +
-            '</div>'
-          );
-          continue;
-        }
-
-        if (n.type === 'empty-line') {
-          out.push(
-            '<div class="vline empty-vline" data-line-start="' + n.start + '" data-line-end="' + n.start + '">' +
-              this.renderSentinel(n.start) +
-            '</div>'
-          );
-          continue;
-        }
-
-        if (n.type === 'comment-line') {
-          var commActive = this.isCursorInSpan(n.start, n.end);
-          if (commActive) {
-            out.push(
-              '<div class="vline" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-                '<span class="src-expanded">' + this.renderChipInner(n.start, n.end, n.raw) + '</span>' +
-                this.renderSentinel(n.end) +
-              '</div>'
-            );
-          } else {
-            out.push(
-              '<div class="vline" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-                '<span class="code-chip comment-chip" data-seg-start="' + n.start + '" data-seg-end="' + n.end + '" data-seg-kind="pill">💬 ' + escapeHtml(n.raw.trim()) + '</span>' +
-                this.renderSentinel(n.end) +
-              '</div>'
-            );
-          }
-          continue;
-        }
-
-        if (n.type === 'directive') {
-          var isMultiline = n.raw.indexOf('\n') !== -1;
-          var dirActive = this.isCursorInSpan(n.start, n.end);
-          if (dirActive) {
-            out.push(
-              '<div class="vline' + (isMultiline ? ' src-block-expanded' : '') + '" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-                (isMultiline
-                  ? this.renderCodeWithSwatches(n.start, n.raw)
-                  : '<span class="src-expanded">' + this.renderCodeWithSwatches(n.start, n.raw) + '</span>') +
-                this.renderSentinel(n.end) +
-              '</div>'
-            );
-          } else {
-            // Collapsed chip shows plain-text summary (no swatches: summary offsets
-            // differ from source offsets for multiline/indented directives).
-            var summary = isMultiline ? (n.raw.split('\n')[0].trim() + ' … }') : n.raw.trim();
-            out.push(
-              '<div class="vline" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-                '<span class="code-chip" data-seg-start="' + n.start + '" data-seg-end="' + n.end + '" data-seg-kind="pill">' +
-                  '⟨/⟩ ' + escapeHtml(summary) +
-                '</span>' +
-                this.renderSentinel(n.end) +
-              '</div>'
-            );
-          }
-          continue;
-        }
-
-        if (n.type === 'codeblock') {
-          out.push(
-            '<div class="vline src-block-expanded" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-              this.renderSegRun(n.start, n.end, n.raw) +
-              this.renderSentinel(n.end) +
-            '</div>'
-          );
-          continue;
-        }
-
-        if (n.type === 'vspace') {
-          var vActive = this.isCursorInHeader(n.callStart, n.end);
-          if (vActive) {
-            out.push(
-              '<div class="vline" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-                '<span class="src-expanded">' + this.renderChipInner(n.start, n.end, this.rawSource.slice(n.start, n.end)) + '</span>' +
-                this.renderSentinel(n.end) +
-              '</div>'
-            );
-          } else {
-            var vNum = parseFloat(n.amount) || 0;
-            var styleAttr = vNum < 0
-              ? 'margin-top:' + n.amount + ';height:6px;'
-              : 'height:calc(' + n.amount + ' + 6px);';
-            var vUnitMatch = String(n.amount).match(/^(-?\d+(?:\.\d+)?)\s*([a-zA-Z%]+)?$/);
-            var dragAttrs = '';
-            if (vUnitMatch) {
-              dragAttrs = 'data-v-arg-start="' + n.argsStart + '" data-v-arg-end="' + n.argsEnd + '" ' +
-                'data-v-val="' + parseFloat(vUnitMatch[1]) + '" data-v-unit="' + escapeHtml(vUnitMatch[2] || 'pt') + '" ';
-            }
-            out.push(
-              '<div class="vline typ-vspace" style="' + styleAttr + '" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-                '<span class="code-chip vspace-drag-handle" ' + dragAttrs +
-                  'data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" ' +
-                  'title="Drag up/down to adjust spacing, or click to edit">' +
-                  '↕ #v(' + escapeHtml(n.amount) + ')' +
-                '</span>' +
-                this.renderSentinel(n.end) +
-              '</div>'
-            );
-          }
-          continue;
-        }
-
-        if (n.type === 'line-el') {
-          var lActive = this.isCursorInHeader(n.callStart, n.end);
-          if (lActive) {
-            out.push(
-              '<div class="vline" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-                '<span class="src-expanded">' + this.renderChipInner(n.start, n.end, this.rawSource.slice(n.start, n.end)) + '</span>' +
-                this.renderSentinel(n.end) +
-              '</div>'
-            );
-          } else {
-            out.push(
-              '<div class="vline" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-                '<div class="typ-line-el" style="width:' + n.lengthCss + ';border-top:' + n.strokeCss + ';"></div>' +
-                '<span class="code-chip" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill">#line</span>' +
-                this.renderSentinel(n.end) +
-              '</div>'
-            );
-          }
-          continue;
-        }
-
-        if (n.type === 'table-block') {
-          var tblHeaderActive = this.isCursorInHeader(n.callStart, n.headerEnd);
-          var tblHeaderHtml = tblHeaderActive
-            ? '<div class="vline" data-line-start="' + n.start + '" data-line-end="' + n.headerEnd + '">' +
-                '<span class="src-expanded">' + this.renderChipInner(n.start, n.headerEnd, this.rawSource.slice(n.start, n.headerEnd)) + '</span>' +
-                this.renderSentinel(n.headerEnd) +
-              '</div>'
-            : '<div class="typ-container-bar">' +
-                '<span class="code-chip" data-seg-start="' + n.callStart + '" data-seg-end="' + n.headerEnd + '" data-seg-kind="pill">⟨/⟩ #table(columns: ' + n.columns + ')</span>' +
-              '</div>';
-
-          var rowsHtml = [];
-          for (var cIdx = 0; cIdx < n.cells.length; cIdx += n.columns) {
-            var tds = [];
-            for (var col = 0; col < n.columns; col++) {
-              var cell = n.cells[cIdx + col];
-              if (cell) {
-                tds.push(
-                  '<td>' +
-                    '<div class="vline" data-line-start="' + cell.bodyStart + '" data-line-end="' + cell.bodyEnd + '">' +
-                      this.renderInlineNodes(cell.inlines) +
-                      this.renderSentinel(cell.bodyEnd) +
-                    '</div>' +
-                  '</td>'
-                );
-              } else {
-                tds.push('<td></td>');
-              }
-            }
-            rowsHtml.push('<tr>' + tds.join('') + '</tr>');
-          }
-
-          out.push(
-            '<div class="typ-table-wrap">' +
-              tblHeaderHtml +
-              '<table class="typ-table"><tbody>' + rowsHtml.join('') + '</tbody></table>' +
-            '</div>'
-          );
-          continue;
-        }
-
-        if (n.type === 'container-block') {
-          var headerActive = this.isCursorInHeader(n.callStart, n.headerEnd);
-          var containerStyles = [];
-          if (n.fnName === 'align') {
-            var alignVal = (n.args._pos[0] && (n.args._pos[0].value || n.args._pos[0].css)) ? (n.args._pos[0].value || n.args._pos[0].css) : 'center';
-            if (alignVal.indexOf('center') !== -1) containerStyles.push('text-align:center');
-            else if (alignVal.indexOf('right') !== -1) containerStyles.push('text-align:right');
-            else containerStyles.push('text-align:left');
-          } else if (n.fnName === 'rect' || n.fnName === 'showybox' || n.fnName === 'block') {
-            var fillCss = (n.args.fill && n.args.fill.css) ? n.args.fill.css : '#f8fafc';
-            var strokeCss2 = '1px solid #cbd5e1';
-            if (n.args.stroke) {
-              strokeCss2 = n.args.stroke.type === 'stroke' ? n.args.stroke.css : ('1px solid ' + n.args.stroke.css);
-            }
-            var insetCss = (n.args.inset && n.args.inset.css) ? n.args.inset.css : '10pt';
-            var radiusCss = (n.args.radius && n.args.radius.css) ? n.args.radius.css : '4pt';
-            containerStyles.push('background:' + fillCss);
-            containerStyles.push('border:' + strokeCss2);
-            containerStyles.push('padding:' + insetCss);
-            containerStyles.push('border-radius:' + radiusCss);
-            containerStyles.push('margin:6px 0');
-          }
-
-          var headerHtml = headerActive
-            ? '<div class="vline typ-container-bar" data-line-start="' + n.start + '" data-line-end="' + n.headerEnd + '">' +
-                '<span class="src-expanded">' + this.renderCodeWithSwatches(n.start, this.rawSource.slice(n.start, n.headerEnd)) + '</span>' +
-                this.renderSentinel(n.headerEnd) +
-              '</div>'
-            : '<div class="typ-container-bar">' +
-                '<span class="code-chip" data-seg-start="' + n.callStart + '" data-seg-end="' + n.headerEnd + '" data-seg-kind="pill">' +
-                  '⟨/⟩ ' + this.renderCodeWithSwatches(n.callStart, this.rawSource.slice(n.callStart, n.headerEnd)) +
-                '</span>' +
-              '</div>';
-
-          // Footer chip covers the closing "]" offset so the caret never loses it.
-          var footerHtml = '';
-          if (n.bodyEnd < n.end) {
-            footerHtml =
-              '<div class="vline" data-line-start="' + n.bodyEnd + '" data-line-end="' + n.end + '">' +
-                '<span class="code-chip" data-seg-start="' + n.bodyEnd + '" data-seg-end="' + n.end + '" data-seg-kind="pill">]</span>' +
-                this.renderSentinel(n.end) +
-              '</div>';
-          }
-
-          out.push(
-            '<div class="typ-container" style="' + containerStyles.join(';') + '">' +
-              headerHtml +
-              this.renderBlockNodes(n.children, false) +
-              footerHtml +
-            '</div>'
-          );
-          continue;
-        }
-
-        if (n.type === 'heading') {
-          var hMarkerActive = this.isCursorInHeader(n.start - 1, n.markerEnd);
-          var hPrefix = hMarkerActive
-            ? '<span class="src-expanded">' + this.renderChipInner(n.start, n.markerEnd, this.rawSource.slice(n.start, n.markerEnd)) + '</span>'
-            : '<span class="code-chip" data-seg-start="' + n.start + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="pill">H' + n.level + '</span>';
-          out.push(
-            '<div class="vline heading-' + n.level + '" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-              hPrefix +
-              this.renderInlineNodes(n.inlines) +
-              this.renderSentinel(n.end) +
-            '</div>'
-          );
-          continue;
-        }
-
-        if (n.type === 'list-item') {
-          var showRawMarker = this.isCursorInHeader(n.start - 1, n.markerEnd);
-          var markerHtml = showRawMarker
-            ? '<span class="list-marker-gutter">' + this.renderChipInner(n.start, n.markerEnd, this.rawSource.slice(n.start, n.markerEnd)) + '</span>'
-            : '<span class="list-marker-gutter" data-seg-start="' + n.start + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="pill">' + (n.listKind === 'bullet' ? '•' : '1.') + '</span>';
-          out.push(
-            '<div class="vline list-' + n.listKind + '" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-              markerHtml +
-              this.renderInlineNodes(n.inlines) +
-              this.renderSentinel(n.end) +
-            '</div>'
-          );
-          continue;
-        }
-
-        if (n.type === 'paragraph') {
-          out.push(
-            '<div class="vline par-line" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
-              this.renderInlineNodes(n.inlines) +
-              this.renderSentinel(n.end) +
-            '</div>'
-          );
-        }
-      }
-      return out.join('');
-    };
-
-    TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines) {
-      var out = [];
-      for (var i = 0; i < inlines.length; i++) {
-        var tok = inlines[i];
-
-        if (tok.type === 'text') {
-          out.push(this.renderSegRun(tok.start, tok.end, tok.text));
-          continue;
-        }
-
-        if (tok.type === 'inline-comment') {
-          var icActive = this.isCursorInSpan(tok.start, tok.end);
-          if (icActive) {
-            out.push('<span class="src-expanded">' + this.renderChipInner(tok.start, tok.end, tok.raw) + '</span>');
-          } else {
-            out.push('<span class="code-chip comment-chip" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill">💬 ' + escapeHtml(tok.raw) + '</span>');
-          }
-          continue;
-        }
-
-        if (tok.type === 'intersymbol-nl') {
-          out.push('<span class="intersymbol" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" title="Single newline (rendered inline in Typst)">↵ </span>');
-          continue;
-        }
-
-        if (tok.type === 'var-ref') {
-          var vActive = this.isCursorInSpan(tok.start, tok.end);
-          if (vActive) {
-            out.push('<span class="src-expanded">' + this.renderChipInner(tok.start, tok.end, this.rawSource.slice(tok.start, tok.end)) + '</span>');
-          } else {
-            out.push(
-              '<span class="var-substituted" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" title="#' + escapeHtml(tok.varName) + '">' +
-                escapeHtml(tok.displayValue) +
-              '</span>'
-            );
-          }
-          continue;
-        }
-
-        if (tok.type === 'inline-func') {
-          var inHeader = this.isCursorInHeader(tok.start, tok.headerEnd);
-          var inFooter = tok.bodyEnd !== -1 && tok.bodyEnd < tok.end && this.isCursorInHeader(tok.bodyEnd - 1, tok.end);
-          var styleParts = [];
-
-          if (tok.fnName === 'text') {
-            if (tok.args.size) styleParts.push('font-size:' + tok.args.size.css);
-            if (tok.args.style && tok.args.style.value === 'italic') styleParts.push('font-style:italic');
-            if (tok.args.weight) styleParts.push('font-weight:' + tok.args.weight.value);
-            if (tok.args.fill) styleParts.push('color:' + tok.args.fill.css);
-          } else if (tok.fnName === 'underline') {
-            var uColor = '#0f172a';
-            var uThick = '1.5pt';
-            if (tok.args.stroke) {
-              if (tok.args.stroke.type === 'stroke') {
-                uThick = tok.args.stroke.thickness;
-                uColor = tok.args.stroke.color;
-              } else if (tok.args.stroke.type === 'color') {
-                uColor = tok.args.stroke.css;
-              }
-            }
-            var uOffset = (tok.args.offset && tok.args.offset.css) ? tok.args.offset.css : '2pt';
-            styleParts.push('text-decoration:underline');
-            styleParts.push('text-decoration-color:' + uColor);
-            styleParts.push('text-decoration-thickness:' + uThick);
-            styleParts.push('text-underline-offset:' + uOffset);
-          }
-
-          var prefixHtml = inHeader
-            ? '<span class="src-expanded">' + this.renderCodeWithSwatches(tok.start, this.rawSource.slice(tok.start, tok.headerEnd)) + '</span>'
-            : '<span class="code-chip" data-seg-start="' + tok.start + '" data-seg-end="' + tok.headerEnd + '" data-seg-kind="pill">#' + escapeHtml(tok.fnName) + '</span>';
-
-          var suffixHtml = '';
-          if (tok.bodyEnd !== -1 && tok.bodyEnd < tok.end) {
-            suffixHtml = inFooter
-              ? '<span class="src-expanded">' + this.renderChipInner(tok.bodyEnd, tok.end, this.rawSource.slice(tok.bodyEnd, tok.end)) + '</span>'
-              : '<span class="code-chip" data-seg-start="' + tok.bodyEnd + '" data-seg-end="' + tok.end + '" data-seg-kind="pill">]</span>';
-          }
-
-          out.push(
-            prefixHtml +
-            '<span style="' + styleParts.join(';') + '">' +
-              this.renderInlineNodes(tok.children) +
-            '</span>' +
-            suffixHtml
-          );
-          continue;
-        }
-
-        if (tok.type === 'math') {
-          var mActive = this.isCursorInSpan(tok.start, tok.end);
-          if (mActive) {
-            out.push(
-              '<span class="math-wrapper">' +
-                '<span class="src-expanded tok-math">' +
-                  this.renderChipInner(tok.start, tok.end, this.rawSource.slice(tok.start, tok.end)) +
-                '</span>' +
-                '<span class="math-live-tooltip">' + TypstMathRenderer.renderMathToHtml(tok.mathSrc) + '</span>' +
-              '</span>'
-            );
-          } else {
-            var renderedMath = TypstMathRenderer.renderMathToHtml(tok.mathSrc);
-            var cls = 'typ-math-rendered' + (tok.isDisplay ? ' typ-math-block' : '');
-            out.push(
-              '<span class="' + cls + '" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill">' +
-                renderedMath +
-              '</span>'
-            );
-          }
-          continue;
-        }
-
-        if (tok.type === 'styled-span') {
-          var sActive = this.isCursorInSpan(tok.start, tok.end);
-          var spanClass = tok.styleKind === 'bold' ? 't-bold' : (tok.styleKind === 'italic' ? 't-italic' : 't-code');
-          var openHtml = (sActive || tok.healed)
-            ? this.renderSegRun(tok.start, tok.innerStart, tok.delim, tok.healed ? 'tok-unclosed' : 'tok-sym')
-            : '<span data-seg-start="' + tok.start + '" data-seg-end="' + tok.innerStart + '" data-seg-kind="pill"></span>';
-          var closeHtml = !tok.healed
-            ? (sActive
-                ? this.renderSegRun(tok.innerEnd, tok.end, tok.delim, 'tok-sym')
-                : '<span data-seg-start="' + tok.innerEnd + '" data-seg-end="' + tok.end + '" data-seg-kind="pill"></span>')
-            : '';
-          out.push(
-            '<span class="' + spanClass + '">' +
-              openHtml +
-              this.renderInlineNodes(tok.children) +
-              closeHtml +
-            '</span>'
-          );
-        }
-      }
-      return out.join('');
-    };
-
-    TypstWYSIWYGEditor.prototype.updateCaretOverlay = function() {
-      var frag = document.createDocumentFragment();
-      for (var i = 0; i < this.cursors.length; i++) {
-        var pos = this.cursorEngine.sourceToVisualPosition(this.cursors[i].head);
-        if (i === 0) this.currentVLineIndex = pos.vlineIndex;
-        var caretDiv = document.createElement('div');
-        caretDiv.className = 'editor-caret' + (i === 0 ? '' : ' secondary-caret');
-        caretDiv.style.left = pos.x + 'px';
-        caretDiv.style.top = pos.y + 'px';
-        caretDiv.style.height = pos.height + 'px';
-        frag.appendChild(caretDiv);
-      }
-      this.caretLayerEl.innerHTML = '';
-      this.caretLayerEl.appendChild(frag);
-
-      this.cursorEngine.renderSelections(this.cursors);
-    };
-
-    // Explicit single-range edit (toolbar snippets, Tab nav targets). Collapses to one cursor.
-    TypstWYSIWYGEditor.prototype.replaceRange = function(start, end, text) {
-      this.pushUndo();
-      this.rawSource = this.rawSource.slice(0, start) + text + this.rawSource.slice(end);
-      var nextPos = start + text.length;
-      this.setSingleCursor(nextPos, nextPos);
-      this.goalColumnX = null;
-      this.compileAndRender();
-    };
-
-    // Applies per-cursor edits (computed against the current source) back-to-front
-    // so offsets stay valid. Each edit: { start, end, text, cursor }.
-    TypstWYSIWYGEditor.prototype.applyCursorEdits = function(edits) {
-      if (!edits.length) return;
-      this.pushUndo();
-      var src = this.rawSource;
-      var order = [];
-      for (var i = 0; i < edits.length; i++) order.push(i);
-      order.sort(function(a, b) { return edits[b].start - edits[a].start; });
-      var newHeads = new Array(edits.length);
-      for (var o = 0; o < order.length; o++) {
-        var ed = edits[order[o]];
-        src = src.slice(0, ed.start) + ed.text + src.slice(ed.end);
-        newHeads[order[o]] = ed.cursor;
-      }
-      this.rawSource = src;
-      var nextCursors = [];
-      for (var c = 0; c < newHeads.length; c++) {
-        nextCursors.push({ anchor: newHeads[c], head: newHeads[c] });
-      }
-      this.cursors = nextCursors.length ? nextCursors : [{ anchor: 0, head: 0 }];
-      this.goalColumnX = null;
-      this.syncPrimaryCursor();
-      this.compileAndRender();
-    };
-
-    // Same as applyCursorEdits but skips pushUndo (used mid-gesture after an initial push).
-    TypstWYSIWYGEditor.prototype.mutateSourceDirect = function(nextSrc) {
-      this.rawSource = nextSrc;
-      this.compileAndRender();
-    };
-
-    TypstWYSIWYGEditor.prototype.typeTextAtCursors = function(text) {
-      var edits = [];
-      for (var i = 0; i < this.cursors.length; i++) {
-        var s = Math.min(this.cursors[i].anchor, this.cursors[i].head);
-        var e = Math.max(this.cursors[i].anchor, this.cursors[i].head);
-        edits.push({ start: s, end: e, text: text, cursor: s + text.length });
-      }
-      this.applyCursorEdits(edits);
-    };
-
-    TypstWYSIWYGEditor.prototype.backspaceAtCursors = function() {
-      var edits = [];
-      for (var i = 0; i < this.cursors.length; i++) {
-        var s = Math.min(this.cursors[i].anchor, this.cursors[i].head);
-        var e = Math.max(this.cursors[i].anchor, this.cursors[i].head);
-        if (s !== e) {
-          edits.push({ start: s, end: e, text: '', cursor: s });
-        } else if (s > 0) {
-          edits.push({ start: s - 1, end: s, text: '', cursor: s - 1 });
-        }
-      }
-      this.applyCursorEdits(edits);
-    };
-
-    TypstWYSIWYGEditor.prototype.deleteAtCursors = function() {
-      var edits = [];
-      for (var i = 0; i < this.cursors.length; i++) {
-        var s = Math.min(this.cursors[i].anchor, this.cursors[i].head);
-        var e = Math.max(this.cursors[i].anchor, this.cursors[i].head);
-        if (s !== e) {
-          edits.push({ start: s, end: e, text: '', cursor: s });
-        } else if (s < this.rawSource.length) {
-          edits.push({ start: s, end: s + 1, text: '', cursor: s });
-        }
-      }
-      this.applyCursorEdits(edits);
-    };
-
-    // Enter with bullet lifecycle: continue "- "/"- " lists, exit on empty items.
-    TypstWYSIWYGEditor.prototype.enterAtCursors = function() {
-      var edits = [];
-      for (var i = 0; i < this.cursors.length; i++) {
-        var s = Math.min(this.cursors[i].anchor, this.cursors[i].head);
-        var e = Math.max(this.cursors[i].anchor, this.cursors[i].head);
-        var lineStart = this.rawSource.lastIndexOf('\n', s - 1) + 1;
-        var lineEndNl = this.rawSource.indexOf('\n', e);
-        var lineEnd = lineEndNl === -1 ? this.rawSource.length : lineEndNl;
-        var lineText = this.rawSource.slice(lineStart, lineEnd);
-        var listMatch = lineText.match(/^(\s*)([-+])(\s+)(.*)$/);
-
-        if (s === e && listMatch) {
-          var indent = listMatch[1];
-          var sym = listMatch[2];
-          var after = listMatch[4];
-          var markerEndAbs = lineStart + indent.length + 1 + listMatch[3].length;
-          if (after.length === 0) {
-            // Empty bullet: exit the list by removing the marker.
-            edits.push({ start: lineStart + indent.length, end: Math.max(e, markerEndAbs), text: '', cursor: lineStart + indent.length });
-          } else if (s >= markerEndAbs) {
-            // Split bullet: content after caret moves to a fresh bullet item.
-            edits.push({ start: s, end: e, text: '\n' + indent + sym + ' ', cursor: s + 1 + indent.length + 2 });
-          } else {
-            edits.push({ start: s, end: e, text: '\n', cursor: s + 1 });
-          }
-        } else {
-          edits.push({ start: s, end: e, text: '\n', cursor: s + 1 });
-        }
-      }
-      this.applyCursorEdits(edits);
-    };
-
-    // Wrap each cursor's selection (or insert pair / skip over closer).
-    TypstWYSIWYGEditor.prototype.autoPairAtCursors = function(open, close) {
-      var edits = [];
-      var isSymmetric = open === close;
-      for (var i = 0; i < this.cursors.length; i++) {
-        var s = Math.min(this.cursors[i].anchor, this.cursors[i].head);
-        var e = Math.max(this.cursors[i].anchor, this.cursors[i].head);
-        var nextCh = this.rawSource[e];
-        if (s !== e) {
-          var inner = this.rawSource.slice(s, e);
-          edits.push({ start: s, end: e, text: open + inner + close, cursor: e + open.length + close.length });
-        } else if (isSymmetric && nextCh === close) {
-          edits.push({ start: s, end: s, text: '', cursor: s + 1 });
-        } else if (isSymmetric && nextCh && /[\w]/.test(nextCh)) {
-          // Inside a word (e.g. snake_case): insert a single char, no pairing.
-          edits.push({ start: s, end: s, text: open, cursor: s + 1 });
-        } else {
-          edits.push({ start: s, end: s, text: open + close, cursor: s + open.length });
-        }
-      }
-      this.applyCursorEdits(edits);
-    };
-
-    TypstWYSIWYGEditor.prototype.moveVertical = function(dir, extendSelection) {
-      var lines = this.cursorEngine.visualLines;
-      if (!lines.length) return;
-
-      if (this.goalColumnX === null) {
-        this.goalColumnX = this.cursorEngine.sourceToVisualPosition(this.cursors[0].head).clientX;
-      }
-
-      for (var i = 0; i < this.cursors.length; i++) {
-        var c = this.cursors[i];
-        var hasSel = c.anchor !== c.head;
-        var baseOffset = c.head;
-        if (hasSel && !extendSelection) {
-          baseOffset = dir < 0 ? Math.min(c.anchor, c.head) : Math.max(c.anchor, c.head);
-        }
-        var curPos = this.cursorEngine.sourceToVisualPosition(baseOffset);
-        var targetIdx = curPos.vlineIndex + dir;
-        var nextOffset;
-        if (targetIdx < 0) {
-          nextOffset = 0;
-        } else if (targetIdx >= lines.length) {
-          nextOffset = this.rawSource.length;
-        } else {
-          var targetLine = lines[targetIdx];
-          nextOffset = targetLine.start === targetLine.end
-            ? targetLine.start
-            : this.cursorEngine.visualToSourcePosition(this.goalColumnX, targetLine.clientMidY);
-        }
-        c.head = nextOffset;
-        if (!extendSelection) c.anchor = nextOffset;
-      }
-      this.syncPrimaryCursor();
-      this.compileAndRender();
-    };
-
-    TypstWYSIWYGEditor.prototype.moveHorizontal = function(dir, extendSelection, byWord, byLine) {
-      for (var i = 0; i < this.cursors.length; i++) {
-        var c = this.cursors[i];
-        var s = Math.min(c.anchor, c.head);
-        var e = Math.max(c.anchor, c.head);
-        if (s !== e && !extendSelection) {
-          var edge = dir < 0 ? s : e;
-          c.anchor = edge;
-          c.head = edge;
-          continue;
-        }
-        var next = c.head;
-        if (byLine) {
-          if (dir < 0) {
-            var prevNl = this.rawSource.lastIndexOf('\n', c.head - 1);
-            next = prevNl === -1 ? 0 : prevNl + 1;
-          } else {
-            var nextNl = this.rawSource.indexOf('\n', c.head);
-            next = nextNl === -1 ? this.rawSource.length : nextNl;
-          }
-        } else if (byWord) {
-          if (dir < 0) {
-            var subL = this.rawSource.slice(0, c.head);
-            var mL = subL.match(/(\S+\s*|\s+)$/);
-            next = mL ? c.head - mL[0].length : 0;
-          } else {
-            var subR = this.rawSource.slice(c.head);
-            var mR = subR.match(/^(\s*\S+|\s+)/);
-            next = mR ? c.head + mR[0].length : this.rawSource.length;
-          }
-        } else {
-          next = this.clampOffset(c.head + dir);
-        }
-        c.head = next;
-        if (!extendSelection) c.anchor = next;
-      }
-      this.goalColumnX = null;
-      this.syncPrimaryCursor();
-      this.compileAndRender();
-    };
-
-    // Finds the table-block + cell index enclosing `offset` (searches containers too).
-    TypstWYSIWYGEditor.prototype.findTableCellAt = function(offset) {
-      var found = null;
-      function walk(nodes) {
-        for (var i = 0; i < nodes.length && !found; i++) {
-          var n = nodes[i];
-          if (n.type === 'table-block') {
-            for (var c = 0; c < n.cells.length; c++) {
-              var cell = n.cells[c];
-              if (offset >= cell.openBracket && offset <= cell.closeBracket) {
-                found = { table: n, cellIndex: c };
-                return;
-              }
-            }
-          } else if (n.type === 'container-block' && n.children) {
-            walk(n.children);
-          }
-        }
-      }
-      if (this.lastCompileResult) walk(this.lastCompileResult.astNodes);
-      return found;
-    };
-
-    TypstWYSIWYGEditor.prototype.selectWordAt = function(offset) {
-      var left = this.rawSource.slice(0, offset).match(/[A-Za-z0-9_]+$/);
-      var right = this.rawSource.slice(offset).match(/^[A-Za-z0-9_]+/);
-      if (!left && !right) return offset;
-      var s = left ? offset - left[0].length : offset;
-      var e = right ? offset + right[0].length : offset;
-      return { start: s, end: e };
-    };
-
-    TypstWYSIWYGEditor.prototype.selectLineAt = function(offset) {
-      var lineStart = this.rawSource.lastIndexOf('\n', offset - 1) + 1;
-      var nl = this.rawSource.indexOf('\n', offset);
-      var lineEnd = nl === -1 ? this.rawSource.length : nl;
-      return { start: lineStart, end: lineEnd };
-    };
-
-    TypstWYSIWYGEditor.prototype.addCursorAt = function(offset) {
-      for (var i = 0; i < this.cursors.length; i++) {
-        if (this.cursors[i].head === offset && this.cursors[i].anchor === offset) return;
-      }
-      if (this.cursors.length >= 20) return;
-      this.cursors.push({ anchor: offset, head: offset });
-    };
-
-    TypstWYSIWYGEditor.prototype.openColorPicker = function(start, end, currentHex) {
-      if (!this.colorPicker) return;
-      var hex = String(currentHex || '#000000');
-      if (/^#[0-9a-fA-F]{3}$/.test(hex)) {
-        hex = '#' + hex[1] + hex[1] + hex[2] + hex[2] + hex[3] + hex[3];
-      }
-      if (!/^#[0-9a-fA-F]{6}$/.test(hex)) hex = '#0f172a';
-      this.colorSession = { start: start, end: end };
-      this.pushUndo();
-      try {
-        this.colorPicker.value = hex;
-        this.colorPicker.focus();
-        this.colorPicker.click();
-      } catch (err) {
-        this.colorSession = null;
-      }
-    };
-
-    TypstWYSIWYGEditor.prototype.bindEvents = function() {
-      var self = this;
-
-      this.pageEl.addEventListener('mousedown', function(e) {
-        if (e.button !== 0) return;
-        self.hiddenInput.focus();
-
-        // 1. #v(...) drag handle: vertical drag adjusts the value live.
-        var vHandle = e.target && e.target.closest ? e.target.closest('.vspace-drag-handle') : null;
-        if (vHandle && vHandle.hasAttribute('data-v-arg-start')) {
-          e.preventDefault();
-          self.pushUndo();
-          self.vspaceDrag = {
-            argStart: parseInt(vHandle.getAttribute('data-v-arg-start'), 10),
-            argEnd: parseInt(vHandle.getAttribute('data-v-arg-end'), 10),
-            startVal: parseFloat(vHandle.getAttribute('data-v-val')),
-            unit: vHandle.getAttribute('data-v-unit') || 'pt',
-            startY: e.clientY,
-            el: vHandle
-          };
-          vHandle.classList.add('dragging');
-          return;
-        }
-
-        // 2. Color swatch: open the live color picker.
-        var swatch = e.target && e.target.closest ? e.target.closest('.color-swatch') : null;
-        if (swatch && swatch.hasAttribute('data-color-start')) {
-          e.preventDefault();
-          self.openColorPicker(
-            parseInt(swatch.getAttribute('data-color-start'), 10),
-            parseInt(swatch.getAttribute('data-color-end'), 10),
-            swatch.getAttribute('data-color-hex')
-          );
-          return;
-        }
-
-        // 3. Regular caret / selection / multi-cursor interaction.
-        e.preventDefault();
-        var clickedOffset = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY);
-        var isMulti = e.metaKey || e.ctrlKey;
-
-        if (isMulti) {
-          self.addCursorAt(clickedOffset);
-          self.dragCursorIdx = self.cursors.length - 1;
-        } else if (e.detail === 2) {
-          var word = self.selectWordAt(clickedOffset);
-          if (word.start !== undefined) {
-            self.setSingleCursor(word.start, word.end);
-          } else {
-            self.setSingleCursor(clickedOffset, clickedOffset);
-          }
-          self.dragCursorIdx = 0;
-        } else if (e.detail >= 3) {
-          var line = self.selectLineAt(clickedOffset);
-          self.setSingleCursor(line.start, line.end);
-          self.dragCursorIdx = 0;
-        } else if (e.shiftKey) {
-          self.cursors[0].head = clickedOffset;
-          self.syncPrimaryCursor();
-          self.dragCursorIdx = 0;
-        } else {
-          self.setSingleCursor(clickedOffset, clickedOffset);
-          self.dragCursorIdx = 0;
-        }
-
-        self.goalColumnX = null;
-        self.mouseDown = true;
-        self.isDragging = false;
-        self.mouseDownX = e.clientX;
-        self.mouseDownY = e.clientY;
-        self.compileAndRender();
-      });
-
-      window.addEventListener('mousemove', function(e) {
-        // Live #v(...) value scrubbing.
-        if (self.vspaceDrag) {
-          var vd = self.vspaceDrag;
-          var deltaPt = (e.clientY - vd.startY) / 4;
-          var nextVal = Math.round((vd.startVal + deltaPt) * 2) / 2;
-          var nextText = String(nextVal) + vd.unit;
-          var currentText = self.rawSource.slice(vd.argStart, vd.argEnd);
-          if (nextText !== currentText) {
-            self.mutateSourceDirect(self.rawSource.slice(0, vd.argStart) + nextText + self.rawSource.slice(vd.argEnd));
-          }
-          return;
-        }
-
-        if (!self.mouseDown) return;
-        // 4px drag deadzone: plain clicks never start accidental selections.
-        var dist = Math.hypot(e.clientX - self.mouseDownX, e.clientY - self.mouseDownY);
-        if (!self.isDragging && dist < 4) return;
-        self.isDragging = true;
-        var dragOffset = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY);
-        var target = self.cursors[self.dragCursorIdx] || self.cursors[0];
-        if (target && dragOffset !== target.head) {
-          target.head = dragOffset;
-          self.goalColumnX = null;
-          self.compileAndRender();
-        }
-      });
-
-      window.addEventListener('mouseup', function() {
-        if (self.vspaceDrag) {
-          if (self.vspaceDrag.el) self.vspaceDrag.el.classList.remove('dragging');
-          self.vspaceDrag = null;
-        }
-        self.mouseDown = false;
-        self.isDragging = false;
-      });
-
-      // Live color picker updates (single undo entry pushed when the picker opened).
-      if (this.colorPicker) {
-        this.colorPicker.addEventListener('input', function() {
-          if (!self.colorSession) return;
-          var cs = self.colorSession;
-          var nextHex = self.colorPicker.value;
-          self.mutateSourceDirect(self.rawSource.slice(0, cs.start) + nextHex + self.rawSource.slice(cs.end));
-          self.colorSession = { start: cs.start, end: cs.start + nextHex.length };
-        });
-        this.colorPicker.addEventListener('change', function() {
-          self.colorSession = null;
-          self.hiddenInput.focus();
-        });
-      }
-
-      // Direct character typing (incl. IME compositions) at every cursor.
-      this.hiddenInput.addEventListener('input', function() {
-        var val = self.hiddenInput.value;
-        if (!val) return;
-        self.hiddenInput.value = '';
-        self.typeTextAtCursors(val.replace(/\r\n?/g, '\n'));
-      });
-
-      document.addEventListener('paste', function(e) {
-        if (document.activeElement !== self.hiddenInput) return;
-        e.preventDefault();
-        var pasted = (e.clipboardData || window.clipboardData).getData('text/plain') || '';
-        if (!pasted) return;
-        self.typeTextAtCursors(pasted.replace(/\r\n?/g, '\n'));
-        self.hiddenInput.focus();
-      });
-
-      function nativeSelectionOutsidePage() {
-        try {
-          var sel = window.getSelection();
-          return sel && sel.toString() && !self.pageEl.contains(sel.anchorNode);
-        } catch (err) {
-          return false;
-        }
-      }
-
-      document.addEventListener('copy', function(e) {
-        if (nativeSelectionOutsidePage()) return;
-        var parts = [];
-        for (var i = 0; i < self.cursors.length; i++) {
-          var s = Math.min(self.cursors[i].anchor, self.cursors[i].head);
-          var en = Math.max(self.cursors[i].anchor, self.cursors[i].head);
-          if (s !== en) parts.push(self.rawSource.slice(s, en));
-        }
-        if (!parts.length) return;
-        e.preventDefault();
-        e.clipboardData.setData('text/plain', parts.join('\n'));
-      });
-
-      document.addEventListener('cut', function(e) {
-        if (nativeSelectionOutsidePage()) return;
-        var parts = [];
-        var edits = [];
-        for (var i = 0; i < self.cursors.length; i++) {
-          var s = Math.min(self.cursors[i].anchor, self.cursors[i].head);
-          var en = Math.max(self.cursors[i].anchor, self.cursors[i].head);
-          if (s !== en) {
-            parts.push(self.rawSource.slice(s, en));
-            edits.push({ start: s, end: en, text: '', cursor: s });
-          }
-        }
-        if (!parts.length) return;
-        e.preventDefault();
-        e.clipboardData.setData('text/plain', parts.join('\n'));
-        self.applyCursorEdits(edits);
-      });
-
-      this.hiddenInput.addEventListener('keydown', function(e) {
-        var pairMap = {
-          '(': ['(', ')'],
-          '[': ['[', ']'],
-          '{': ['{', '}'],
-          '"': ['"', '"'],
-          "'": ["'", "'"],
-          '`': ['`', '`'],
-          '$': ['$', '$'],
-          '*': ['*', '*'],
-          '_': ['_', '_']
-        };
-
-        // Cmd/Ctrl shortcuts (not Alt combos).
-        if ((e.metaKey || e.ctrlKey) && !e.altKey) {
-          var key = e.key.toLowerCase();
-          if (key === 'z') {
-            e.preventDefault();
-            if (e.shiftKey) self.redo();
-            else self.undo();
-            return;
-          }
-          if (key === 'y') {
-            e.preventDefault();
-            self.redo();
-            return;
-          }
-          if (key === 'a') {
-            e.preventDefault();
-            self.setSingleCursor(0, self.rawSource.length);
-            self.compileAndRender();
-            return;
-          }
-          if (key === 'b' || key === 'i' || key === 'u' || key === 'e') {
-            e.preventDefault();
-            var wraps = {
-              'b': ['*', '*'],
-              'i': ['_', '_'],
-              'u': ['#underline[', ']'],
-              'e': ['$', '$']
-            };
-            var w = wraps[key];
-            var edits = [];
-            for (var wi = 0; wi < self.cursors.length; wi++) {
-              var ws = Math.min(self.cursors[wi].anchor, self.cursors[wi].head);
-              var we = Math.max(self.cursors[wi].anchor, self.cursors[wi].head);
-              var inner = self.rawSource.slice(ws, we);
-              edits.push({ start: ws, end: we, text: w[0] + inner + w[1], cursor: ws + w[0].length + inner.length + w[1].length });
-            }
-            self.applyCursorEdits(edits);
-            return;
-          }
-          if (e.key === 'Backspace' || e.key === 'Delete') {
-            // Cmd+Backspace/Delete: delete to start/end of line.
-            e.preventDefault();
-            var killEdits = [];
-            for (var ki = 0; ki < self.cursors.length; ki++) {
-              var kh = self.cursors[ki].head;
-              var ks = Math.min(self.cursors[ki].anchor, kh);
-              var ke = Math.max(self.cursors[ki].anchor, kh);
-              if (ks !== ke) {
-                killEdits.push({ start: ks, end: ke, text: '', cursor: ks });
-              } else if (e.key === 'Backspace') {
-                var killStart = self.rawSource.lastIndexOf('\n', kh - 1) + 1;
-                if (killStart === kh && kh > 0) {
-                  killEdits.push({ start: kh - 1, end: kh, text: '', cursor: kh - 1 });
-                } else {
-                  killEdits.push({ start: killStart, end: kh, text: '', cursor: killStart });
-                }
-              } else {
-                var nlIdx = self.rawSource.indexOf('\n', kh);
-                var killEnd = nlIdx === -1 ? self.rawSource.length : nlIdx;
-                if (killEnd === kh && kh < self.rawSource.length) {
-                  killEdits.push({ start: kh, end: kh + 1, text: '', cursor: kh });
-                } else {
-                  killEdits.push({ start: kh, end: killEnd, text: '', cursor: kh });
-                }
-              }
-            }
-            self.applyCursorEdits(killEdits);
-            return;
-          }
-        }
-
-        // Auto-closing / wrapping pairs.
-        if (!e.metaKey && !e.ctrlKey && !e.altKey && pairMap[e.key]) {
-          e.preventDefault();
-          var pair = pairMap[e.key];
-          self.autoPairAtCursors(pair[0], pair[1]);
-          return;
-        }
-
-        if (e.key === 'Escape') {
-          if (self.cursors.length > 1) {
-            e.preventDefault();
-            self.setSingleCursor(self.cursors[0].head, self.cursors[0].head);
-            self.compileAndRender();
-            return;
-          }
-        }
-
-        if (e.key === 'ArrowLeft') {
-          e.preventDefault();
-          self.moveHorizontal(-1, e.shiftKey, e.altKey, e.metaKey);
-          return;
-        }
-
-        if (e.key === 'ArrowRight') {
-          e.preventDefault();
-          self.moveHorizontal(1, e.shiftKey, e.altKey, e.metaKey);
-          return;
-        }
-
-        if (e.key === 'ArrowUp') {
-          e.preventDefault();
-          self.moveVertical(-1, e.shiftKey);
-          return;
-        }
-
-        if (e.key === 'ArrowDown') {
-          e.preventDefault();
-          self.moveVertical(1, e.shiftKey);
-          return;
-        }
-
-        if (e.key === 'Home') {
-          e.preventDefault();
-          for (var hi = 0; hi < self.cursors.length; hi++) {
-            var hLine = self.rawSource.lastIndexOf('\n', self.cursors[hi].head - 1) + 1;
-            self.cursors[hi].head = hLine;
-            if (!e.shiftKey) self.cursors[hi].anchor = hLine;
-          }
-          self.goalColumnX = null;
-          self.syncPrimaryCursor();
-          self.compileAndRender();
-          return;
-        }
-
-        if (e.key === 'End') {
-          e.preventDefault();
-          for (var ei = 0; ei < self.cursors.length; ei++) {
-            var eNl = self.rawSource.indexOf('\n', self.cursors[ei].head);
-            var eLine = eNl === -1 ? self.rawSource.length : eNl;
-            self.cursors[ei].head = eLine;
-            if (!e.shiftKey) self.cursors[ei].anchor = eLine;
-          }
-          self.goalColumnX = null;
-          self.syncPrimaryCursor();
-          self.compileAndRender();
-          return;
-        }
-
-        if (e.key === 'Tab') {
-          // Tab / Shift+Tab navigates #table cells when the caret is inside one.
-          var cellHit = self.findTableCellAt(self.cursors[0].head);
-          if (cellHit) {
-            e.preventDefault();
-            var nextIdx = cellHit.cellIndex + (e.shiftKey ? -1 : 1);
-            if (nextIdx >= 0 && nextIdx < cellHit.table.cells.length) {
-              var targetCell = cellHit.table.cells[nextIdx];
-              self.setSingleCursor(targetCell.bodyStart, targetCell.bodyEnd);
-            } else {
-              self.setSingleCursor(cellHit.table.end, cellHit.table.end);
-            }
-            self.compileAndRender();
-            return;
-          }
-        }
-
-        if (e.key === 'Backspace') {
-          e.preventDefault();
-          self.backspaceAtCursors();
-          return;
-        }
-
-        if (e.key === 'Delete') {
-          e.preventDefault();
-          self.deleteAtCursors();
-          return;
-        }
-
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          self.enterAtCursors();
-          return;
-        }
-      });
-    };
-
-    TypstWYSIWYGEditor.prototype.updateDebugPanel = function() {
-      var res = this.lastCompileResult;
-      if (!res) return;
-
-      var caretEl = document.getElementById('dbgCaret');
-      var vlineEl = document.getElementById('dbgVLine');
-      var timeEl = document.getElementById('dbgTime');
-      var perfBadge = document.getElementById('perfBadge');
-
-      if (caretEl) {
-        if (this.cursors.length > 1) {
-          caretEl.textContent = this.cursors.length + ' cursors @ ' + this.cursors.map(function(c) { return c.head; }).join(', ');
-        } else {
-          var sel = this.getSelectionRange();
-          caretEl.textContent = sel.start === sel.end ? String(this.selHead) : (this.selAnchor + ' → ' + this.selHead);
-        }
-      }
-      if (vlineEl) {
-        vlineEl.textContent = (this.currentVLineIndex + 1) + ' / ' + this.cursorEngine.visualLines.length;
-      }
-      if (timeEl) timeEl.textContent = res.elapsedMs + ' ms';
-      if (perfBadge) perfBadge.textContent = res.elapsedMs + ' ms';
-
-      var paneInter = document.getElementById('dbgPane-inter');
-      var paneHeals = document.getElementById('dbgPane-heals');
-      var paneSegs = document.getElementById('dbgPane-segments');
-
-      if (paneInter) paneInter.textContent = res.intermediateTypst;
-      if (paneHeals) {
-        var scopeKeys = Object.keys(res.scope.vars).map(function(k) {
-          var v = res.scope.vars[k];
-          return '  #' + k + ' = ' + (v.value !== undefined ? v.value : v.css) + ' (' + v.type + ')';
-        });
-        var fnKeys = Object.keys(res.scope.fns).map(function(k) {
-          return '  #' + k + '(' + res.scope.fns[k].params + ') = ' + res.scope.fns[k].body.slice(0, 60);
-        });
-        var healLines = res.heals.length
-          ? res.heals.map(function(h) { return '  [' + h.type + ' @' + h.at + '] ' + h.fix; })
-          : ['  (No unclosed syntax heals required)'];
-        paneHeals.textContent =
-          '=== SCOPE VARIABLES ===\n' + scopeKeys.join('\n') +
-          '\n\n=== SCOPE FUNCTIONS ===\n' + (fnKeys.length ? fnKeys.join('\n') : '  (none)') +
-          '\n\n=== AUTO-HEALS ===\n' + healLines.join('\n');
-      }
-      if (paneSegs) {
-        var typeCounts = {};
-        (function countNodes(nodes) {
-          for (var i = 0; i < nodes.length; i++) {
-            typeCounts[nodes[i].type] = (typeCounts[nodes[i].type] || 0) + 1;
-            if (nodes[i].children) countNodes(nodes[i].children);
-          }
-        })(res.astNodes);
-        var summary = Object.keys(typeCounts).map(function(t) { return t + ': ' + typeCounts[t]; }).join(', ');
-        var vlinesSummary = this.cursorEngine.visualLines.map(function(vl, idx) {
-          return 'VLine ' + (idx + 1) + ': [' + vl.start + '..' + vl.end + '] Y=' + Math.round(vl.top) + 'px';
-        });
-        paneSegs.textContent = 'AST [' + summary + ']\n' + vlinesSummary.join('\n');
-      }
-    };
-
-    /*************************************************************************
-     * 7. INITIALIZE APPLICATION, TOOLBAR & DEBUG TABS
-     *************************************************************************/
-    window.addEventListener('DOMContentLoaded', function() {
-      var pageEl = document.getElementById('typstPage');
-      var editor = new TypstWYSIWYGEditor({ pageEl: pageEl });
-      window.typstEditor = editor;
-
-      // Wire Debug Drawer Tabs ("Intermediate Typst", "Heals & Scope", "AST & VLines")
-      var debugTabs = document.querySelectorAll('[data-debug-tab]');
-      for (var t = 0; t < debugTabs.length; t++) {
-        (function(tabBtn) {
-          tabBtn.addEventListener('click', function(e) {
-            e.preventDefault();
-            var target = tabBtn.getAttribute('data-debug-tab');
-            for (var k = 0; k < debugTabs.length; k++) {
-              debugTabs[k].classList.toggle('active', debugTabs[k] === tabBtn);
-            }
-            var panes = document.querySelectorAll('.debug-pane');
-            for (var p = 0; p < panes.length; p++) {
-              panes[p].classList.toggle('active', panes[p].id === 'dbgPane-' + target);
-            }
-          });
-        })(debugTabs[t]);
-      }
-
-      // Wire Toolbar Formatting & Insertion Actions
-      function applySnippet(prefix, suffix, placeholder) {
-        var sel = editor.getSelectionRange();
-        var hasSel = sel.start !== sel.end;
-        var inner = hasSel ? editor.rawSource.slice(sel.start, sel.end) : (placeholder || '');
-        editor.replaceRange(sel.start, sel.end, prefix + inner + (suffix || ''));
-        editor.hiddenInput.focus();
-      }
-
-      var actions = {
-        bold: function() { applySnippet('*', '*', 'bold'); },
-        italic: function() { applySnippet('_', '_', 'italic'); },
-        underline: function() { applySnippet('#underline[', ']', 'underlined'); },
-        code: function() { applySnippet('`', '`', 'code'); },
-        heading: function() { applySnippet('\n== ', '', 'Section Heading'); },
-        math: function() { applySnippet('$', '$', 'x^2 + y^2 = z^2'); },
-        center: function() { applySnippet('#align(center)[\n  ', '\n]', 'Centered text'); },
-        rect: function() { applySnippet('#rect(fill: rgb("#f0fdf4"), inset: 10pt, radius: 4pt)[\n  ', '\n]', 'Box content'); },
-        table: function() { applySnippet('#table(columns: 3, [Header A], [Header B], [Header C], [', '], [Cell 2], [Cell 3])', 'Cell 1'); },
-        pagebreak: function() { applySnippet('\n#pagebreak()\n', '', ''); },
-        debug: function() {
-          var drawer = document.getElementById('debugDrawer');
-          var btn = document.getElementById('btnDebug');
-          var isOpen = !drawer.classList.contains('open');
-          drawer.classList.toggle('open', isOpen);
-          if (btn) btn.classList.toggle('active', isOpen);
-          editor.cursorEngine.rebuildIndex();
-          editor.updateCaretOverlay();
-        },
-        export: function() {
-          var blob = new Blob([editor.rawSource], { type: 'text/plain;charset=utf-8' });
-          var url = URL.createObjectURL(blob);
-          var a = document.createElement('a');
-          a.href = url;
-          a.download = 'document.typ';
-          a.click();
-          URL.revokeObjectURL(url);
-        }
-      };
-
-      var btns = document.querySelectorAll('[data-action]');
-      for (var i = 0; i < btns.length; i++) {
-        (function(b) {
-          b.addEventListener('mousedown', function(e) { e.preventDefault(); });
-          b.addEventListener('click', function(e) {
-            e.preventDefault();
-            var act = b.getAttribute('data-action');
-            if (actions[act]) actions[act]();
-          });
-        })(btns[i]);
-      }
-
-      var closeDbg = document.getElementById('btnCloseDebug');
-      if (closeDbg) {
-        closeDbg.addEventListener('click', function() { actions.debug(); });
-      }
-
-      window.addEventListener('resize', function() {
-        editor.cursorEngine.rebuildIndex();
-        editor.updateCaretOverlay();
-      });
-    });
-
-  })();
-  </script>
-  </body>
+        <!-- Print Mount for Real Typst Compiled SVG Pages -->
+        <div id="typstPrintMount"></div>
+
+        <div class="status-toast" id="statusToast"></div>
+
+        <textarea
+            id="hiddenInput"
+            class="hidden-input"
+            autocapitalize="off"
+            autocomplete="off"
+            autocorrect="off"
+            spellcheck="false"
+        ></textarea>
+        <input
+            type="color"
+            id="colorPickerInput"
+            style="
+                position: fixed;
+                opacity: 0;
+                pointer-events: none;
+                width: 1px;
+                height: 1px;
+                top: 0;
+                left: 0;
+            "
+        />
+        <input
+            type="file"
+            id="fileUploadInput"
+            multiple
+            style="
+                position: fixed;
+                opacity: 0;
+                pointer-events: none;
+                width: 1px;
+                height: 1px;
+                top: 0;
+                left: 0;
+            "
+        />
+
+        <script type="module" src="/src/main.js"></script>
+    </body>
 </html>

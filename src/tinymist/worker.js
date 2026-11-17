@@ -147,8 +147,11 @@ self.onmessage = async (e) => {
       sendNotification: ({ method, params }) => {
         self.postMessage({ jsonrpc: '2.0', method, params });
       },
-      // Required by sync-ls JsTransportSender (write-only in this tinymist build); identity keeps promise plumbing sane.
-      resolveFn: (value) => value,
+      // Package spec resolver: ({ name, namespace, version }) => string path | undefined.
+      // The browser worker has no package cache, so every spec is unresolvable;
+      // returning undefined surfaces PackageError::NotFound instead of trapping
+      // on a non-string value inside JsRegistry::resolve.
+      resolveFn: () => undefined,
     });
 
     self.postMessage({ method: 'serverWorkerReady', version });

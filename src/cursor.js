@@ -37,6 +37,18 @@ TypstBidirectionalCursor.prototype.rebuildIndex = function() {
             kind: kind
           });
         } else {
+          var tag = c.tagName ? c.tagName.toLowerCase() : '';
+          if (
+            tag === 'svg' ||
+            (c.classList && (
+              c.classList.contains('typ-wasm-live-preview') ||
+              c.classList.contains('typ-wasm-block-render') ||
+              c.classList.contains('math-live-tooltip') ||
+              c.classList.contains('typ-image-container')
+            ))
+          ) {
+            continue;
+          }
           walk(c);
         }
       }
@@ -56,7 +68,7 @@ TypstBidirectionalCursor.prototype.buildVisualLines = function() {
   var scale = this.scale || 1;
   var vlineEls = this.contentEl.querySelectorAll('.vline');
   var lines = [];
-  var rowTol = 6 * scale;
+  var rowTol = EditorConfig.hitTest.rowGroupTolerancePx * scale;
 
   for (var i = 0; i < vlineEls.length; i++) {
     var vl = vlineEls[i];
@@ -66,7 +78,6 @@ TypstBidirectionalCursor.prototype.buildVisualLines = function() {
     var e = parseInt(vl.getAttribute('data-line-end'), 10);
     if (isNaN(s) || isNaN(e) || r.height <= 0) continue;
 
-    // Collect client rects of inline segments inside this .vline to detect soft-wrapped visual rows
     var subRows = [];
     var segEls = vl.querySelectorAll('[data-seg-start]');
     for (var j = 0; j < segEls.length; j++) {
@@ -176,9 +187,10 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
     chosen = bestSeg;
   }
 
+  var defLineH = EditorConfig.hitTest.defaultLineHeightPx * scale;
   var clientX = pageRect.left + EditorConfig.page.paddingH * scale;
   var clientY = pageRect.top + EditorConfig.page.paddingV * scale;
-  var height = 18 * scale;
+  var height = defLineH;
 
   if (chosen) {
     if ((chosen.kind === 'run' || chosen.kind === 'chip-inner') && chosen.textNode) {
@@ -192,12 +204,12 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
           var er = endRects[endRects.length - 1];
           clientX = er.right;
           clientY = er.top;
-          height = er.height || (17 * scale);
+          height = er.height || defLineH;
         } else {
           var fbRect = chosen.el.getBoundingClientRect();
           clientX = fbRect.right;
           clientY = fbRect.top;
-          height = fbRect.height || (17 * scale);
+          height = fbRect.height || defLineH;
         }
       } else {
         this._sharedRange.setStart(chosen.textNode, localOff);
@@ -206,7 +218,7 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
         if (rects.length > 0 && rects[0].height > 0) {
           clientX = rects[0].left;
           clientY = rects[0].top;
-          height = rects[0].height || (17 * scale);
+          height = rects[0].height || defLineH;
         } else if (localOff < nodeVal.length) {
           this._sharedRange.setStart(chosen.textNode, localOff);
           this._sharedRange.setEnd(chosen.textNode, localOff + 1);
@@ -214,12 +226,12 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
           var nr = nextRects.length > 0 ? nextRects[0] : chosen.el.getBoundingClientRect();
           clientX = nr.left;
           clientY = nr.top;
-          height = nr.height || (17 * scale);
+          height = nr.height || defLineH;
         } else {
           var elR = chosen.el.getBoundingClientRect();
           clientX = elR.left;
           clientY = elR.top;
-          height = elR.height || (17 * scale);
+          height = elR.height || defLineH;
         }
       }
     } else {
@@ -231,7 +243,7 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
         clientX = elRect.left;
       }
       clientY = elRect.top;
-      height = elRect.height || (17 * scale);
+      height = elRect.height || defLineH;
     }
   }
 
@@ -299,7 +311,7 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
 
   var bestOffset = targetLine.start;
   var bestDist = Infinity;
-  var vWeight = 14; // Strong vertical weight so wrapped sub-rows never bleed across lines
+  var vWeight = EditorConfig.hitTest.verticalWeight;
   var tol = EditorConfig.hitTest.pillBoxTolerancePx;
   var eps = EditorConfig.hitTest.tieBreakEpsilon;
   var rowCheckY = Math.max(targetLine.clientTop, Math.min(targetLine.clientBottom, clientY));
@@ -307,8 +319,8 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
   var considerCandidate = function(candOff, edgeX, rTop, rBottom, isChipInner) {
     var dx = Math.abs(clientX - edgeX);
     var dy = 0;
-    if (rowCheckY < rTop - 2) dy = rTop - rowCheckY;
-    else if (rowCheckY > rBottom + 2) dy = rowCheckY - rBottom;
+    if (rowCheckY < rTop - tol) dy = rTop - rowCheckY;
+    else if (rowCheckY > rBottom + tol) dy = rowCheckY - rBottom;
     var dist = dx + dy * vWeight;
     if (
       dist < bestDist - eps ||
@@ -371,10 +383,89 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
 
   return bestOffset;
 };
-// Maps a click inside a rendered pill (WASM SVG block, equation) to the exact
-// proportional source offset in [segStart, segEnd]. Uses the existing hit-test
-// first (exact for wrapped lines), clamped to the pill range; falls back to
-// bounding-rect proportional mapping when hit-test data is unavailable.
+
+// Inspects rendered Typst <svg> glyph/shape bounding boxes (grouped by visual rows)
+// so clicking anywhere inside a rendered Typst SVG block or page maps to exact source line & char.
+TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl, segStart, segEnd, clientX, clientY, rawSource) {
+  var s = parseInt(segStart, 10) || 0;
+  var e = parseInt(segEnd, 10) || s;
+  if (e <= s || !svgEl) return s;
+
+  var glyphNodes = svgEl.querySelectorAll('g.typst-text use, g.typst-text path, path.typst-shape, rect, text');
+  var boxes = [];
+  for (var i = 0; i < glyphNodes.length && boxes.length < 1500; i++) {
+    var br = glyphNodes[i].getBoundingClientRect();
+    if (br.width > 0.2 || br.height > 0.2) {
+      boxes.push({
+        left: br.left,
+        right: br.right,
+        top: br.top,
+        bottom: br.bottom,
+        midX: (br.left + br.right) / 2,
+        midY: (br.top + br.bottom) / 2
+      });
+    }
+  }
+  if (boxes.length === 0) return null;
+
+  boxes.sort(function(a, b) { return a.midY - b.midY; });
+  var rowTol = EditorConfig.hitTest.rowGroupTolerancePx * (this.scale || 1);
+  var rows = [];
+  for (var b = 0; b < boxes.length; b++) {
+    var bx = boxes[b];
+    var row = rows.length ? rows[rows.length - 1] : null;
+    if (row && Math.abs(row.midY - bx.midY) <= rowTol) {
+      row.items.push(bx);
+      row.left = Math.min(row.left, bx.left);
+      row.right = Math.max(row.right, bx.right);
+      row.top = Math.min(row.top, bx.top);
+      row.bottom = Math.max(row.bottom, bx.bottom);
+      row.midY = (row.top + row.bottom) / 2;
+    } else {
+      rows.push({
+        items: [bx],
+        left: bx.left,
+        right: bx.right,
+        top: bx.top,
+        bottom: bx.bottom,
+        midY: bx.midY
+      });
+    }
+  }
+
+  var bestRowIdx = 0;
+  var bestRowDist = Infinity;
+  for (var r = 0; r < rows.length; r++) {
+    var rw = rows[r];
+    var dy = clientY < rw.top ? rw.top - clientY : (clientY > rw.bottom ? clientY - rw.bottom : 0);
+    if (dy < bestRowDist) {
+      bestRowDist = dy;
+      bestRowIdx = r;
+    }
+  }
+
+  var chosenRow = rows[bestRowIdx];
+  var rowWidth = Math.max(1, chosenRow.right - chosenRow.left);
+  var hxFrac = Math.max(0, Math.min(1, (clientX - chosenRow.left) / rowWidth));
+
+  var slice = (rawSource || '').slice(s, e);
+  var srcLines = slice.split('\n');
+  if (srcLines.length > 1) {
+    var lineIdx = Math.min(
+      srcLines.length - 1,
+      Math.max(0, Math.round((bestRowIdx / Math.max(1, rows.length - 1)) * (srcLines.length - 1)))
+    );
+    var lineStart = s;
+    for (var li = 0; li < lineIdx; li++) {
+      lineStart += srcLines[li].length + 1;
+    }
+    var charOff = Math.round(hxFrac * srcLines[lineIdx].length);
+    return Math.max(s, Math.min(e, lineStart + charOff));
+  }
+
+  return Math.max(s, Math.min(e, Math.round(s + hxFrac * (e - s))));
+};
+
 TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, segStart, segEnd, clientX, clientY, rawSource) {
   var s = parseInt(segStart, 10);
   var e = parseInt(segEnd, 10);
@@ -382,14 +473,28 @@ TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, seg
   if (isNaN(e)) e = s;
   if (e < s) { var tmp = s; s = e; e = tmp; }
   if (e === s) return s;
+
   try {
-    if (this.visualLines && this.visualLines.length > 0) {
+    var svgEl = el && el.tagName && el.tagName.toLowerCase() === 'svg'
+      ? el
+      : (el && el.querySelector ? el.querySelector('svg') : null);
+    if (svgEl) {
+      var svgMapped = this.mapRenderedSvgClickToSource(svgEl, s, e, clientX, clientY, rawSource);
+      if (typeof svgMapped === 'number' && !isNaN(svgMapped)) {
+        return svgMapped;
+      }
+    }
+
+    if (this.visualLines && this.visualLines.length > 0 && el && !svgEl) {
       var off = this.visualToSourcePosition(clientX, clientY);
       if (typeof off === 'number' && !isNaN(off)) {
         return Math.max(s, Math.min(e, Math.round(off)));
       }
     }
-  } catch (err) {}
+  } catch (err) {
+    console.error('mapClickInsidePillToSource hit-test error:', err);
+  }
+
   try {
     var rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
     if (!rect || (rect.width <= 0 && rect.height <= 0)) return s;
@@ -397,11 +502,10 @@ TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, seg
     var fy = rect.height > 0 ? (clientY - rect.top) / rect.height : 0;
     fx = Math.max(0, Math.min(1, fx));
     fy = Math.max(0, Math.min(1, fy));
-    // Wide pills (equations): x dominates. Tall blocks: blend y so clicks on
-    // lower rows map deeper into the source range.
     var frac = rect.height > rect.width * 1.5 ? (fy * 0.6 + fx * 0.4) : fx;
     return Math.max(s, Math.min(e, Math.round(s + frac * (e - s))));
   } catch (err2) {
+    console.error('mapClickInsidePillToSource bounding-rect fallback error:', err2);
     return s;
   }
 };
@@ -469,7 +573,7 @@ TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
   if (rawRects.length === 0) return;
 
   rawRects.sort(function(a, b) {
-    return Math.abs(a.top - b.top) > 5 ? a.top - b.top : a.left - b.left;
+    return Math.abs(a.top - b.top) > EditorConfig.hitTest.lineGroupToleranceY ? a.top - b.top : a.left - b.left;
   });
 
   var merged = [rawRects[0]];

@@ -721,7 +721,6 @@ var TypstBidirectionalTranspiler = {
 
         if (curLineEnd < rangeEnd && src[curLineEnd] === '\n') {
           var nextLineStart = curLineEnd + 1;
-          var cursorAtNextLine = activeCursorOffsets && activeCursorOffsets.indexOf(nextLineStart) !== -1;
 
           if (nextLineStart < rangeEnd && src[nextLineStart] !== '\n') {
             var nextNl2 = src.indexOf('\n', nextLineStart);
@@ -735,31 +734,19 @@ var TypstBidirectionalTranspiler = {
               nextTrim.startsWith('- ') ||
               nextTrim.startsWith('+ ') ||
               nextTrim.startsWith('```') ||
-              nextTrim.startsWith('#')
+              nextTrim.startsWith('#') ||
+              nextTrim.startsWith('$')
             );
             if (!isSpecialNext) {
+              var isExplicitHardBreak = /(?:^|\s)\\$/.test(curLineStr.trimEnd());
               parInlines.push({
-                type: 'intersymbol-nl',
+                type: isExplicitHardBreak ? 'hard-nl' : 'soft-nl',
                 start: curLineEnd,
                 end: curLineEnd + 1
               });
               pos = nextLineStart;
               continue;
             }
-          } else if (cursorAtNextLine) {
-            parInlines.push({
-              type: 'intersymbol-nl',
-              start: curLineEnd,
-              end: curLineEnd + 1
-            });
-            parInlines.push({
-              type: 'text',
-              start: nextLineStart,
-              end: nextLineStart,
-              text: ''
-            });
-            pos = nextLineStart;
-            break;
           }
           pos = curLineEnd + 1;
           break;
@@ -775,7 +762,7 @@ var TypstBidirectionalTranspiler = {
         end: parInlines.length ? parInlines[parInlines.length - 1].end : parStart,
         inlines: parInlines
       });
-      if (intermediateParts) intermediateParts.push(parInterLines.join(' #[↵] '));
+      if (intermediateParts) intermediateParts.push(parInterLines.join(' '));
     }
 
     if (rangeStart === 0 && (src.length === 0 || src[src.length - 1] === '\n')) {

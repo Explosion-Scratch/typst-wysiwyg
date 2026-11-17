@@ -3,12 +3,14 @@
 
 import { EditorConfig, escapeHtml, showToast } from './config.js';
 import { TypstCompletionEngine } from './completion.js';
+import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
 
 /*************************************************************************
  * 11. CONTEXT-AWARE AUTOCOMPLETE, LOSSLESS TABLES & INPUT HANDLERS
  *************************************************************************/
-TypstWYSIWYGEditor.prototype.updateLspPopup = function() {
+TypstWYSIWYGEditor.prototype.updateLspPopup = function(manual) {
+  var self = this;
   var popup = document.getElementById('lspPopup');
   if (!popup) return;
   if (this.hasActiveRangeSelection() || this.cursors.length === 0) {
@@ -17,7 +19,13 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function() {
     return;
   }
   var head = this.cursors[0].head;
-  var items = TypstCompletionEngine.getCompletions(this.rawSource, head, this.lastCompile ? this.lastCompile.scope : null);
+  var items = TypstCompletionEngine.getCompletions(
+    this.rawSource,
+    head,
+    this.lastCompile ? this.lastCompile.scope : null,
+    TypstVFS.activeFile,
+    Boolean(manual)
+  );
   if (!items || items.length === 0) {
     popup.classList.remove('open');
     this.lspItems = [];
@@ -27,11 +35,27 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function() {
   this.lspItems = items;
   if (this.lspActiveIndex >= items.length) this.lspActiveIndex = 0;
 
+  var activeItem = items[this.lspActiveIndex];
+  if (activeItem && !activeItem._resolvedRequested) {
+    activeItem._resolvedRequested = true;
+    TypstCompletionEngine.resolveCompletionItem(activeItem).then(function() {
+      if (self.lspItems && self.lspItems[self.lspActiveIndex] === activeItem) {
+        var detailEl = popup.querySelector('.lsp-item.active .lsp-detail');
+        if (detailEl && activeItem.detail) {
+          detailEl.textContent = activeItem.detail;
+        }
+      }
+    }).catch(function(err) {
+      console.warn('LSP resolve update failed:', err);
+    });
+  }
+
   var pos = this.cursorEngine.sourceToVisualPosition(head);
   popup.style.left = Math.min(window.innerWidth - EditorConfig.overlays.lspPopupMarginX, Math.max(12, pos.clientX)) + 'px';
   popup.style.top = Math.min(window.innerHeight - EditorConfig.overlays.lspPopupMarginY, pos.clientY + EditorConfig.overlays.lspPopupOffsetY) + 'px';
 
-  var headerTitle = items[0].modeLabel || 'Typst Introspection';
+  var sigHint = TypstCompletionEngine.getActiveSignatureHint();
+  var headerTitle = sigHint && sigHint.label ? sigHint.label : (items[0].modeLabel || 'Tinymist LSP');
   var html = '<div class="lsp-header"><span>' + escapeHtml(headerTitle) + '</span><span>Tab / ↵</span></div>';
   for (var i = 0; i < items.length; i++) {
     var it = items[i];
@@ -439,7 +463,7 @@ TypstWYSIWYGEditor.prototype.deleteAtCursors = function(direction, e) {
     clearTimeout(this._repeatCompileTimer);
     this._repeatCompileTimer = setTimeout(function() {
       self.render(false);
-    }, 120);
+    }, EditorConfig.timing.repeatCompileDebounceMs);
   } else {
     this.render(false);
   }
@@ -638,7 +662,25 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    // 4. Direct click inside an expanded WASM block's live preview (.typ-wasm-live-preview)
+    // 4a. Direct click on a rendered Typst SVG page in SVG View Mode
+    var svgPageEl = e.target.closest ? e.target.closest('.svg-page-card[data-svg-page-idx]') : null;
+    if (svgPageEl) {
+      e.preventDefault();
+      var spStart = parseInt(svgPageEl.getAttribute('data-seg-start'), 10) || 0;
+      var spEnd = parseInt(svgPageEl.getAttribute('data-seg-end'), 10) || self.rawSource.length;
+      var svgHitOffset = self.cursorEngine.mapClickInsidePillToSource(svgPageEl, spStart, spEnd, e.clientX, e.clientY, self.rawSource);
+      self.cursors = [{ anchor: svgHitOffset, head: svgHitOffset, preferredX: e.clientX }];
+      self.toggleSvgViewMode(false);
+      var jumpPos = self.cursorEngine.sourceToVisualPosition(svgHitOffset);
+      self.workspaceEl.scrollTo({
+        top: Math.max(0, jumpPos.y * (self.cursorEngine.scale || 1) - EditorConfig.overlays.scrollTopOffsetOutlinePx),
+        behavior: 'smooth'
+      });
+      self.hiddenInput.focus();
+      return;
+    }
+
+    // 4b. Direct click inside an expanded WASM block's live preview (.typ-wasm-live-preview) or pill SVG
     var livePreviewEl = e.target.closest ? e.target.closest('.typ-wasm-live-preview[data-preview-start]') : null;
     var clickedOffset;
     if (livePreviewEl) {
@@ -657,9 +699,12 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    // If double-clicking immediately after a single-click that expanded a pill and shifted DOM layout, use the resolved offset
-    if (e.detail === 2 && self._lastExpandedPillClick && (performance.now() - self._lastExpandedPillClick.time < 450)) {
-      if (Math.hypot(e.clientX - self._lastExpandedPillClick.x, e.clientY - self._lastExpandedPillClick.y) < 12 && livePreviewEl) {
+    if (
+      e.detail === 2 &&
+      self._lastExpandedPillClick &&
+      (performance.now() - self._lastExpandedPillClick.time < EditorConfig.hitTest.pillClickMergeWindowMs)
+    ) {
+      if (Math.hypot(e.clientX - self._lastExpandedPillClick.x, e.clientY - self._lastExpandedPillClick.y) < EditorConfig.hitTest.pillClickMergeRadiusPx && livePreviewEl) {
         clickedOffset = self._lastExpandedPillClick.offset;
       }
     }
@@ -914,6 +959,14 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         document.getElementById('lspPopup').classList.remove('open');
         return;
       }
+    }
+
+    if (e.ctrlKey && e.code === 'Space') {
+      e.preventDefault();
+      var curHead = self.cursors[0] ? self.cursors[0].head : 0;
+      TypstCompletionEngine.triggerManualCompletion(self.rawSource, curHead, TypstVFS.activeFile);
+      self.updateLspPopup(true);
+      return;
     }
 
     // 2. Table Cmd+Enter / Ctrl+Enter: Add New Row Below (must run before generic Mod shortcuts)

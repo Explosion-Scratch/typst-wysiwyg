@@ -87,8 +87,7 @@ var TypstSyntaxHighlighter = {
       if (m[1]) {
         cls = 'tok-comment';
       } else if (m[2]) {
-        // rgb(...) or luma(...) call
-        cls = 'tok-fn';
+        // rgb(...) or luma(...) call: place swatch directly inside parens before color argument
         var cleanFn = tok.replace(/^#/, '');
         var hexInside = cleanFn.match(/^rgb\(\s*["'](#[0-9a-fA-F]{3,8})["']\s*\)$/);
         var colObj = TypstScopeEvaluator.evalExpr(cleanFn, scope);
@@ -97,11 +96,37 @@ var TypstSyntaxHighlighter = {
             var relHexIdx = tok.indexOf(hexInside[1]);
             var hS = tStart + relHexIdx;
             var hE = hS + hexInside[1].length;
-            swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(colObj.css) + '" data-color-start="' + hS + '" data-color-end="' + hE + '" data-color-mode="hex" data-color-hex="' + escapeHtml(hexInside[1]) + '" title="Pick color (' + escapeHtml(hexInside[1]) + ')"></span>';
+            swatchHtml =
+              '<span class="color-swatch" style="background:' + escapeHtml(colObj.css) +
+              '" data-color-start="' + hS + '" data-color-end="' + hE +
+              '" data-color-mode="hex" data-color-hex="' + escapeHtml(hexInside[1]) +
+              '" title="Pick color (' + escapeHtml(hexInside[1]) + ')"></span>';
           } else {
-            swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(colObj.css) + '" data-color-start="' + tStart + '" data-color-end="' + tEnd + '" data-color-mode="expr" data-color-hex="' + escapeHtml(colObj.hex) + '" title="Pick color (' + escapeHtml(tok) + ')"></span>';
+            swatchHtml =
+              '<span class="color-swatch" style="background:' + escapeHtml(colObj.css) +
+              '" data-color-start="' + tStart + '" data-color-end="' + tEnd +
+              '" data-color-mode="expr" data-color-hex="' + escapeHtml(colObj.hex) +
+              '" title="Pick color (' + escapeHtml(tok) + ')"></span>';
           }
         }
+        var openParenIdx = tok.indexOf('(');
+        var closeParenIdx = tok.lastIndexOf(')');
+        if (openParenIdx !== -1 && closeParenIdx > openParenIdx) {
+          var argStartIdx = openParenIdx + 1;
+          while (argStartIdx < closeParenIdx && /\s/.test(tok[argStartIdx])) argStartIdx++;
+          var prefixPart = tok.slice(0, argStartIdx);
+          var innerPart = tok.slice(argStartIdx, closeParenIdx);
+          var suffixPart = tok.slice(closeParenIdx);
+          var innerCls = hexInside ? 'tok-str' : 'tok-num';
+
+          out +=
+            '<span class="tok-fn" data-seg-start="' + tStart + '" data-seg-end="' + (tStart + argStartIdx) + '" data-seg-kind="' + kind + '">' + escapeHtml(prefixPart) + '</span>' +
+            swatchHtml +
+            '<span class="' + innerCls + '" data-seg-start="' + (tStart + argStartIdx) + '" data-seg-end="' + (tStart + closeParenIdx) + '" data-seg-kind="' + kind + '">' + escapeHtml(innerPart) + '</span>' +
+            '<span class="tok-sym" data-seg-start="' + (tStart + closeParenIdx) + '" data-seg-end="' + tEnd + '" data-seg-kind="' + kind + '">' + escapeHtml(suffixPart) + '</span>';
+          continue;
+        }
+        cls = 'tok-fn';
       } else if (m[3]) {
         cls = 'tok-str';
         if (/^["']#[0-9a-fA-F]{3,8}["']$/.test(tok)) {
@@ -141,7 +166,7 @@ var TypstSyntaxHighlighter = {
         }
       }
 
-      out += '<span class="' + cls + '" data-seg-start="' + tStart + '" data-seg-end="' + tEnd + '" data-seg-kind="' + kind + '"' + extraAttrs + '>' + escapeHtml(tok) + '</span>' + swatchHtml;
+      out += swatchHtml + '<span class="' + cls + '" data-seg-start="' + tStart + '" data-seg-end="' + tEnd + '" data-seg-kind="' + kind + '"' + extraAttrs + '>' + escapeHtml(tok) + '</span>';
     }
     return out;
   }

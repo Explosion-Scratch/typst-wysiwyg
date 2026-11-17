@@ -1,6 +1,3 @@
-// *************************************************************************/
-// Extracted from new.html lines 6936-7198.
-
 import { EditorConfig, EditorDefaults, showToast } from './config.js';
 import { TypstCompletionEngine } from './completion.js';
 import { TypstUniverseRegistry } from './universe.js';
@@ -11,9 +8,6 @@ import './editor-input.js';
 import './editor-sidebar.js';
 import './styles.css';
 
-/*************************************************************************
- * 13. BOOTSTRAP & UI CHROME WIRING
- *************************************************************************/
 var editor = new TypstWYSIWYGEditor({
   workspaceEl: document.getElementById('workspace'),
   scaleStageEl: document.getElementById('pageScaleStage'),
@@ -28,15 +22,19 @@ editor.bindEditorEvents();
 editor.render();
 editor.updateResponsiveScale();
 
-// Initialize Real Typst.ts WASM Compiler, Dynamic LSP Introspection & Universe Registry
+// Initialize Vite-bundled Typst WASM Compiler, Tinymist WASM LSP Worker & Universe Registry
 TypstCompletionEngine.onAsyncUpdate = function() {
   editor.updateLspPopup();
+};
+TypstCompletionEngine.onDiagnosticsUpdate = function(diags) {
+  TypstWasmBridge.setLspDiagnostics(diags);
+  editor.updateDebugInspector();
 };
 TypstWasmBridge.onUpdateCallback = function() {
   editor.render(true);
 };
 TypstWasmBridge.init(function() {
-  TypstCompletionEngine.bootstrapFromWasm();
+  TypstCompletionEngine.bootstrapFromWasm(TypstWasmBridge.compilerVersion);
   editor.render(false);
 });
 TypstUniverseRegistry.fetchRegistry(function() {
@@ -46,6 +44,13 @@ TypstUniverseRegistry.fetchRegistry(function() {
 window.addEventListener('resize', function() {
   editor.updateResponsiveScale();
 });
+
+if (typeof ResizeObserver !== 'undefined' && editor.workspaceEl) {
+  var wsResizeObserver = new ResizeObserver(function() {
+    editor.updateResponsiveScale();
+  });
+  wsResizeObserver.observe(editor.workspaceEl);
+}
 
 // Clicking compiler badge opens Diagnostics tab in Debug Inspector
 document.getElementById('compilerBadge').addEventListener('click', function() {
@@ -63,7 +68,7 @@ document.getElementById('compilerBadge').addEventListener('click', function() {
   editor.updateDebugInspector();
 });
 
-// Topbar Menu Dropdown Accelerators (With 240ms Hover-Intent Grace Timer for Submenus)
+// Topbar Menu Dropdown Accelerators (With Hover-Intent Grace Timer for Submenus)
 var topMenuWraps = document.querySelectorAll('.menu-wrap[data-top-menu]');
 var menuCloseTimer = null;
 
@@ -74,6 +79,7 @@ function openMenuById(targetId) {
     allMenus[i].classList.toggle('open', allMenus[i].id === targetId);
   }
 }
+
 for (var mw = 0; mw < topMenuWraps.length; mw++) {
   (function(wrapEl) {
     var btn = wrapEl.querySelector('[data-menu-toggle]');
@@ -92,12 +98,11 @@ for (var mw = 0; mw < topMenuWraps.length; mw++) {
       menuCloseTimer = setTimeout(function() {
         var menuEl = document.getElementById(menuId);
         if (menuEl) menuEl.classList.remove('open');
-      }, 240);
+      }, EditorConfig.overlays.menuHoverGraceMs);
     });
   })(topMenuWraps[mw]);
 }
 
-// Submenu hover-intent tolerance so moving diagonally into a submenu keeps it open
 var submenuItems = document.querySelectorAll('.menu-item.has-submenu');
 for (var sm = 0; sm < submenuItems.length; sm++) {
   (function(subEl) {
@@ -114,10 +119,95 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
       clearTimeout(subTimer);
       subTimer = setTimeout(function() {
         subEl.classList.remove('submenu-open');
-      }, 240);
+      }, EditorConfig.overlays.menuHoverGraceMs);
     });
   })(submenuItems[sm]);
 }
+
+// Google-Docs-Style Interactive Table Dimension Grid Pickers (Menu + Toolbar)
+(function initTableGridPickers() {
+  var rows = EditorConfig.overlays.tablePickerRows;
+  var cols = EditorConfig.overlays.tablePickerCols;
+  var pickers = document.querySelectorAll('[data-table-grid-picker]');
+
+  for (var p = 0; p < pickers.length; p++) {
+    (function(pickerEl) {
+      var gridHtml = '<div class="table-grid" style="grid-template-columns:repeat(' + cols + ', 16px);">';
+      for (var r = 1; r <= rows; r++) {
+        for (var c = 1; c <= cols; c++) {
+          gridHtml += '<div class="table-grid-cell" data-row="' + r + '" data-col="' + c + '"></div>';
+        }
+      }
+      gridHtml += '</div><div class="table-grid-label">Insert Table</div>';
+      pickerEl.innerHTML = gridHtml;
+
+      var labelEl = pickerEl.querySelector('.table-grid-label');
+      var cellEls = pickerEl.querySelectorAll('.table-grid-cell');
+
+      function highlightGrid(hRow, hCol) {
+        for (var i = 0; i < cellEls.length; i++) {
+          var cr = parseInt(cellEls[i].getAttribute('data-row'), 10);
+          var cc = parseInt(cellEls[i].getAttribute('data-col'), 10);
+          cellEls[i].classList.toggle('active', cr <= hRow && cc <= hCol);
+        }
+        labelEl.textContent = hRow > 0 && hCol > 0 ? (hRow + ' × ' + hCol + ' Table') : 'Insert Table';
+      }
+
+      pickerEl.addEventListener('mouseover', function(e) {
+        var cell = e.target.closest ? e.target.closest('.table-grid-cell') : null;
+        if (!cell) return;
+        highlightGrid(
+          parseInt(cell.getAttribute('data-row'), 10),
+          parseInt(cell.getAttribute('data-col'), 10)
+        );
+      });
+
+      pickerEl.addEventListener('mouseleave', function() {
+        highlightGrid(0, 0);
+      });
+
+      pickerEl.addEventListener('mousedown', function(e) {
+        e.preventDefault();
+        e.stopPropagation();
+      });
+
+      pickerEl.addEventListener('click', function(e) {
+        var cell = e.target.closest ? e.target.closest('.table-grid-cell') : null;
+        if (!cell) return;
+        e.stopPropagation();
+        var selR = parseInt(cell.getAttribute('data-row'), 10);
+        var selC = parseInt(cell.getAttribute('data-col'), 10);
+        var allMenus = document.querySelectorAll('.dropdown-menu');
+        for (var m = 0; m < allMenus.length; m++) allMenus[m].classList.remove('open');
+        var allSubs = document.querySelectorAll('.submenu-open');
+        for (var s = 0; s < allSubs.length; s++) allSubs[s].classList.remove('submenu-open');
+        editor.insertTable(selR, selC);
+        editor.hiddenInput.focus();
+      });
+    })(pickers[p]);
+  }
+
+  var tbWrap = document.getElementById('toolbarTableWrap');
+  var tbBtn = document.getElementById('btnToolbarTable');
+  var tbDrop = document.getElementById('toolbarTableDropdown');
+  if (tbWrap && tbBtn && tbDrop) {
+    var tbTimer = null;
+    tbWrap.addEventListener('mouseenter', function() {
+      clearTimeout(tbTimer);
+      openMenuById('toolbarTableDropdown');
+    });
+    tbWrap.addEventListener('mouseleave', function() {
+      clearTimeout(tbTimer);
+      tbTimer = setTimeout(function() {
+        tbDrop.classList.remove('open');
+      }, EditorConfig.overlays.menuHoverGraceMs);
+    });
+    tbBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      tbDrop.classList.toggle('open');
+    });
+  }
+})();
 
 document.addEventListener('click', function(e) {
   var subTrigger = e.target.closest ? e.target.closest('.has-submenu') : null;
@@ -139,6 +229,7 @@ document.addEventListener('click', function(e) {
     allMenus[j].classList.remove('open');
   }
 });
+
 // Toolbar & Menu Action Buttons
 document.addEventListener('click', function(e) {
   var actBtn = e.target.closest ? e.target.closest('[data-action]') : null;
@@ -169,30 +260,69 @@ document.querySelector('.sidebar-tabs').addEventListener('click', function(e) {
   editor.updateSidebarPanes();
 });
 
-// Sidebar Page Thumbnail Click -> Jump cursor to the first element on that page & scroll to it
+// Sidebar Page Thumbnails: Cmd+Select / Shift+Select multi-page export + Click-to-jump
 document.getElementById('sidePane-thumbs').addEventListener('click', function(e) {
+  var exportBtn = e.target.closest ? e.target.closest('[data-export-selected]') : null;
+  if (exportBtn) {
+    e.stopPropagation();
+    var mode = exportBtn.getAttribute('data-export-selected');
+    if (mode === 'clear') {
+      editor.selectedThumbPages.clear();
+      editor.lastSelectedThumbPage = null;
+      editor.updateThumbSelectionUi();
+    } else {
+      editor.exportSelectedPages(mode);
+    }
+    return;
+  }
+
   var card = e.target.closest ? e.target.closest('[data-thumb-page]') : null;
   if (!card) return;
   var pageIdx = parseInt(card.getAttribute('data-thumb-page'), 10);
-  var targetOffset = 0;
-  if (editor.pageStartOffsets && editor.pageStartOffsets[pageIdx] !== undefined) {
-    targetOffset = editor.pageStartOffsets[pageIdx];
-  } else if (pageIdx > 0) {
-    var re = /#pagebreak\(\s*\)/g;
-    var m;
-    var count = 0;
-    while ((m = re.exec(editor.rawSource)) !== null) {
-      count++;
-      if (count === pageIdx) {
-        targetOffset = m.index + m[0].length;
-        break;
-      }
+
+  if (e.shiftKey) {
+    e.preventDefault();
+    var anchorIdx = editor.lastSelectedThumbPage !== null ? editor.lastSelectedThumbPage : editor.getActivePageIndex();
+    var minP = Math.min(anchorIdx, pageIdx);
+    var maxP = Math.max(anchorIdx, pageIdx);
+    for (var p = minP; p <= maxP; p++) {
+      editor.selectedThumbPages.add(p);
     }
+    editor.lastSelectedThumbPage = pageIdx;
+    editor.updateThumbSelectionUi();
+    return;
   }
+
+  if (e.metaKey || e.ctrlKey) {
+    e.preventDefault();
+    if (editor.selectedThumbPages.size === 0 && editor.lastSelectedThumbPage !== null && editor.lastSelectedThumbPage !== pageIdx) {
+      editor.selectedThumbPages.add(editor.lastSelectedThumbPage);
+    }
+    if (editor.selectedThumbPages.has(pageIdx)) {
+      editor.selectedThumbPages.delete(pageIdx);
+    } else {
+      editor.selectedThumbPages.add(pageIdx);
+    }
+    editor.lastSelectedThumbPage = pageIdx;
+    editor.updateThumbSelectionUi();
+    return;
+  }
+
+  editor.selectedThumbPages.clear();
+  editor.selectedThumbPages.add(pageIdx);
+  editor.lastSelectedThumbPage = pageIdx;
+
+  var starts = editor.getPageStartOffsets();
+  var targetOffset = starts[pageIdx] !== undefined ? starts[pageIdx] : 0;
   editor.cursors = [{ anchor: targetOffset, head: targetOffset, preferredX: null }];
   editor.render(true);
-  var vPos = editor.cursorEngine.sourceToVisualPosition(targetOffset);
-  editor.workspaceEl.scrollTo({ top: Math.max(0, vPos.y * (editor.cursorEngine.scale || 1) - 60), behavior: 'smooth' });
+  if (!editor.svgViewMode) {
+    var vPos = editor.cursorEngine.sourceToVisualPosition(targetOffset);
+    editor.workspaceEl.scrollTo({
+      top: Math.max(0, vPos.y * (editor.cursorEngine.scale || 1) - EditorConfig.overlays.scrollTopOffsetThumbPx),
+      behavior: 'smooth'
+    });
+  }
   editor.hiddenInput.focus();
 });
 
@@ -202,9 +332,13 @@ document.getElementById('sidePane-outline').addEventListener('click', function(e
   if (item) {
     var off = parseInt(item.getAttribute('data-outline-offset'), 10);
     editor.cursors = [{ anchor: off, head: off, preferredX: null }];
-    editor.render(true);
+    if (editor.svgViewMode) editor.toggleSvgViewMode(false);
+    else editor.render(true);
     var vPos = editor.cursorEngine.sourceToVisualPosition(off);
-    editor.workspaceEl.scrollTo({ top: Math.max(0, vPos.y - 80), behavior: 'smooth' });
+    editor.workspaceEl.scrollTo({
+      top: Math.max(0, vPos.y * (editor.cursorEngine.scale || 1) - EditorConfig.overlays.scrollTopOffsetOutlinePx),
+      behavior: 'smooth'
+    });
     editor.hiddenInput.focus();
   }
 });
@@ -261,6 +395,9 @@ document.getElementById('btnSideUploadFile').addEventListener('click', function(
         TypstVFS.putFile(f.name, t, 'text', null, f.type);
       }
     }
+    TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(err) {
+      console.warn('Tinymist upload sync error:', err);
+    });
     editor.render();
     editor.updateSidebarPanes();
     showToast('Uploaded file(s) to workspace');

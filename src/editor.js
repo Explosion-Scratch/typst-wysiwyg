@@ -1,16 +1,11 @@
-// *************************************************************************/
-// Extracted from new.html lines 4686-5472.
-
 import { EditorConfig, escapeHtml } from './config.js';
 import { TypstBidirectionalCursor } from './cursor.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
 import { TypstSyntaxHighlighter } from './highlight.js';
+import { TypstCompletionEngine } from './completion.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 
-/*************************************************************************
- * 10. MAIN COMPARTMENTALIZED TYPST WYSIWYG SDK & RENDERER
- *************************************************************************/
 function TypstWYSIWYGEditor(opts) {
   this.workspaceEl = opts.workspaceEl;
   this.scaleStageEl = opts.scaleStageEl;
@@ -33,10 +28,16 @@ function TypstWYSIWYGEditor(opts) {
   );
 
   this.lastCompile = null;
+  this._lastRenderedHtml = null;
+  this._lastSvgViewKey = null;
   this.hoveredOwnerId = null;
   this.ownerSeq = 0;
 
-  // Mouse & Drag state (with drag-threshold to prevent accidental selection on click)
+  this.svgViewMode = false;
+  this.zoomFactor = null; // null = responsive fit-width
+  this.selectedThumbPages = new Set();
+  this.lastSelectedThumbPage = null;
+
   this.isMouseSelecting = false;
   this.mouseDownClientX = 0;
   this.mouseDownClientY = 0;
@@ -45,12 +46,10 @@ function TypstWYSIWYGEditor(opts) {
   this.lspItems = [];
   this.lspActiveIndex = 0;
 
-  // Table multi-cell & context menu state
   this.tableRegistry = [];
   this.selectedTableCells = null;
-  this.isTableCellDragging = false;
+  this.isTableCellDragging = null;
   this.contextTableTarget = { tableIdx: 0, rowIdx: 0, colIdx: 0 };
-  // Source offsets where each (explicit #pagebreak) page starts; sidebar/main use this to jump.
   this.pageStartOffsets = [0];
 
   this.pendingImageDataUrl = null;
@@ -63,7 +62,6 @@ TypstWYSIWYGEditor.prototype.hasActiveRangeSelection = function() {
   return false;
 };
 
-// Checks if a collapsed caret is inside [start, end]
 TypstWYSIWYGEditor.prototype.isRangeFocused = function(start, end, inclusiveEnd) {
   if (this.hasActiveRangeSelection()) return false;
   for (var i = 0; i < this.cursors.length; i++) {
@@ -75,7 +73,6 @@ TypstWYSIWYGEditor.prototype.isRangeFocused = function(start, end, inclusiveEnd)
   return false;
 };
 
-// Checks if cursor OR a selection completely contained within [start, end] is active (so double-clicking a word inside a code block keeps it open, while selecting across the document does not expand it!)
 TypstWYSIWYGEditor.prototype.isCodeBlockFocused = function(start, end) {
   for (var i = 0; i < this.cursors.length; i++) {
     var c = this.cursors[i];
@@ -90,22 +87,6 @@ TypstWYSIWYGEditor.prototype.isCodeBlockFocused = function(start, end) {
   return false;
 };
 
-// Checks if either a collapsed caret OR a selection overlaps [start, end]
-TypstWYSIWYGEditor.prototype.isEquationActiveOrSelected = function(start, end) {
-  for (var i = 0; i < this.cursors.length; i++) {
-    var c = this.cursors[i];
-    var minC = Math.min(c.anchor, c.head);
-    var maxC = Math.max(c.anchor, c.head);
-    if (c.anchor === c.head) {
-      if (c.head >= start && c.head <= end) return true;
-    } else {
-      if (maxC > start && minC < end) return true;
-    }
-  }
-  return false;
-};
-
-// Chips only expand when a single collapsed cursor is actively inside the chip (never when range-selected)
 TypstWYSIWYGEditor.prototype.isHeaderFocused = function(callStart, headerEnd) {
   if (this.hasActiveRangeSelection()) return false;
   for (var i = 0; i < this.cursors.length; i++) {
@@ -114,6 +95,7 @@ TypstWYSIWYGEditor.prototype.isHeaderFocused = function(callStart, headerEnd) {
   }
   return false;
 };
+
 TypstWYSIWYGEditor.prototype.pushUndo = function() {
   var snap = {
     source: this.rawSource,
@@ -134,43 +116,116 @@ TypstWYSIWYGEditor.prototype.syncToVFS = function() {
   }
 };
 
+TypstWYSIWYGEditor.prototype.getPageStartOffsets = function() {
+  if (TypstWasmBridge.pageStartOffsets && TypstWasmBridge.pageStartOffsets.length > 1) {
+    return TypstWasmBridge.pageStartOffsets;
+  }
+  return this.pageStartOffsets;
+};
+
+TypstWYSIWYGEditor.prototype.applyPageDimensionsFromConfig = function() {
+  if (!this.pageEl) return;
+  this.pageEl.style.setProperty('--page-width', EditorConfig.page.widthPx + 'px');
+  this.pageEl.style.setProperty('--page-min-height', EditorConfig.page.heightPx + 'px');
+  this.pageEl.style.setProperty('--page-margin-top', EditorConfig.page.paddingV + 'px');
+  this.pageEl.style.setProperty('--page-margin-bottom', EditorConfig.page.paddingV + 'px');
+  this.pageEl.style.setProperty('--page-margin-left', EditorConfig.page.paddingH + 'px');
+  this.pageEl.style.setProperty('--page-margin-right', EditorConfig.page.paddingH + 'px');
+};
+
+TypstWYSIWYGEditor.prototype.toggleSvgViewMode = function(forceVal) {
+  this.svgViewMode = forceVal !== undefined ? Boolean(forceVal) : !this.svgViewMode;
+  var btn = document.getElementById('btnToggleSvgView');
+  if (btn) btn.classList.toggle('active', this.svgViewMode);
+  this.pageEl.classList.toggle('svg-view-mode', this.svgViewMode);
+  this._lastRenderedHtml = null;
+  this._lastSvgViewKey = null;
+  this.render(true);
+};
+
+TypstWYSIWYGEditor.prototype.renderSvgDocumentView = function() {
+  var pages = TypstWasmBridge.getPageSvgs();
+  var key = pages.join('\n---svg-page---\n');
+  if (key !== this._lastSvgViewKey) {
+    this._lastSvgViewKey = key;
+    if (pages.length === 0) {
+      this.contentEl.innerHTML = '<div class="typ-wasm-placeholder">Compiling real Typst SVG pages…</div>';
+    } else {
+      var starts = this.getPageStartOffsets();
+      var html = '<div class="svg-view-stage">';
+      for (var i = 0; i < pages.length; i++) {
+        var pStart = starts[i] !== undefined ? starts[i] : 0;
+        var pEnd = starts[i + 1] !== undefined ? starts[i + 1] : this.rawSource.length;
+        html +=
+          '<div class="svg-page-card" data-svg-page-idx="' + i + '" data-seg-start="' + pStart + '" data-seg-end="' + pEnd + '" title="Click anywhere on compiled Typst SVG to edit at that location">' +
+            pages[i] +
+          '</div>';
+      }
+      html += '</div>';
+      this.contentEl.innerHTML = html;
+    }
+  }
+  this.selectionLayerEl.innerHTML = '';
+  this.caretLayerEl.innerHTML = '';
+};
+
 TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile) {
   var self = this;
   this.syncToVFS();
+  this.applyPageDimensionsFromConfig();
+
   var activeHeads = this.cursors.map(function(c) { return c.head; });
   var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads);
   this.lastCompile = compiled;
   this.ownerSeq = 0;
   this.tableRegistry = [];
-  this.pageStartOffsets = [0];
-  try {
-    var pbRe = /#pagebreak\(\s*\)/g;
-    var pbM;
-    while ((pbM = pbRe.exec(this.rawSource)) !== null) {
-      this.pageStartOffsets.push(pbM.index + pbM[0].length);
-    }
-  } catch (e) {}
-  this.applyScopeSetRulesToPage(compiled.scope);
-  var html = this.renderBlockNodes(compiled.astNodes, compiled.scope, null);
-  this.contentEl.innerHTML = html;
-  this.injectAutoPageBreakMarkers();
 
-  if (this.hoveredOwnerId) {
-    this.applyOwnerHoverClass(this.hoveredOwnerId, true);
+  var pbStarts = [0];
+  var pbRe = /#pagebreak\(\s*\)/g;
+  var pbM;
+  while ((pbM = pbRe.exec(this.rawSource)) !== null) {
+    pbStarts.push(pbM.index + pbM[0].length);
   }
+  this.pageStartOffsets = pbStarts;
 
-  this.applySelectedTableCellsHighlight();
-  this.cursorEngine.rebuildIndex();
-  this.cursorEngine.renderSelections(this.cursors);
-  this.cursorEngine.renderCarets(this.cursors);
+  if (this.svgViewMode) {
+    this.renderSvgDocumentView();
+  } else {
+    this.applyScopeSetRulesToPage(compiled.scope);
+    var html = this.renderBlockNodes(compiled.astNodes, compiled.scope, null);
+
+    if (html !== this._lastRenderedHtml) {
+      this._lastRenderedHtml = html;
+      this.contentEl.innerHTML = html;
+      this.injectRealTypstPageBreakMarkers();
+      this.cursorEngine.rebuildIndex();
+    }
+
+    if (this.hoveredOwnerId) {
+      this.applyOwnerHoverClass(this.hoveredOwnerId, true);
+    }
+
+    this.applySelectedTableCellsHighlight();
+    this.cursorEngine.renderSelections(this.cursors);
+    this.cursorEngine.renderCarets(this.cursors);
+  }
 
   this.updateToolbarActiveStates();
   this.updateLspPopup();
   this.updateDebugInspector();
 
   if (!skipFullWasmCompile) {
-    TypstWasmBridge.compileDocumentFull(this.rawSource, function() {
-      self.injectAutoPageBreakMarkers();
+    TypstCompletionEngine.syncDocument(this.rawSource, TypstVFS.activeFile).catch(function(err) {
+      console.warn('Tinymist syncDocument failed:', err);
+    });
+    TypstWasmBridge.compileDocumentFull(this.rawSource, compiled.astNodes, function() {
+      self.applyPageDimensionsFromConfig();
+      if (self.svgViewMode) {
+        self.renderSvgDocumentView();
+      } else {
+        self.injectRealTypstPageBreakMarkers();
+      }
+      self.updateResponsiveScale();
       self.updateDebugInspector();
       self.updateSidebarPanes();
     });
@@ -215,33 +270,46 @@ TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
   }
 };
 
-TypstWYSIWYGEditor.prototype.injectAutoPageBreakMarkers = function() {
+// Breaks pages strictly where regular Typst compile (no WYSIWYG elements) naturally breaks them.
+// Explicit #pagebreak() elements already render .page-break-divider; otherwise the page simply grows.
+TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
   var oldMarkers = this.contentEl.querySelectorAll('.auto-page-break-divider');
   for (var m = 0; m < oldMarkers.length; m++) {
     if (oldMarkers[m].parentNode) oldMarkers[m].parentNode.removeChild(oldMarkers[m]);
   }
-  var usablePageH = Math.max(400, (EditorConfig.page.heightPx || 1122.5) - EditorConfig.page.paddingV * 2);
-  var children = this.contentEl.children;
-  var accH = 0;
-  var pageNum = 1;
-  for (var i = 0; i < children.length; i++) {
-    var el = children[i];
-    if (el.querySelector && el.querySelector('.page-break-divider')) {
-      accH = 0;
-      pageNum++;
-      continue;
+
+  var naturalBreaks = TypstWasmBridge.naturalPageBreakOffsets || [];
+  if (TypstWasmBridge.pageCount <= 1 || naturalBreaks.length === 0) {
+    return;
+  }
+
+  var vlines = this.contentEl.querySelectorAll('.vline[data-line-start]');
+  var pageNum = 2;
+
+  for (var b = 0; b < naturalBreaks.length; b++) {
+    var breakOffset = naturalBreaks[b];
+    var targetEl = null;
+    for (var i = 0; i < vlines.length; i++) {
+      var lStart = parseInt(vlines[i].getAttribute('data-line-start'), 10);
+      if (!isNaN(lStart) && lStart >= breakOffset) {
+        targetEl = vlines[i];
+        break;
+      }
     }
-    var h = el.offsetHeight || 22;
-    if (accH > 0 && accH + h > usablePageH) {
-      pageNum++;
+    if (!targetEl) continue;
+
+    // Walk up if targetEl is inside a top-level wrapper inside contentEl
+    var insertBeforeEl = targetEl;
+    while (insertBeforeEl.parentNode && insertBeforeEl.parentNode !== this.contentEl) {
+      insertBeforeEl = insertBeforeEl.parentNode;
+    }
+    if (insertBeforeEl.parentNode === this.contentEl) {
       var marker = document.createElement('div');
       marker.className = 'auto-page-break-divider';
       marker.setAttribute('data-auto-page', String(pageNum));
       marker.innerHTML = '<span>Page ' + pageNum + '</span>';
-      this.contentEl.insertBefore(marker, el);
-      accH = h;
-    } else {
-      accH += h;
+      this.contentEl.insertBefore(marker, insertBeforeEl);
+      pageNum++;
     }
   }
 };
@@ -268,58 +336,46 @@ TypstWYSIWYGEditor.prototype.renderHeaderChip = function(callStart, headerEnd, b
   );
 };
 
-// Renders an equation/block snippet via Typst WASM while preserving the last
-// good SVG when the current source has an error. Returns { svg, error, html }.
-TypstWYSIWYGEditor.prototype.renderMathSnippetState = function(fullDollarCode, mathInner, scope, isBlockMath, slotKey) {
-  var kind = isBlockMath ? 'block-math' : 'inline-math';
-  var codeToCompile = isBlockMath ? ('$ ' + String(mathInner || '').trim() + ' $') : fullDollarCode;
-  var state = TypstWasmBridge.getSnippetRenderState(codeToCompile, this.rawSource, kind, slotKey, null);
-  var svg = state.svg;
-  var html;
-  if (svg) {
-    html = svg;
-  } else {
-    html = '<span style="font-family:var(--font-math);font-style:italic;">' + escapeHtml(String(mathInner || '').trim() || '∅') + '</span>';
-  }
-  if (state.error) {
-    html += '<span class="typ-render-err-badge" title="' + escapeHtml(String(state.error).slice(0, 300)) + '">!</span>';
-  }
-  return { svg: svg, error: state.error, html: html };
+TypstWYSIWYGEditor.prototype.formatErrorBadgeHtml = function(error) {
+  if (!error) return '';
+  return '<span class="typ-render-err-badge" title="' + escapeHtml(String(error).slice(0, 300)) + '">!</span>';
 };
 
-// Renders an equation ($...$) using real Typst WASM SVG (inline or block display math)
-TypstWYSIWYGEditor.prototype.renderMathSnippetHtml = function(fullDollarCode, mathInner, scope, isBlockMath) {
-  var kind = isBlockMath ? 'block-math' : 'inline-math';
-  var codeToCompile = isBlockMath ? ('$ ' + String(mathInner || '').trim() + ' $') : fullDollarCode;
-  var state = TypstWasmBridge.getSnippetRenderState(codeToCompile, this.rawSource, kind, null, null);
-  if (state.svg) {
-    return state.svg + (state.error ? '<span class="typ-render-err-badge" title="' + escapeHtml(String(state.error).slice(0, 300)) + '">!</span>' : '');
-  }
-  return '<span style="font-family:var(--font-math);font-style:italic;">' + escapeHtml(String(mathInner || '').trim() || '∅') + '</span>';
+TypstWYSIWYGEditor.prototype.renderTypstSnippetHtml = function(code, kind, slotKey, fnName, fallbackHtml) {
+  var state = TypstWasmBridge.getSnippetRenderState(code, this.rawSource, kind, slotKey, fnName);
+  var body = state.svg || fallbackHtml;
+  return {
+    svg: state.svg,
+    error: state.error,
+    html: body + this.formatErrorBadgeHtml(state.error)
+  };
 };
 
-// Renders an arbitrary Typst block (#layout, #pseudocode-list, #diagram, #figure, etc.) using real Typst WASM SVG
+TypstWYSIWYGEditor.prototype.renderMathSnippetState = function(fullDollarCode, mathInner, _scope, isBlockMath, slotKey) {
+  var kind = isBlockMath ? 'block-math' : 'inline-math';
+  var codeToCompile = isBlockMath ? ('$ ' + String(mathInner || '').trim() + ' $') : fullDollarCode;
+  var fallback = '<span style="font-family:var(--font-math);font-style:italic;">' + escapeHtml(String(mathInner || '').trim() || '∅') + '</span>';
+  return this.renderTypstSnippetHtml(codeToCompile, kind, slotKey, null, fallback);
+};
+
 TypstWYSIWYGEditor.prototype.renderTypstBlockSvgHtml = function(rawBlockCode, fnName, slotKey) {
-  var state = TypstWasmBridge.getSnippetRenderState(rawBlockCode, this.rawSource, 'block-typst', slotKey || ('block:' + (fnName || '')), fnName);
-  if (state.svg) {
-    return state.svg + (state.error ? '<span class="typ-render-err-badge" title="' + escapeHtml(String(state.error).slice(0, 300)) + '">!</span>' : '');
-  }
-  return '<div class="typ-wasm-placeholder">Compiling #' + escapeHtml(fnName || 'block') + ' with Typst…</div>';
+  var fallback = '<div class="typ-wasm-placeholder">Compiling #' + escapeHtml(fnName || 'block') + ' with Typst…</div>';
+  return this.renderTypstSnippetHtml(rawBlockCode, 'block-typst', slotKey || ('block:' + (fnName || '')), fnName, fallback).html;
 };
 
-TypstWYSIWYGEditor.prototype.renderMultiLineCodeBox = function(startOffset, endOffset, badgeText, focused) {
+TypstWYSIWYGEditor.prototype.renderMultiLineCodeBox = function(startOffset, endOffset, badgeIcon, focused, scope) {
   var rawSlice = this.rawSource.slice(startOffset, endOffset);
   var lines = rawSlice.split('\n');
   var runOff = startOffset;
   var out = '<div class="code-group-box' + (focused ? ' focused' : '') + '">';
-  out += '<span class="code-group-icon">' + escapeHtml(badgeText || '⟨/⟩') + '</span>';
+  out += '<span class="code-group-icon">' + escapeHtml(badgeIcon || '⟨/⟩') + '</span>';
   for (var i = 0; i < lines.length; i++) {
     var lStr = lines[i];
     var lStart = runOff;
     var lEnd = lStart + lStr.length;
     out +=
       '<div class="vline" data-line-start="' + lStart + '" data-line-end="' + lEnd + '">' +
-        TypstSyntaxHighlighter.renderSyntaxSpan(lStr, lStart, 'chip-inner') +
+        TypstSyntaxHighlighter.renderSyntaxSpan(lStr, lStart, 'chip-inner', scope) +
       '</div>';
     runOff = lEnd + 1;
   }
@@ -344,11 +400,10 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Consecutive Non-Rendered Code / Comment Lines:
     if (n.type === 'code-group') {
       var groupFocused = this.isCodeBlockFocused(n.start, n.end);
       if (groupFocused) {
-        out += this.renderMultiLineCodeBox(n.callStart, n.end, '⟨/⟩', true);
+        out += this.renderMultiLineCodeBox(n.callStart, n.end, '⟨/⟩', true, scope);
       } else {
         var summaryLabels = [];
         for (var sIdx = 0; sIdx < n.items.length; sIdx++) {
@@ -361,10 +416,16 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
           }
         }
         var previewSummary = summaryLabels.slice(0, 4).join(' · ') + (summaryLabels.length > 4 ? ' …' : '');
+        var groupSwatches = TypstSyntaxHighlighter.extractColorSwatchesHtml(
+          this.rawSource.slice(n.callStart, n.end),
+          n.callStart,
+          scope
+        );
         out +=
           '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
             '<span class="code-group-compressed" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1) + '" title="Click to edit ' + n.items.length + ' directives">' +
               '<span class="chip-badge-icon">⟨/⟩</span>' +
+              groupSwatches +
               '<span class="chip-fn-label">' + escapeHtml(previewSummary) + '</span>' +
             '</span>' +
           '</div>';
@@ -372,14 +433,13 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Single Directive or Comment Line (may also span multiple lines if balanced parens/braces)
     if (n.type === 'directive' || n.type === 'comment-line') {
       var dStart = n.callStart !== undefined ? n.callStart : n.start;
       var dRaw = this.rawSource.slice(dStart, n.end);
       var dFocused = this.isCodeBlockFocused(dStart, n.end);
       if (dRaw.indexOf('\n') !== -1) {
         if (dFocused) {
-          out += this.renderMultiLineCodeBox(dStart, n.end, '#', true);
+          out += this.renderMultiLineCodeBox(dStart, n.end, '#', true, scope);
         } else {
           var dHeadMatch = dRaw.match(/^#?([a-zA-Z_][a-zA-Z0-9_-]*)/);
           var dLabel = dHeadMatch ? ('#' + dHeadMatch[1]) : '#code';
@@ -398,13 +458,15 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
         out +=
           '<div class="vline" data-line-start="' + dStart + '" data-line-end="' + n.end + '">' +
             '<span class="src-expanded' + (n.type === 'comment-line' ? ' comment-chip' : '') + '">' +
-              TypstSyntaxHighlighter.renderSyntaxSpan(dRaw, dStart, 'chip-inner') +
+              TypstSyntaxHighlighter.renderSyntaxSpan(dRaw, dStart, 'chip-inner', scope) +
             '</span>' +
           '</div>';
       } else {
+        var dSwatches = TypstSyntaxHighlighter.extractColorSwatchesHtml(dRaw, dStart, scope);
         out +=
           '<div class="vline" data-line-start="' + dStart + '" data-line-end="' + n.end + '">' +
             '<span class="code-chip' + (n.type === 'comment-line' ? ' comment-chip' : '') + '" data-seg-start="' + dStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(n.end, dStart + 1) + '">' +
+              dSwatches +
               '<span class="chip-fn-label">' + escapeHtml(dShortLabel) + '</span>' +
             '</span>' +
           '</div>';
@@ -412,17 +474,17 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Real Typst WASM Rendered Block (#layout, #pseudocode-list, #diagram, #figure, etc.)
     if (n.type === 'typst-wasm-block') {
       var wbFocused = this.isCodeBlockFocused(n.callStart, n.end);
       var wbRaw = this.rawSource.slice(n.callStart, n.end);
       var wbSlotKey = 'block-typst:' + n.callStart;
       var wbSvgHtml = this.renderTypstBlockSvgHtml(wbRaw, n.fnName, wbSlotKey);
       if (wbFocused) {
+        // Use compact '#' gutter badge so it never duplicates/overlaps '#pseudocode-list' on line 1
         out +=
           '<div class="typ-wasm-block-editor">' +
             '<div class="typ-wasm-live-preview" data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + wbSvgHtml + '</div>' +
-            this.renderMultiLineCodeBox(n.callStart, n.end, '#' + n.fnName, true) +
+            this.renderMultiLineCodeBox(n.callStart, n.end, '#', true, scope) +
           '</div>';
       } else {
         out +=
@@ -435,12 +497,11 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Multi-line Fenced Codeblock ```
     if (n.type === 'codeblock') {
       var cbFocused = this.isCodeBlockFocused(n.start, n.end);
       var cbRaw = this.rawSource.slice(n.start, n.end);
       if (cbFocused) {
-        out += this.renderMultiLineCodeBox(n.start, n.end, '```', true);
+        out += this.renderMultiLineCodeBox(n.start, n.end, '```', true, scope);
       } else {
         var cbSvg = this.renderTypstBlockSvgHtml(cbRaw, 'raw', 'codeblock:' + n.start);
         if (cbSvg && cbSvg.indexOf('<svg') !== -1) {
@@ -451,13 +512,12 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
               '</div>' +
             '</div>';
         } else {
-          out += this.renderMultiLineCodeBox(n.start, n.end, '```', false);
+          out += this.renderMultiLineCodeBox(n.start, n.end, '```', false, scope);
         }
       }
       continue;
     }
 
-    // Standalone Display Math Block ($ ... $) rendered via Real Typst WASM SVG in Display Block Mode
     if (n.type === 'block-math') {
       var bmActive = this.isCodeBlockFocused(n.callStart, n.end);
       var fullBlockMathRaw = this.rawSource.slice(n.callStart, n.end);
@@ -468,7 +528,7 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
           '<div class="math-wrapper typ-math-block">' +
             '<div class="math-live-tooltip">' + renderedBlockSvg + '</div>' +
             (fullBlockMathRaw.indexOf('\n') !== -1
-              ? this.renderMultiLineCodeBox(n.callStart, n.end, '$', true)
+              ? this.renderMultiLineCodeBox(n.callStart, n.end, '$', true, scope)
               : '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '"><span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(fullBlockMathRaw, n.callStart, 'chip-inner', scope) + '</span></div>') +
           '</div>';
       } else {
@@ -482,10 +542,9 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Function with Positional Quoted Text: e.g. #block(text(weight: 700, 1.75em, "CS280 Algorithms - Homework 6"))
     if (n.type === 'func-quoted-block') {
       var fqOwnerId = 'own-' + (++this.ownerSeq);
-      var headerChipHtml = this.renderHeaderChip(n.callStart, n.quoteStart, n.fnName, fqOwnerId);
+      var headerChipHtml = this.renderHeaderChip(n.callStart, n.quoteStart, n.fnName, fqOwnerId, scope);
       var closeTailRaw = this.rawSource.slice(n.quoteEnd - 1, n.end);
       out +=
         '<div class="vline owner-scope" data-owner-id="' + fqOwnerId + '" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '" style="margin:0.35em 0;">' +
@@ -501,7 +560,6 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Container Block (#align, #rect, #block, #showybox, #pseudocode-list, or custom [...] block functions)
     if (n.type === 'container-block') {
       var cbOwnerId = 'own-' + (++this.ownerSeq);
       var contStyles = [];
@@ -526,7 +584,7 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       }
 
       var headerBeforeBracket = n.bodyStart - 1;
-      var barChipHtml = this.renderHeaderChip(n.callStart, headerBeforeBracket, n.fnName, cbOwnerId);
+      var barChipHtml = this.renderHeaderChip(n.callStart, headerBeforeBracket, n.fnName, cbOwnerId, scope);
       var openBrk = '<span class="subtle-bracket" data-seg-start="' + headerBeforeBracket + '" data-seg-end="' + n.bodyStart + '" data-seg-kind="bracket-open">[</span>';
       var closeBrkPos = n.end - 1;
       var closeBrk = '<span class="subtle-bracket" data-seg-start="' + closeBrkPos + '" data-seg-end="' + n.end + '" data-seg-kind="bracket-close">]</span>';
@@ -544,20 +602,19 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Vertical Spacing #v(...)
     if (n.type === 'vspace') {
       var numMatch = String(n.amount).match(/^(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%)?$/);
       var numVal = numMatch ? parseFloat(numMatch[1]) : 8;
       var unitSuf = (numMatch && numMatch[2]) ? numMatch[2] : 'pt';
-      var pxHeight = Math.max(12, Math.round(numVal * (96 / 72)));
-      var marginOffset = numVal < 0 ? Math.round(numVal * (96 / 72)) : 0;
+      var pxHeight = Math.max(12, Math.round(numVal / EditorConfig.page.ptPerPx));
+      var marginOffset = numVal < 0 ? Math.round(numVal / EditorConfig.page.ptPerPx) : 0;
       var vRaw = this.rawSource.slice(n.callStart, n.end);
       var vFocused = this.isHeaderFocused(n.callStart, n.end);
 
       out +=
         '<div class="typ-vspace vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '" style="height:' + pxHeight + 'px;margin-top:' + marginOffset + 'px;">' +
           (vFocused
-            ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(vRaw, n.callStart, 'chip-inner') + '</span>'
+            ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(vRaw, n.callStart, 'chip-inner', scope) + '</span>'
             : '<span class="code-chip vspace-drag-handle" ' +
                 'data-seg-start="' + n.callStart + '" ' +
                 'data-seg-end="' + n.end + '" ' +
@@ -574,9 +631,8 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Geometric Line #line(...)
     if (n.type === 'line-el') {
-      var lChip = this.renderHeaderChip(n.callStart, n.end, 'line', null);
+      var lChip = this.renderHeaderChip(n.callStart, n.end, 'line', null, scope);
       out +=
         '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
           lChip +
@@ -585,9 +641,8 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Explicit Page Break #pagebreak()
     if (n.type === 'pagebreak') {
-      var pbChip = this.renderHeaderChip(n.callStart, n.end, 'pagebreak', null);
+      var pbChip = this.renderHeaderChip(n.callStart, n.end, 'pagebreak', null, scope);
       out +=
         '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
           pbChip +
@@ -596,9 +651,8 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Workspace Image Block #image("...", width: ...)
     if (n.type === 'image-block') {
-      var imgChip = this.renderHeaderChip(n.callStart, n.end, 'image', null);
+      var imgChip = this.renderHeaderChip(n.callStart, n.end, 'image', null, scope);
       var vfsImg = TypstVFS.getFile(n.path, TypstVFS.activeFile);
       var imgPreviewHtml = '';
       if (vfsImg && vfsImg.content) {
@@ -625,12 +679,11 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Authentic Typst Default Table Block (#table)
     if (n.type === 'table-block') {
       var tblIdx = this.tableRegistry.length;
       this.tableRegistry.push(n);
       var tblOwnerId = 'own-' + (++this.ownerSeq);
-      var tblHeaderChip = this.renderHeaderChip(n.callStart, n.headerEnd, 'table', tblOwnerId);
+      var tblHeaderChip = this.renderHeaderChip(n.callStart, n.headerEnd, 'table', tblOwnerId, scope);
 
       var cellTdStyle = [];
       if (n.parsedArgs && n.parsedArgs.inset) {
@@ -685,13 +738,12 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Headings (=, ==, ===)
     if (n.type === 'heading') {
       var hMarkerFocused = this.isHeaderFocused(n.markerStart, n.markerEnd);
       var hMarkerRaw = this.rawSource.slice(n.markerStart, n.markerEnd);
       var hChip =
         '<span class="' + (hMarkerFocused ? 'src-expanded' : 'code-chip') + '" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="pill" data-focus-offset="' + n.markerStart + '">' +
-          TypstSyntaxHighlighter.renderSyntaxSpan(hMarkerRaw.trim(), n.markerStart, 'chip-inner') +
+          TypstSyntaxHighlighter.renderSyntaxSpan(hMarkerRaw.trim(), n.markerStart, 'chip-inner', scope) +
         '</span> ';
       var hInlines = this.renderInlineNodes(n.inlines, scope);
       if (!hInlines) {
@@ -704,7 +756,6 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Bullet & Numbered List Items (including Lovelace #pseudocode-list numbered algorithm lines!)
     if (n.type === 'list-item') {
       var listBody = this.renderInlineNodes(n.inlines, scope);
       if (!listBody) {
@@ -731,7 +782,6 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    // Standard Paragraph
     if (n.type === 'paragraph') {
       var pInlines = this.renderInlineNodes(n.inlines, scope);
       if (!pInlines) {
@@ -792,16 +842,23 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       continue;
     }
 
-    if (tok.type === 'intersymbol-nl') {
+    if (tok.type === 'soft-nl') {
+      // Single newline inside a paragraph flows inline (space) just like Typst, not as separate lines
       out +=
-        '<span class="intersymbol" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-open" title="Line break in paragraph">↵</span><br/>';
+        '<span class="t-softbreak" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="run"> </span>';
+      continue;
+    }
+
+    if (tok.type === 'hard-nl') {
+      out +=
+        '<span class="t-softbreak" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="run"> </span><br/>';
       continue;
     }
 
     if (tok.type === 'inline-comment') {
       out +=
         '<span class="code-chip comment-chip">' +
-          TypstSyntaxHighlighter.renderSyntaxSpan(tok.raw, tok.start, 'chip-inner') +
+          TypstSyntaxHighlighter.renderSyntaxSpan(tok.raw, tok.start, 'chip-inner', scope) +
         '</span>';
       continue;
     }
@@ -811,7 +868,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       out +=
         '<span class="' + (exprFocused ? 'src-expanded' : 'code-chip') + '" data-focus-offset="' + tok.end + '">' +
           '<span class="chip-badge-icon">⟨/⟩</span>' +
-          TypstSyntaxHighlighter.renderSyntaxSpan(tok.raw, tok.start, 'chip-inner') +
+          TypstSyntaxHighlighter.renderSyntaxSpan(tok.raw, tok.start, 'chip-inner', scope) +
         '</span>';
       continue;
     }
@@ -823,7 +880,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         out +=
           '<span class="src-expanded">' +
             '<span class="chip-badge-icon">⟨/⟩</span>' +
-            TypstSyntaxHighlighter.renderSyntaxSpan(vRaw, tok.start, 'chip-inner') +
+            TypstSyntaxHighlighter.renderSyntaxSpan(vRaw, tok.start, 'chip-inner', scope) +
           '</span>';
       } else {
         out +=
@@ -883,6 +940,12 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         if (tok.args.offset) {
           cssList.push('text-underline-offset:' + tok.args.offset.css);
         }
+      } else if (tok.fnName === 'strike') {
+        cssList.push('text-decoration:line-through');
+      } else if (tok.fnName === 'highlight') {
+        cssList.push('background:' + (tok.args.fill ? tok.args.fill.css : '#fef08a'));
+        cssList.push('padding:0 2px');
+        cssList.push('border-radius:2px');
       } else if (tok.fnName === 'h') {
         var hWidth = (tok.args._pos[0] && tok.args._pos[0].css) ? tok.args._pos[0].css : '8pt';
         out +=
@@ -915,8 +978,6 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       continue;
     }
 
-    // Inline Equations ($...$): Rendered with Real Typst WASM SVG when unfocused;
-    // Preserves last good render + error icon if invalid while editing
     if (tok.type === 'math') {
       var mActive = this.isCodeBlockFocused(tok.start, tok.end);
       var rawMathFull = this.rawSource.slice(tok.start, tok.end);

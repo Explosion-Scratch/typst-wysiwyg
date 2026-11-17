@@ -6,17 +6,20 @@
  *************************************************************************/
 var EditorConfig = {
   cdn: {
-    compilerWasm: 'https://cdn.jsdelivr.net/npm/@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm',
-    rendererWasm: 'https://cdn.jsdelivr.net/npm/@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm',
     universeIndexUrl: 'https://packages.typst.org/preview/index.json'
   },
   page: {
     widthPx: 793.7,   // A4 width at 96dpi (210mm) — updated dynamically from Typst SVG viewBox
     heightPx: 1122.5, // A4 height at 96dpi (297mm)
+    ptPerPx: 72 / 96,
     paddingV: 72,
     paddingH: 84,
-    minScale: 0.45,
-    workspaceGutter: 40,
+    minScale: 0.25,
+    zoomMin: 0.35,
+    zoomMax: 2.0,
+    zoomStep: 0.1,
+    workspaceGutter: 32,
+    sidebarWidthPx: 184,
     pngExportScale: 2
   },
   overlays: {
@@ -26,13 +29,29 @@ var EditorConfig = {
     tableMenuMarginX: 220,
     tableMenuMarginY: 160,
     tableMenuOffsetY: 4,
+    tablePickerRows: 8,
+    tablePickerCols: 8,
     toastDurationMs: 2200,
     urlRevokeDelayMs: 4000,
     modalFocusDelayMs: 20,
-    printRestoreDelayMs: 300
+    printRestoreDelayMs: 300,
+    menuHoverGraceMs: 240,
+    scrollTopOffsetThumbPx: 60,
+    scrollTopOffsetOutlinePx: 80
+  },
+  timing: {
+    wasmCompileDebounceMs: 35,
+    repeatCompileDebounceMs: 120,
+    spinnerShowDelayMs: 50,
+    snippetBatchMs: 16,
+    lspSyncDebounceMs: 120,
+    lspReadyTimeoutMs: 60000,
+    lspRequestTimeoutMs: 15000
   },
   hitTest: {
-    verticalWeight: 2.5,
+    verticalWeight: 14,
+    rowGroupTolerancePx: 6,
+    defaultLineHeightPx: 17,
     pillBoxTolerancePx: 2,
     tieBreakEpsilon: 0.25,
     lineGroupToleranceY: 3,
@@ -44,7 +63,9 @@ var EditorConfig = {
     rectMinDimensionPx: 0.2,
     caretMinHeightPx: 14,
     caretMaxHeightPx: 28,
-    dragSelectThresholdPx: 4
+    dragSelectThresholdPx: 4,
+    pillClickMergeWindowMs: 450,
+    pillClickMergeRadiusPx: 12
   },
   scrub: {
     moveThresholdPx: 2,
@@ -55,12 +76,18 @@ var EditorConfig = {
   },
   files: {
     defaultMain: 'main.typ',
+    defaultExportBasename: 'document',
+    selectedPagesExportPrefix: 'selected-pages',
     defaultPastedImagePrefix: 'figure-',
     defaultPastedImageExt: '.png',
     defaultNewSectionPrefix: 'section-',
     defaultNewSectionExt: '.typ',
     defaultImageWidth: '60%',
     maxUndoHistory: 120
+  },
+  formatting: {
+    headingPrefixes: ['=== ', '== ', '= '],
+    listPrefixes: ['+ ', '- ']
   }
 };
 
@@ -69,8 +96,18 @@ var EditorDefaults = {
     inlineMath: 'x_1',
     blockMath: 'optv(1) = v_1',
     underline: 'text',
+    strike: 'text',
+    highlight: 'highlighted text',
     centerBlock: 'Centered content',
     rectBlock: 'Callout content',
+    quoteBlock: 'Quoted passage',
+    footnote: 'Footnote text',
+    columnsBlock: 'Left column\n#colbreak()\nRight column',
+    figureBlock: '\n#figure(\n  rect(inset: 12pt)[Figure content],\n  caption: [Figure caption],\n)\n',
+    outline: '\n#outline()\n',
+    codeblock: '\n```typ\n// code\n```\n',
+    line: '\n#line(length: 100%, stroke: 0.6pt)\n',
+    pagebreak: '\n#pagebreak()\n',
     table: '\n#table(columns: 3, [Header 1], [Header 2], [Header 3], [Cell 1], [Cell 2], [Cell 3])\n',
     newSectionContent: '= New Section\n\nWrite Typst here.\n'
   },

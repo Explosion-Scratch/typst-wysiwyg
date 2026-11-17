@@ -51,14 +51,14 @@ body {
 
 /* Top Toolbar */
 .topbar {
-    height: 40px;
+    min-height: 40px;
     background: var(--bg-surface);
     border-bottom: 1px solid var(--border-subtle);
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 0 10px;
-    gap: 4px;
+    padding: 4px 8px;
+    gap: 6px;
     user-select: none;
     z-index: 40;
     position: relative;
@@ -69,17 +69,33 @@ body {
     display: flex;
     align-items: center;
     gap: 2px;
+    flex-shrink: 0;
     z-index: 2;
 }
 
 .topbar-center {
-    position: absolute;
-    left: 50%;
-    transform: translateX(-50%);
     display: flex;
     align-items: center;
+    justify-content: center;
     gap: 2px;
-    z-index: 1;
+    flex: 1;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+}
+
+.topbar-center::-webkit-scrollbar {
+    display: none;
+}
+
+.tb-compact {
+    min-width: 22px !important;
+    padding: 0 4px !important;
+}
+
+.tb-btn-label {
+    font-size: 11px;
+    font-weight: 500;
 }
 
 .brand {
@@ -344,7 +360,7 @@ body {
     border-color: #fecaca;
     cursor: pointer;
 }
-/* Main Layout & Toggleable Left Sidebar */
+/* Main Layout & Slim Toggleable Left Sidebar */
 .main-area {
     display: flex;
     width: 100%;
@@ -353,7 +369,7 @@ body {
 }
 
 .left-sidebar {
-    width: 248px;
+    width: 184px;
     height: 100%;
     background: var(--bg-surface);
     border-right: 1px solid var(--border-subtle);
@@ -372,7 +388,7 @@ body {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
     border-bottom: 1px solid var(--border-subtle);
-    padding: 4px;
+    padding: 3px;
     gap: 2px;
     background: var(--bg-canvas);
 }
@@ -380,9 +396,9 @@ body {
 .sidebar-tab {
     background: transparent;
     border: none;
-    border-radius: 5px;
-    padding: 5px 4px;
-    font-size: 11px;
+    border-radius: 4px;
+    padding: 4px 2px;
+    font-size: 10px;
     font-weight: 500;
     color: var(--text-muted);
     cursor: pointer;
@@ -407,7 +423,7 @@ body {
     display: none;
     flex: 1;
     overflow-y: auto;
-    padding: 10px;
+    padding: 8px;
 }
 
 .sidebar-pane.active {
@@ -416,25 +432,56 @@ body {
     gap: 8px;
 }
 
-/* Full-Width Real Typst SVG Page Thumbnails in Sidebar */
+/* Sticky Multi-Page Export Bar & Full-Width Typst SVG Page Thumbnails */
 #sidePane-thumbs.active {
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
     align-items: stretch;
     width: 100%;
+}
+
+.thumbs-sticky-export {
+    position: sticky;
+    top: -8px;
+    z-index: 15;
+    background: var(--bg-surface);
+    border-bottom: 1px solid var(--border-subtle);
+    margin: -8px -8px 2px -8px;
+    padding: 6px 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    font-size: 10.5px;
+    font-weight: 600;
+    color: var(--text-main);
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.04);
+}
+
+.thumbs-export-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.thumbs-export-btn {
+    flex: 1;
+    text-align: center;
+    padding: 3px 5px !important;
+    font-size: 10.5px !important;
 }
 
 .thumb-card {
     width: 100%;
     border: 1px solid var(--border-subtle);
-    border-radius: 6px;
+    border-radius: 5px;
     background: var(--bg-canvas);
-    padding: 6px;
+    padding: 5px;
     cursor: pointer;
     transition:
         border-color 0.12s,
-        box-shadow 0.12s;
+        box-shadow 0.12s,
+        background 0.12s;
     display: flex;
     flex-direction: column;
     align-items: stretch;
@@ -444,6 +491,12 @@ body {
 .thumb-card.active {
     border-color: var(--focus-ring);
     box-shadow: 0 0 0 1px rgba(37, 99, 235, 0.2);
+}
+
+.thumb-card.selected {
+    border-color: #2563eb;
+    background: rgba(37, 99, 235, 0.08);
+    box-shadow: 0 0 0 1.5px rgba(37, 99, 235, 0.35);
 }
 
 .thumb-preview {
@@ -640,11 +693,16 @@ body {
     height: 100%;
     overflow-y: auto;
     overflow-x: hidden;
-    padding: 28px 20px 96px 20px;
+    padding: 24px 16px 96px 16px;
     display: flex;
     justify-content: center;
     align-items: flex-start;
     cursor: text;
+    transition: padding 0.14s ease;
+}
+
+.workspace.sidebar-open {
+    padding: 20px 10px 96px 10px;
 }
 
 .page-scale-stage {
@@ -656,14 +714,11 @@ body {
 }
 
 .typst-page {
-    --page-margin-top: 72px;
-    --page-margin-bottom: 72px;
-    --page-margin-left: 84px;
-    --page-margin-right: 84px;
     position: relative;
-    width: 793.7px; /* A4 / US-Letter derived dynamically via EditorConfig / Typst SVG page metrics */
-    min-height: 1122.5px;
-    padding: var(--page-margin-top) var(--page-margin-right) var(--page-margin-bottom) var(--page-margin-left);
+    width: var(--page-width, 793.7px);
+    min-height: var(--page-min-height, 1122.5px);
+    height: auto;
+    padding: var(--page-margin-top, 72px) var(--page-margin-right, 84px) var(--page-margin-bottom, 72px) var(--page-margin-left, 84px);
     background: var(--bg-page);
     box-shadow:
         0 2px 12px rgba(0, 0, 0, 0.05),
@@ -683,6 +738,36 @@ body {
     -webkit-user-select: none;
     overflow-wrap: break-word;
     transform-origin: top left;
+}
+
+.typst-page.svg-view-mode {
+    padding: 0;
+    background: transparent;
+    box-shadow: none;
+    min-height: auto;
+}
+
+.svg-view-stage {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    width: 100%;
+}
+
+.svg-page-card {
+    background: #ffffff;
+    box-shadow:
+        0 2px 12px rgba(0, 0, 0, 0.07),
+        0 0 0 1px rgba(0, 0, 0, 0.06);
+    border-radius: 2px;
+    overflow: hidden;
+    cursor: text;
+}
+
+.svg-page-card svg {
+    display: block;
+    width: 100% !important;
+    height: auto !important;
 }
 
 .typst-page * {
@@ -933,7 +1018,7 @@ body {
     background: #f8fafc;
     border: 1px solid var(--border-subtle);
     border-radius: 6px;
-    padding: 6px 10px 6px 28px;
+    padding: 7px 10px 7px 30px;
     margin: 3px 0;
     font-family: var(--font-mono) !important;
     font-size: var(--chip-font-size) !important;
@@ -994,7 +1079,8 @@ body {
     border: 1px solid rgba(15, 23, 42, 0.28);
     vertical-align: middle;
     cursor: pointer !important;
-    margin: 0 2px;
+    margin: 0 4px 0 2px;
+    user-select: none;
 }
 
 /* Syntax Highlighting Colors & Typst-Aware Unit Scrubbers */
@@ -1772,5 +1858,103 @@ body {
     #typstPrintMount .print-svg-page svg {
         width: 100% !important;
         height: auto !important;
+    }
+}
+
+.t-softbreak {
+    white-space: normal;
+}
+
+/* Google-Docs-Style Interactive Table Dimension Picker */
+.table-picker-submenu,
+.table-picker-dropdown {
+    min-width: 0 !important;
+    width: max-content;
+    padding: 8px !important;
+}
+
+.table-grid-picker {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    user-select: none;
+}
+
+.table-grid {
+    display: grid;
+    gap: 3px;
+}
+
+.table-grid-cell {
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--border-strong);
+    border-radius: 2px;
+    background: var(--bg-surface);
+    cursor: pointer;
+    transition: background 0.06s ease, border-color 0.06s ease;
+}
+
+.table-grid-cell.active {
+    background: rgba(37, 99, 235, 0.22);
+    border-color: #2563eb;
+}
+
+.table-grid-label {
+    font-family: var(--font-sans);
+    font-size: 11px;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+/* Responsive Breakpoints across Mobile, Tablet & Desktop */
+@media (max-width: 1080px) {
+    .doc-filename,
+    .tb-btn-label {
+        display: none;
+    }
+    .topbar {
+        flex-wrap: wrap;
+        height: auto;
+        padding: 4px 6px;
+    }
+    .topbar-center {
+        order: 3;
+        flex-basis: 100%;
+        justify-content: flex-start;
+        border-top: 1px solid var(--border-subtle);
+        padding-top: 3px;
+    }
+    .main-area {
+        height: calc(100vh - 72px);
+    }
+}
+
+@media (max-width: 768px) {
+    .left-sidebar.open {
+        position: fixed;
+        top: 72px;
+        left: 0;
+        bottom: 0;
+        z-index: 60;
+        box-shadow: 6px 0 24px rgba(15, 23, 42, 0.14);
+    }
+    .debug-drawer.open {
+        position: fixed;
+        top: 72px;
+        right: 0;
+        bottom: 0;
+        width: min(360px, 100vw);
+        z-index: 65;
+    }
+    .workspace,
+    .workspace.sidebar-open {
+        padding: 12px 6px 64px 6px;
+    }
+    .lsp-popup,
+    .modal-card,
+    .table-context-menu {
+        max-width: calc(100vw - 20px);
     }
 }

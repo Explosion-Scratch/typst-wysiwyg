@@ -1,15 +1,10 @@
-// *************************************************************************/
-// Extracted from new.html lines 6430-6934.
-
 import { EditorConfig, EditorDefaults, escapeHtml, showToast } from './config.js';
+import { TypstCompletionEngine } from './completion.js';
 import { TypstUniverseRegistry } from './universe.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 
-/*************************************************************************
- * 12. SIDEBAR PANES, REAL WASM THUMBNAILS, EXPORTS & PRINT
- *************************************************************************/
 TypstWYSIWYGEditor.prototype.promptImagePasteUpload = function(fileOrBlob) {
   var self = this;
   var reader = new FileReader();
@@ -53,53 +48,125 @@ TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
   var isOpen = forceOpen !== undefined ? forceOpen : !sb.classList.contains('open');
   sb.classList.toggle('open', isOpen);
   sb.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+  if (this.workspaceEl) {
+    this.workspaceEl.classList.toggle('sidebar-open', isOpen);
+  }
   this.updateResponsiveScale();
   this.updateSidebarPanes();
 };
 
 TypstWYSIWYGEditor.prototype.getActivePageIndex = function() {
   var head = this.cursors[0] ? this.cursors[0].head : 0;
-  if (this.pageStartOffsets && this.pageStartOffsets.length > 1) {
-    var activeIdx = 0;
-    for (var i = 0; i < this.pageStartOffsets.length; i++) {
-      if (head >= this.pageStartOffsets[i]) {
-        activeIdx = i;
-      } else {
-        break;
-      }
+  var starts = this.getPageStartOffsets();
+  var activeIdx = 0;
+  for (var i = 0; i < starts.length; i++) {
+    if (head >= starts[i]) {
+      activeIdx = i;
+    } else {
+      break;
     }
-    return activeIdx;
   }
-  var before = this.rawSource.slice(0, head);
-  var matches = before.match(/#pagebreak\(\s*\)/g);
-  return matches ? matches.length : 0;
+  return activeIdx;
+};
+
+TypstWYSIWYGEditor.prototype.updateThumbSelectionUi = function() {
+  var thumbsPane = document.getElementById('sidePane-thumbs');
+  if (!thumbsPane) return;
+
+  var activePageIdx = this.getActivePageIndex();
+  var cards = thumbsPane.querySelectorAll('.thumb-card[data-thumb-page]');
+  for (var i = 0; i < cards.length; i++) {
+    var p = parseInt(cards[i].getAttribute('data-thumb-page'), 10);
+    cards[i].classList.toggle('active', p === activePageIdx);
+    cards[i].classList.toggle('selected', this.selectedThumbPages.has(p));
+  }
+
+  var existingBar = document.getElementById('thumbsExportBar');
+  var selCount = this.selectedThumbPages.size;
+  if (selCount > 1) {
+    var barHtml =
+      '<span>' + selCount + ' pages selected</span>' +
+      '<div class="thumbs-export-actions">' +
+        '<button type="button" class="side-btn thumbs-export-btn" data-export-selected="pdf" title="Export selected pages as PDF">PDF</button>' +
+        '<button type="button" class="side-btn thumbs-export-btn" data-export-selected="svg" title="Export selected pages as SVG">SVG</button>' +
+        '<button type="button" class="side-btn thumbs-export-btn" data-export-selected="clear" title="Clear page selection">✕</button>' +
+      '</div>';
+    if (!existingBar) {
+      var bar = document.createElement('div');
+      bar.id = 'thumbsExportBar';
+      bar.className = 'thumbs-sticky-export';
+      bar.innerHTML = barHtml;
+      thumbsPane.insertBefore(bar, thumbsPane.firstChild);
+    } else {
+      existingBar.innerHTML = barHtml;
+    }
+  } else if (existingBar && existingBar.parentNode) {
+    existingBar.parentNode.removeChild(existingBar);
+  }
+};
+
+TypstWYSIWYGEditor.prototype.exportSelectedPages = async function(format) {
+  var indices = Array.from(this.selectedThumbPages);
+  if (indices.length < 2) {
+    showToast('Select 2 or more pages with ⌘+Click or ⇧+Click first');
+    return;
+  }
+  var prefix = EditorConfig.files.selectedPagesExportPrefix;
+  if (format === 'svg') {
+    try {
+      var combinedSvg = TypstWasmBridge.exportSelectedPagesSvg(indices);
+      this.downloadBlob(
+        new Blob([combinedSvg], { type: 'image/svg+xml;charset=utf-8' }),
+        prefix + '.svg'
+      );
+      showToast('Exported ' + indices.length + ' selected pages as SVG');
+    } catch (err) {
+      console.error('Selected pages SVG export failed:', err);
+      showToast('Selected SVG export error: ' + (err.message || err));
+    }
+    return;
+  }
+
+  try {
+    showToast('Exporting ' + indices.length + ' selected pages to PDF…');
+    var pdfBytes = await TypstWasmBridge.exportSelectedPagesPdf(indices);
+    this.downloadBlob(new Blob([pdfBytes], { type: 'application/pdf' }), prefix + '.pdf');
+    showToast('Exported ' + indices.length + ' selected pages as PDF');
+  } catch (err) {
+    console.error('Selected pages PDF export failed:', err);
+    showToast('Selected PDF export error: ' + (err.message || err));
+  }
 };
 
 TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
   var sb = document.getElementById('leftSidebar');
   if (!sb || !sb.classList.contains('open')) return;
 
-  // 1. Real Per-Page Typst WASM SVG Thumbnails
+  // 1. Real Per-Page Typst WASM SVG Thumbnails (cached so cursor movement only toggles classes)
   var thumbsPane = document.getElementById('sidePane-thumbs');
   if (thumbsPane) {
-    var pageSvgs = TypstWasmBridge.pageSvgs;
-    var activePageIdx = this.getActivePageIndex();
-    var tHtml = '';
-    if (pageSvgs && pageSvgs.length > 0) {
-      for (var p = 0; p < pageSvgs.length; p++) {
-        tHtml +=
-          '<div class="thumb-card' + (p === activePageIdx ? ' active' : '') + '" data-thumb-page="' + p + '">' +
-            '<div class="thumb-preview">' + pageSvgs[p] + '</div>' +
-            '<div class="thumb-label">Page ' + (p + 1) + '</div>' +
-          '</div>';
+    var pageSvgs = TypstWasmBridge.getPageSvgs();
+    var svgSig = pageSvgs.length + ':' + pageSvgs.map(function(s) { return s.length; }).join(',');
+    if (this._lastThumbsSig !== svgSig) {
+      this._lastThumbsSig = svgSig;
+      var tHtml = '';
+      if (pageSvgs.length > 0) {
+        for (var p = 0; p < pageSvgs.length; p++) {
+          tHtml +=
+            '<div class="thumb-card" data-thumb-page="' + p + '" title="Click to jump · ⌘+Click / ⇧+Click to select multiple">' +
+              '<div class="thumb-preview">' + pageSvgs[p] + '</div>' +
+              '<div class="thumb-label">Page ' + (p + 1) + '</div>' +
+            '</div>';
+        }
+      } else {
+        tHtml = '<div style="font-size:11px;color:var(--text-faint);padding:6px;">Compiling Typst SVG preview…</div>';
       }
-    } else {
-      tHtml = '<div style="grid-column:1/-1;font-size:11px;color:var(--text-faint);padding:6px;">Compiling Typst SVG preview…</div>';
+      thumbsPane.innerHTML = tHtml;
     }
-    thumbsPane.innerHTML = tHtml;
+    this.updateThumbSelectionUi();
   }
 
-  // 2. Document Outline (Headings, Figures, Tables, Equations, Images) — Full Panel Width
+  // 2. Document Outline (prefers Tinymist documentSymbol, falls back to AST outline)
   var outlinePane = document.getElementById('sidePane-outline');
   if (outlinePane && this.lastCompile) {
     var items = this.lastCompile.outline || [];
@@ -123,7 +190,7 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
     }
   }
 
-  // 3. Workspace File Tree Tab (Clean SVG Icons — Never Emoji)
+  // 3. Workspace File Tree Tab
   var fileListEl = document.getElementById('fileTreeList');
   if (fileListEl) {
     var fNames = Object.keys(TypstVFS.files);
@@ -178,14 +245,18 @@ TypstWYSIWYGEditor.prototype.renderUniversePackageList = function() {
 };
 
 TypstWYSIWYGEditor.prototype.updateResponsiveScale = function() {
-  var availW = this.workspaceEl.clientWidth - EditorConfig.page.workspaceGutter;
+  if (!this.workspaceEl || !this.pageEl || !this.scaleStageEl) return;
+  var availW = Math.max(200, this.workspaceEl.clientWidth - EditorConfig.page.workspaceGutter);
   var pageBaseW = EditorConfig.page.widthPx;
   this.pageEl.style.width = pageBaseW + 'px';
 
-  var scale = availW < pageBaseW ? Math.max(EditorConfig.page.minScale, +(availW / pageBaseW).toFixed(3)) : 1;
+  var fitScale = availW < pageBaseW
+    ? Math.max(EditorConfig.page.minScale, +(availW / pageBaseW).toFixed(3))
+    : 1;
+  var scale = this.zoomFactor !== null ? this.zoomFactor : fitScale;
   this.cursorEngine.scale = scale;
 
-  if (scale < 1) {
+  if (scale !== 1) {
     this.pageEl.style.transform = 'scale(' + scale + ')';
     this.scaleStageEl.style.width = Math.round(pageBaseW * scale) + 'px';
     this.scaleStageEl.style.height = Math.round(this.pageEl.offsetHeight * scale) + 'px';
@@ -198,9 +269,35 @@ TypstWYSIWYGEditor.prototype.updateResponsiveScale = function() {
   var zoomBadge = document.getElementById('zoomBadge');
   if (zoomBadge) zoomBadge.textContent = Math.round(scale * 100) + '%';
 
-  this.cursorEngine.buildVisualLines();
-  this.cursorEngine.renderSelections(this.cursors);
-  this.cursorEngine.renderCarets(this.cursors);
+  if (!this.svgViewMode) {
+    this.cursorEngine.buildVisualLines();
+    this.cursorEngine.renderSelections(this.cursors);
+    this.cursorEngine.renderCarets(this.cursors);
+  }
+};
+
+TypstWYSIWYGEditor.prototype.insertTable = function(rows, cols) {
+  var rCount = Math.max(1, parseInt(rows, 10) || 2);
+  var cCount = Math.max(1, parseInt(cols, 10) || 2);
+  var cells = [];
+  for (var c = 1; c <= cCount; c++) {
+    cells.push('[Header ' + c + ']');
+  }
+  for (var r = 2; r <= rCount; r++) {
+    for (var cc = 1; cc <= cCount; cc++) {
+      cells.push('[Cell ' + r + ',' + cc + ']');
+    }
+  }
+  var snippet = '\n#table(columns: ' + cCount + ', ' + cells.join(', ') + ')\n';
+  var cur = this.cursors[0] || { anchor: 0, head: 0 };
+  var from = Math.min(cur.anchor, cur.head);
+  var to = Math.max(cur.anchor, cur.head);
+  var firstCellOffset = from + snippet.indexOf('[Header 1]') + 1;
+  this.pushUndo();
+  this.rawSource = this.rawSource.slice(0, from) + snippet + this.rawSource.slice(to);
+  this.cursors = [{ anchor: firstCellOffset, head: firstCellOffset + 'Header 1'.length, preferredX: null }];
+  this.render();
+  showToast('Inserted ' + rCount + ' × ' + cCount + ' table');
 };
 
 TypstWYSIWYGEditor.prototype.downloadBlob = function(blob, filename) {
@@ -239,8 +336,11 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
     'italic': this.isCursorInsideDelim('_', head),
     'code': this.isCursorInsideDelim('`', head),
     'underline': this.isCursorInsideFuncCall('underline', head),
+    'strike': this.isCursorInsideFuncCall('strike', head),
+    'highlight': this.isCursorInsideFuncCall('highlight', head),
     'center': this.isCursorInsideAlign('center', head),
-    'align-right': this.isCursorInsideAlign('right', head)
+    'align-right': this.isCursorInsideAlign('right', head),
+    'toggle-svg-view': this.svgViewMode,
   };
 
   var actionBtns = document.querySelectorAll('[data-action]');
@@ -350,12 +450,33 @@ TypstWYSIWYGEditor.prototype.toggleLinePrefix = function(targetPrefix, alternate
   this.render();
 };
 
+TypstWYSIWYGEditor.prototype._toggleSimpleInlineFunc = function(fnName, defaultText) {
+  var c = this.cursors[0];
+  var from = Math.min(c.anchor, c.head);
+  var to = Math.max(c.anchor, c.head);
+  var selText = this.rawSource.slice(from, to);
+  var existing = this.isCursorInsideFuncCall(fnName, from);
+  this.pushUndo();
+  if (existing) {
+    var body = this.rawSource.slice(existing.bodyStart, existing.bodyEnd);
+    this.rawSource = this.rawSource.slice(0, existing.start) + body + this.rawSource.slice(existing.end);
+    this.cursors = [{ anchor: existing.start, head: existing.start + body.length, preferredX: null }];
+  } else {
+    var text = selText || defaultText;
+    var prefix = '#' + fnName + '[';
+    this.rawSource = this.rawSource.slice(0, from) + prefix + text + ']' + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + prefix.length, head: from + prefix.length + text.length, preferredX: null }];
+  }
+  this.render();
+};
+
 TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   var self = this;
   var c = this.cursors[0];
   var from = Math.min(c.anchor, c.head);
   var to = Math.max(c.anchor, c.head);
   var selText = this.rawSource.slice(from, to);
+  var exportBase = EditorConfig.files.defaultExportBasename;
 
   if (action === 'undo') {
     if (this.undoStack.length === 0) return;
@@ -396,6 +517,52 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     return;
   }
 
+  if (action === 'trigger-lsp') {
+    TypstCompletionEngine.triggerManualCompletion(this.rawSource, c.head, TypstVFS.activeFile);
+    this.updateLspPopup(true);
+    return;
+  }
+
+  if (action === 'toggle-sidebar') {
+    this.toggleSidebar();
+    return;
+  }
+
+  if (action === 'toggle-svg-view') {
+    this.toggleSvgViewMode();
+    return;
+  }
+
+  if (action === 'zoom-in' || action === 'zoom-out' || action === 'zoom-fit') {
+    if (action === 'zoom-fit') {
+      this.zoomFactor = null;
+    } else {
+      var curScale = this.cursorEngine.scale || 1;
+      var delta = action === 'zoom-in' ? EditorConfig.page.zoomStep : -EditorConfig.page.zoomStep;
+      this.zoomFactor = Math.max(
+        EditorConfig.page.zoomMin,
+        Math.min(EditorConfig.page.zoomMax, +(curScale + delta).toFixed(2))
+      );
+    }
+    this.updateResponsiveScale();
+    return;
+  }
+
+  if (action === 'page-a4' || action === 'page-letter') {
+    var paperName = action === 'page-a4' ? '"a4"' : '"us-letter"';
+    this.pushUndo();
+    if (/#set\s+page\([^)]*paper\s*:\s*"[^"]+"/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/(#set\s+page\([^)]*paper\s*:\s*)"[^"]+"/, '$1' + paperName);
+    } else if (/#set\s+page\(/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/#set\s+page\(/, '#set page(paper: ' + paperName + ', ');
+    } else {
+      this.rawSource = '#set page(paper: ' + paperName + ')\n' + this.rawSource;
+    }
+    this.render();
+    showToast('Set paper size to ' + paperName.replace(/"/g, '').toUpperCase());
+    return;
+  }
+
   if (action === 'bold' || action === 'italic' || action === 'code') {
     var delim = action === 'bold' ? '*' : (action === 'italic' ? '_' : '`');
     var existingDelim = this.isCursorInsideDelim(delim, from);
@@ -427,19 +594,19 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   }
 
   if (action === 'underline') {
-    var uExisting = this.isCursorInsideFuncCall('underline', from);
-    this.pushUndo();
-    if (uExisting) {
-      var uBody = this.rawSource.slice(uExisting.bodyStart, uExisting.bodyEnd);
-      this.rawSource = this.rawSource.slice(0, uExisting.start) + uBody + this.rawSource.slice(uExisting.end);
-      this.cursors = [{ anchor: uExisting.start, head: uExisting.start + uBody.length, preferredX: null }];
-    } else {
-      var uDefault = EditorDefaults.snippets.underline;
-      var uWrap = '#underline[' + (selText || uDefault) + ']';
-      this.rawSource = this.rawSource.slice(0, from) + uWrap + this.rawSource.slice(to);
-      this.cursors = [{ anchor: from + 11, head: from + 11 + (selText || uDefault).length, preferredX: null }];
-    }
-    this.render();
+    this._toggleSimpleInlineFunc('underline', EditorDefaults.snippets.underline);
+    return;
+  }
+  if (action === 'strike') {
+    this._toggleSimpleInlineFunc('strike', EditorDefaults.snippets.strike);
+    return;
+  }
+  if (action === 'highlight') {
+    this._toggleSimpleInlineFunc('highlight', EditorDefaults.snippets.highlight);
+    return;
+  }
+  if (action === 'footnote') {
+    this._toggleSimpleInlineFunc('footnote', EditorDefaults.snippets.footnote);
     return;
   }
 
@@ -463,15 +630,15 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   }
   if (action === 'heading1' || action === 'heading' || action === 'heading3') {
     var hTarget = action === 'heading1' ? '= ' : (action === 'heading' ? '== ' : '=== ');
-    this.toggleLinePrefix(hTarget, ['=== ', '== ', '= ']);
+    this.toggleLinePrefix(hTarget, EditorConfig.formatting.headingPrefixes);
     return;
   }
   if (action === 'bullet-list') {
-    this.toggleLinePrefix('- ', ['+ ', '- ']);
+    this.toggleLinePrefix('- ', EditorConfig.formatting.listPrefixes);
     return;
   }
   if (action === 'enum-list') {
-    this.toggleLinePrefix('+ ', ['- ', '+ ']);
+    this.toggleLinePrefix('+ ', EditorConfig.formatting.listPrefixes);
     return;
   }
   if (action === 'justify') {
@@ -538,28 +705,58 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     this.render();
     return;
   }
+  if (action === 'quote') {
+    this.pushUndo();
+    var qDef = selText || EditorDefaults.snippets.quoteBlock;
+    var qBlock = '#quote(block: true)[\n  ' + qDef + '\n]';
+    this.rawSource = this.rawSource.slice(0, from) + qBlock + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 23, head: from + 23 + qDef.length, preferredX: null }];
+    this.render();
+    return;
+  }
+  if (action === 'columns') {
+    this.pushUndo();
+    var colDef = selText || EditorDefaults.snippets.columnsBlock;
+    var colBlock = '#columns(2)[\n  ' + colDef + '\n]';
+    this.rawSource = this.rawSource.slice(0, from) + colBlock + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 15, head: from + 15 + colDef.length, preferredX: null }];
+    this.render();
+    return;
+  }
+  if (action === 'figure') {
+    this.insertTextAtCursors(EditorDefaults.snippets.figureBlock);
+    return;
+  }
+  if (action === 'outline') {
+    this.insertTextAtCursors(EditorDefaults.snippets.outline);
+    return;
+  }
+  if (action === 'label-ref') {
+    this.pushUndo();
+    var lblName = selText ? selText.replace(/\s+/g, '-').toLowerCase() : 'sec-label';
+    this.rawSource = this.rawSource.slice(0, from) + '<' + lblName + '>' + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 1, head: from + 1 + lblName.length, preferredX: null }];
+    this.render();
+    return;
+  }
   if (action === 'codeblock') {
     this.pushUndo();
-    var cbSnippet = '\n```typ\n' + (selText || '// code') + '\n```\n';
+    var cbSnippet = selText ? ('\n```typ\n' + selText + '\n```\n') : EditorDefaults.snippets.codeblock;
     this.rawSource = this.rawSource.slice(0, from) + cbSnippet + this.rawSource.slice(to);
     this.cursors = [{ anchor: from + 8, head: from + 8 + (selText || '// code').length, preferredX: null }];
     this.render();
     return;
   }
   if (action === 'line') {
-    this.insertTextAtCursors('\n#line(length: 100%, stroke: 0.6pt)\n');
+    this.insertTextAtCursors(EditorDefaults.snippets.line);
     return;
   }
   if (action === 'table') {
-    this.pushUndo();
-    var tSnippet = EditorDefaults.snippets.table;
-    this.rawSource = this.rawSource.slice(0, from) + tSnippet + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 21, head: from + 29, preferredX: null }];
-    this.render();
+    this.insertTable(2, 3);
     return;
   }
   if (action === 'pagebreak') {
-    this.insertTextAtCursors('\n#pagebreak()\n');
+    this.insertTextAtCursors(EditorDefaults.snippets.pagebreak);
     return;
   }
   if (action === 'new-file') {
@@ -591,6 +788,9 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
         self.cursors = [{ anchor: 0, head: 0, preferredX: null }];
         self.toggleSidebar(true);
         self.render();
+        TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(syncErr) {
+          console.warn('Tinymist workspace sync failed:', syncErr);
+        });
       }
     });
     return;
@@ -607,7 +807,6 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     }
     return;
   }
-  // Real Typst WASM Binary PDF Export
   if (action === 'save-pdf-tab') {
     try {
       showToast('Compiling PDF with Typst WASM…');
@@ -617,23 +816,22 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
       window.open(pdfUrl, '_blank');
       showToast('Opened compiled Typst PDF in new tab');
     } catch (err) {
+      console.error('PDF compile error:', err);
       showToast('PDF compile error: ' + (err.message || err));
     }
     return;
   }
 
-  // Real Typst WASM Vector SVG Export
   if (action === 'export-svg') {
     if (!TypstWasmBridge.fullSvg) {
       showToast('Typst WASM compiler is still preparing SVG…');
       return;
     }
-    this.downloadBlob(new Blob([TypstWasmBridge.fullSvg], { type: 'image/svg+xml;charset=utf-8' }), 'document.svg');
+    this.downloadBlob(new Blob([TypstWasmBridge.fullSvg], { type: 'image/svg+xml;charset=utf-8' }), exportBase + '.svg');
     showToast('Exported real Typst SVG vector');
     return;
   }
 
-  // Real Typst WASM 2x PNG Raster Export
   if (action === 'export-png') {
     if (!TypstWasmBridge.fullSvg) {
       showToast('Typst WASM compiler is still preparing SVG…');
@@ -643,10 +841,15 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     var img = new Image();
     var svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
     var svgUrl = URL.createObjectURL(svgBlob);
+    img.onerror = function(err) {
+      URL.revokeObjectURL(svgUrl);
+      console.error('PNG export failed:', err);
+      showToast('PNG export failed');
+    };
     img.onload = function() {
       var scaleFactor = EditorConfig.page.pngExportScale;
-      var w = (img.naturalWidth || EditorConfig.page.widthPx);
-      var h = (img.naturalHeight || EditorConfig.page.heightPx);
+      var w = img.naturalWidth || EditorConfig.page.widthPx;
+      var h = img.naturalHeight || EditorConfig.page.heightPx;
       var canvas = document.createElement('canvas');
       canvas.width = Math.round(w * scaleFactor);
       canvas.height = Math.round(h * scaleFactor);
@@ -657,7 +860,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
       ctx.drawImage(img, 0, 0, w, h);
       URL.revokeObjectURL(svgUrl);
       canvas.toBlob(function(pngBlob) {
-        if (pngBlob) self.downloadBlob(pngBlob, 'document.png');
+        if (pngBlob) self.downloadBlob(pngBlob, exportBase + '.png');
         showToast('Exported 2× PNG from Typst SVG');
       }, 'image/png');
     };
@@ -665,29 +868,28 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     return;
   }
 
-  // Real Typst Compiled HTML Export
   if (action === 'export-html') {
-    if (!TypstWasmBridge.fullSvg) {
+    var pages = TypstWasmBridge.getPageSvgs();
+    if (pages.length === 0) {
       showToast('Typst WASM compiler is still preparing output…');
       return;
     }
-    var pagesMarkup = (TypstWasmBridge.pageSvgs.length ? TypstWasmBridge.pageSvgs : [TypstWasmBridge.fullSvg])
+    var pagesMarkup = pages
       .map(function(svg) { return '<div class="typst-svg-page">' + svg + '</div>'; })
       .join('\n');
     var compiledHtml =
       '<!doctype html><html><head><meta charset="utf-8"><title>' + escapeHtml(TypstVFS.activeFile) + '</title>' +
       '<style>body{margin:0;padding:24px;background:#f7f7f5;display:flex;flex-direction:column;align-items:center;gap:20px;}.typst-svg-page{background:#fff;box-shadow:0 2px 12px rgba(0,0,0,0.08);max-width:100%;}.typst-svg-page svg{display:block;max-width:100%;height:auto;}</style>' +
       '</head><body>' + pagesMarkup + '</body></html>';
-    this.downloadBlob(new Blob([compiledHtml], { type: 'text/html;charset=utf-8' }), 'document.html');
+    this.downloadBlob(new Blob([compiledHtml], { type: 'text/html;charset=utf-8' }), exportBase + '.html');
     showToast('Exported compiled Typst HTML');
     return;
   }
 
-  // Real Typst Compiled Print Output
   if (action === 'print') {
     var printMount = document.getElementById('typstPrintMount');
     if (printMount) {
-      var svgs = TypstWasmBridge.pageSvgs.length ? TypstWasmBridge.pageSvgs : [TypstWasmBridge.fullSvg];
+      var svgs = TypstWasmBridge.getPageSvgs();
       printMount.innerHTML = svgs.map(function(s) {
         return '<div class="print-svg-page">' + s + '</div>';
       }).join('');
@@ -723,23 +925,31 @@ TypstWYSIWYGEditor.prototype.updateDebugInspector = function() {
 
   document.getElementById('dbgPane-inter').textContent = this.lastCompile.intermediateTypst;
 
-  // Real Compiler Diagnostics Pane
   var diagPane = document.getElementById('dbgPane-diagnostics');
   if (diagPane) {
-    var diags = TypstWasmBridge.diagnostics || [];
+    var diags = TypstWasmBridge.getAllDiagnostics();
+    var lspErr = TypstCompletionEngine.getLastError();
+    var lspStatusLine = TypstCompletionEngine.isReady()
+      ? '<div style="color:#38bdf8;margin-top:4px;">Tinymist LSP: connected</div>'
+      : (lspErr
+        ? '<div class="diag-card"><div style="font-weight:600;color:#fca5a5;">TINYMIST LSP ERROR</div><div>' + escapeHtml(lspErr) + '</div></div>'
+        : '<div style="color:#94a3b8;margin-top:4px;">Tinymist LSP: loading worker…</div>');
+
     if (diags.length === 0) {
       diagPane.innerHTML =
         '<div style="color:#10b981;font-weight:600;">✓ 0 Compiler Errors / Warnings</div>' +
-        '<div style="color:#94a3b8;margin-top:6px;">Typst WASM compiled ' + TypstWasmBridge.pageSvgs.length + ' page(s) in ' + TypstWasmBridge.lastCompileMs + ' ms.</div>';
+        '<div style="color:#94a3b8;margin-top:6px;">Typst WASM compiled ' + TypstWasmBridge.pageCount + ' page(s) in ' + TypstWasmBridge.lastCompileMs + ' ms.</div>' +
+        lspStatusLine;
     } else {
-      diagPane.innerHTML = diags.map(function(d) {
-        return (
-          '<div class="diag-card ' + escapeHtml(d.severity) + '">' +
-            '<div style="font-weight:600;color:#fca5a5;margin-bottom:4px;">' + escapeHtml(d.severity.toUpperCase()) + '</div>' +
-            '<div>' + escapeHtml(d.message) + '</div>' +
-          '</div>'
-        );
-      }).join('');
+      diagPane.innerHTML =
+        diags.map(function(d) {
+          return (
+            '<div class="diag-card ' + escapeHtml(d.severity) + '">' +
+              '<div style="font-weight:600;color:#fca5a5;margin-bottom:4px;">' + escapeHtml((d.source ? d.source + ' · ' : '') + d.severity.toUpperCase()) + '</div>' +
+              '<div>' + escapeHtml(d.message) + '</div>' +
+            '</div>'
+          );
+        }).join('') + lspStatusLine;
     }
   }
 

@@ -45,6 +45,7 @@ var TypstVFS = {
         return new TextEncoder().encode(dec);
       }
     } catch (e) {
+      console.error('TypstVFS.dataUrlToBytes failed:', e);
       return null;
     }
   },
@@ -110,8 +111,9 @@ var TypstVFS = {
     }
     return imgs;
   },
+  _syncedSignatures: {},
 
-  // Synchronize all VFS text & binary image files into Typst.ts WASM shadow filesystem
+  // Synchronize dirty VFS text & binary image files into Typst.ts WASM shadow filesystem
   syncToTypstWasm: async function(typst) {
     if (!typst) return;
     var names = Object.keys(this.files);
@@ -119,6 +121,11 @@ var TypstVFS = {
       var fn = names[i];
       var entry = this.files[fn];
       var vfsPath = '/' + this.normalizePath(fn);
+      var sig = entry.kind === 'text'
+        ? ('t:' + (typeof entry.content === 'string' ? entry.content.length + ':' + entry.content : ''))
+        : ('b:' + (entry.bytes ? entry.bytes.byteLength : String(entry.content || '').length));
+      if (this._syncedSignatures[vfsPath] === sig) continue;
+
       try {
         if (entry.kind === 'text' && typeof entry.content === 'string') {
           if (typeof typst.addSource === 'function') {
@@ -126,15 +133,17 @@ var TypstVFS = {
           } else if (typeof typst.mapShadow === 'function') {
             await typst.mapShadow(vfsPath, new TextEncoder().encode(entry.content));
           }
+          this._syncedSignatures[vfsPath] = sig;
         } else if (entry.kind === 'image') {
           var imgBytes = entry.bytes || this.dataUrlToBytes(entry.content);
           if (imgBytes && typeof typst.mapShadow === 'function') {
             entry.bytes = imgBytes;
             await typst.mapShadow(vfsPath, imgBytes);
+            this._syncedSignatures[vfsPath] = sig;
           }
         }
       } catch (e) {
-        // Non-fatal if shadow mapping is unsupported on a specific build
+        console.warn('TypstVFS.syncToTypstWasm failed for ' + vfsPath + ':', e);
       }
     }
   },
@@ -182,13 +191,15 @@ var TypstVFS = {
         } else {
           try {
             var txt = await file.text();
-            if (txt.indexOf('\u0000') === -1) {
+            if (txt.indexOf(String.fromCharCode(0)) === -1) {
               this.putFile(relPath, txt, 'text', entry, file.type);
               if (!state.firstTyp && /\.typ$/i.test(relPath)) {
                 state.firstTyp = relPath;
               }
             }
-          } catch (e) {}
+          } catch (e) {
+            console.warn('Skipping unreadable workspace file ' + relPath + ':', e);
+          }
         }
       }
     }

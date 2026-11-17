@@ -65,11 +65,21 @@ body {
 }
 
 .topbar-left,
-.topbar-center,
 .topbar-right {
     display: flex;
     align-items: center;
     gap: 2px;
+    z-index: 2;
+}
+
+.topbar-center {
+    position: absolute;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    z-index: 1;
 }
 
 .brand {
@@ -147,7 +157,7 @@ body {
     margin: 0 3px;
 }
 
-/* Menu Accelerators Dropdowns */
+/* Menu Accelerators Dropdowns (With Generous Hover Bridge Tolerance) */
 .menu-wrap {
     position: relative;
     display: inline-flex;
@@ -155,9 +165,9 @@ body {
 
 .dropdown-menu {
     position: absolute;
-    top: calc(100% + 4px);
+    top: calc(100% + 2px);
     left: 0;
-    min-width: 190px;
+    min-width: 196px;
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: 7px;
@@ -168,6 +178,16 @@ body {
     display: none;
     flex-direction: column;
     z-index: 100;
+}
+
+/* Invisible bridge above dropdown so moving mouse from button to menu never loses hover */
+.dropdown-menu::before {
+    content: "";
+    position: absolute;
+    top: -10px;
+    left: -8px;
+    right: -8px;
+    height: 12px;
 }
 
 .dropdown-menu.align-right {
@@ -197,7 +217,8 @@ body {
     width: 100%;
 }
 
-.menu-item:hover {
+.menu-item:hover,
+.menu-item.has-submenu.submenu-open {
     background: var(--bg-subtle);
 }
 
@@ -222,8 +243,8 @@ body {
 .dropdown-submenu {
     position: absolute;
     top: -4px;
-    left: 100%;
-    min-width: 175px;
+    left: calc(100% + 2px);
+    min-width: 180px;
     background: var(--bg-surface);
     border: 1px solid var(--border-subtle);
     border-radius: 7px;
@@ -236,7 +257,18 @@ body {
     z-index: 110;
 }
 
-.menu-item.has-submenu:hover > .dropdown-submenu {
+/* Invisible hover bridge on left & top/bottom of submenu for diagonal mouse travel */
+.dropdown-submenu::before {
+    content: "";
+    position: absolute;
+    top: -14px;
+    bottom: -14px;
+    left: -16px;
+    width: 20px;
+}
+
+.menu-item.has-submenu:hover > .dropdown-submenu,
+.menu-item.has-submenu.submenu-open > .dropdown-submenu {
     display: flex;
 }
 
@@ -265,9 +297,21 @@ body {
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    white-space: nowrap;
+}
+
+.compiler-badge {
+    min-width: 24px;
+    height: 22px;
+}
+
+.compiler-badge.wasm-idle {
+    visibility: hidden;
+    pointer-events: none;
 }
 
 .compiler-badge.wasm-loading {
+    visibility: visible;
     background: transparent;
     border-color: transparent;
     padding: 2px 4px;
@@ -289,12 +333,12 @@ body {
 }
 
 .compiler-badge.wasm-live {
-    color: #047857;
-    background: #ecfdf5;
-    border-color: #a7f3d0;
+    visibility: hidden;
+    pointer-events: none;
 }
 
 .compiler-badge.has-err {
+    visibility: visible;
     color: #b91c1c;
     background: #fef2f2;
     border-color: #fecaca;
@@ -612,10 +656,14 @@ body {
 }
 
 .typst-page {
+    --page-margin-top: 72px;
+    --page-margin-bottom: 72px;
+    --page-margin-left: 84px;
+    --page-margin-right: 84px;
     position: relative;
     width: 793.7px; /* A4 / US-Letter derived dynamically via EditorConfig / Typst SVG page metrics */
-    min-height: 1056px;
-    padding: 72px 84px;
+    min-height: 1122.5px;
+    padding: var(--page-margin-top) var(--page-margin-right) var(--page-margin-bottom) var(--page-margin-left);
     background: var(--bg-page);
     box-shadow:
         0 2px 12px rgba(0, 0, 0, 0.05),
@@ -885,12 +933,16 @@ body {
     background: #f8fafc;
     border: 1px solid var(--border-subtle);
     border-radius: 6px;
-    padding: 4px 10px 4px 28px;
+    padding: 6px 10px 6px 28px;
     margin: 3px 0;
     font-family: var(--font-mono) !important;
     font-size: var(--chip-font-size) !important;
     line-height: 1.45 !important;
     text-align: left !important;
+}
+
+.code-group-box.has-named-badge {
+    padding-top: 22px;
 }
 
 .code-group-box.focused {
@@ -901,13 +953,17 @@ body {
 .code-group-icon {
     position: absolute;
     left: 7px;
-    top: 5px;
+    top: 4px;
     font-family: var(--font-mono);
     font-size: 10px;
     font-weight: 600;
     color: #64748b;
     user-select: none;
     pointer-events: none;
+    background: rgba(226, 232, 240, 0.65);
+    padding: 0 4px;
+    border-radius: 3px;
+    line-height: 1.4;
 }
 
 .code-group-box .vline {
@@ -1349,14 +1405,27 @@ body {
     max-width: 150px;
 }
 
-/* Visual Page Break Divider & Auto Page Break Indicator */
+/* Visual Page Break Divider & Auto Page Break Indicator (Respecting Top/Bottom/Left/Right Page Margins) */
+.page-break-spacer {
+    width: 100%;
+    pointer-events: none;
+    user-select: none;
+}
+
 .page-break-divider,
 .auto-page-break-divider {
-    margin: 24px -84px;
-    height: 24px;
+    position: relative;
+    margin-top: var(--page-margin-bottom, 72px);
+    margin-bottom: var(--page-margin-top, 72px);
+    margin-left: calc(-1 * var(--page-margin-left, 84px));
+    margin-right: calc(-1 * var(--page-margin-right, 84px));
+    height: 28px;
     background: var(--bg-canvas);
-    border-top: 1px solid var(--border-subtle);
-    border-bottom: 1px solid var(--border-subtle);
+    border-top: 1px solid var(--border-strong);
+    border-bottom: 1px solid var(--border-strong);
+    box-shadow:
+        inset 0 3px 6px rgba(0, 0, 0, 0.03),
+        inset 0 -3px 6px rgba(0, 0, 0, 0.03);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1367,16 +1436,49 @@ body {
 }
 
 .auto-page-break-divider {
-    border-top-style: dashed;
-    border-bottom-style: dashed;
+    border-top-style: solid;
+    border-bottom-style: solid;
 }
 
-/* Real Typst WASM Block Render (#layout, #pseudocode-list, #diagram, #figure) */
-.typ-wasm-block-vline {
+/* Non-Layout-Shifting Render Error Icon Badge Next to Functions/Equations */
+.typ-render-err-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: #fef2f2;
+    border: 1px solid #f87171;
+    color: #dc2626;
+    font-family: var(--font-mono);
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1;
+    margin-left: 4px;
+    vertical-align: middle;
+    flex-shrink: 0;
+    cursor: help !important;
+    box-shadow: 0 1px 2px rgba(220, 38, 38, 0.12);
+}
+
+.typ-wasm-block-vline,
+.typ-wasm-block-editor {
+    position: relative;
     margin: 6px 0;
 }
 
+.typ-wasm-block-vline .typ-render-err-badge,
+.typ-wasm-live-preview .typ-render-err-badge {
+    position: absolute;
+    top: 6px;
+    right: 6px;
+    margin-left: 0;
+    z-index: 8;
+}
+
 .typ-wasm-block-render {
+    position: relative;
     display: flex;
     justify-content: center;
     align-items: center;
@@ -1398,11 +1500,8 @@ body {
     pointer-events: none;
 }
 
-.typ-wasm-block-editor {
-    margin: 6px 0;
-}
-
 .typ-wasm-live-preview {
+    position: relative;
     display: flex;
     justify-content: center;
     align-items: center;
@@ -1411,12 +1510,14 @@ body {
     background: #ffffff;
     border: 1px solid #cbd5e1;
     border-radius: 6px;
+    cursor: pointer;
 }
 
 .typ-wasm-live-preview svg {
     max-width: 100%;
     height: auto !important;
     display: block;
+    pointer-events: none;
 }
 
 .typ-wasm-placeholder {

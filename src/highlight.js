@@ -8,7 +8,7 @@ import { escapeHtml } from './config.js';
  * 9. TYPST SYNTAX HIGHLIGHTER & EXPRESSION-SAFE UNIT SCRUBBER
  *************************************************************************/
 var TypstSyntaxHighlighter = {
-  tokenRegex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)\b)|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)|(-?\d+(?:\.\d+)?)|(\$[^$\n]*\$?)|([#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)|(\s+)|([^\s#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)/g,
+  tokenRegex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)\b)|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)|(-?\d+(?:\.\d+)?)|(\$[^$\n]*\$?)|([#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)|(\s+)|([^\s#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)/g,
 
   // Checks whether a unit token in rawCode is part of a binary expression like `2pt + col`
   isCompoundUnitExpression: function(rawCode, matchIndex, matchLen) {
@@ -20,7 +20,55 @@ var TypstSyntaxHighlighter = {
     return false;
   },
 
-  renderSyntaxSpan: function(rawCode, absStart, segKind) {
+  // Extracts color swatches from a raw code snippet (used on collapsed code chips/groups so color squares remain visible)
+  extractColorSwatchesHtml: function(rawCode, absStart, scope) {
+    if (!rawCode) return '';
+    var swatches = '';
+    var seen = {};
+    var re = /(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|(["']#[0-9a-fA-F]{3,8}["'])/g;
+    var m;
+    while ((m = re.exec(rawCode)) !== null) {
+      var tok = m[0];
+      var tStart = absStart + m.index;
+      var tEnd = tStart + tok.length;
+      if (m[1]) {
+        var cleanCall = tok.replace(/^#/, '');
+        var innerHexMatch = cleanCall.match(/^rgb\(\s*["'](#[0-9a-fA-F]{3,8})["']\s*\)$/);
+        var evalCol = TypstScopeEvaluator.evalExpr(cleanCall, scope);
+        if (evalCol && evalCol.type === 'color') {
+          var cStart = tStart;
+          var cEnd = tEnd;
+          var cMode = 'expr';
+          var cHex = evalCol.hex || '#2563eb';
+          if (innerHexMatch) {
+            var qIdx = tok.indexOf(innerHexMatch[1]);
+            cStart = tStart + qIdx;
+            cEnd = cStart + innerHexMatch[1].length;
+            cMode = 'hex';
+            cHex = innerHexMatch[1];
+          }
+          var key = cStart + ':' + cEnd;
+          if (!seen[key]) {
+            seen[key] = true;
+            swatches += '<span class="color-swatch" style="background:' + escapeHtml(evalCol.css) + '" data-color-start="' + cStart + '" data-color-end="' + cEnd + '" data-color-mode="' + cMode + '" data-color-hex="' + escapeHtml(cHex) + '" title="Pick color (' + escapeHtml(cHex) + ')"></span>';
+          }
+        }
+      } else if (m[2]) {
+        var hexVal = tok.slice(1, -1);
+        var parsedCol = TypstScopeEvaluator.parseHexColor(hexVal);
+        var hStart = tStart + 1;
+        var hEnd = tEnd - 1;
+        var hKey = hStart + ':' + hEnd;
+        if (!seen[hKey]) {
+          seen[hKey] = true;
+          swatches += '<span class="color-swatch" style="background:' + escapeHtml(parsedCol.css) + '" data-color-start="' + hStart + '" data-color-end="' + hEnd + '" data-color-mode="hex" data-color-hex="' + escapeHtml(hexVal) + '" title="Pick color (' + escapeHtml(hexVal) + ')"></span>';
+        }
+      }
+    }
+    return swatches;
+  },
+
+  renderSyntaxSpan: function(rawCode, absStart, segKind, scope) {
     var kind = segKind || 'chip-inner';
     if (!rawCode) {
       return '<span class="t-run" data-seg-start="' + absStart + '" data-seg-end="' + absStart + '" data-seg-kind="' + kind + '"></span>';
@@ -34,32 +82,66 @@ var TypstSyntaxHighlighter = {
       var tEnd = tStart + tok.length;
       var cls = 't-run';
       var extraAttrs = '';
+      var swatchHtml = '';
 
-      if (m[1]) cls = 'tok-comment';
-      else if (m[2]) cls = 'tok-str';
-      else if (m[3]) cls = 'tok-kw';
-      else if (m[4]) cls = 'tok-fn';
-      else if (m[5] !== undefined && m[6] !== undefined) {
+      if (m[1]) {
+        cls = 'tok-comment';
+      } else if (m[2]) {
+        // rgb(...) or luma(...) call
+        cls = 'tok-fn';
+        var cleanFn = tok.replace(/^#/, '');
+        var hexInside = cleanFn.match(/^rgb\(\s*["'](#[0-9a-fA-F]{3,8})["']\s*\)$/);
+        var colObj = TypstScopeEvaluator.evalExpr(cleanFn, scope);
+        if (colObj && colObj.type === 'color') {
+          if (hexInside) {
+            var relHexIdx = tok.indexOf(hexInside[1]);
+            var hS = tStart + relHexIdx;
+            var hE = hS + hexInside[1].length;
+            swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(colObj.css) + '" data-color-start="' + hS + '" data-color-end="' + hE + '" data-color-mode="hex" data-color-hex="' + escapeHtml(hexInside[1]) + '" title="Pick color (' + escapeHtml(hexInside[1]) + ')"></span>';
+          } else {
+            swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(colObj.css) + '" data-color-start="' + tStart + '" data-color-end="' + tEnd + '" data-color-mode="expr" data-color-hex="' + escapeHtml(colObj.hex) + '" title="Pick color (' + escapeHtml(tok) + ')"></span>';
+          }
+        }
+      } else if (m[3]) {
+        cls = 'tok-str';
+        if (/^["']#[0-9a-fA-F]{3,8}["']$/.test(tok)) {
+          var hexVal = tok.slice(1, -1);
+          var parsedCol = TypstScopeEvaluator.parseHexColor(hexVal);
+          swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(parsedCol.css) + '" data-color-start="' + (tStart + 1) + '" data-color-end="' + (tEnd - 1) + '" data-color-mode="hex" data-color-hex="' + escapeHtml(hexVal) + '" title="Pick color (' + escapeHtml(hexVal) + ')"></span>';
+        }
+      } else if (m[4]) {
+        cls = 'tok-kw';
+      } else if (m[5]) {
+        cls = 'tok-fn';
+      } else if (m[6] !== undefined && m[7] !== undefined) {
         var isCompound = this.isCompoundUnitExpression(rawCode, m.index, tok.length);
         cls = 'tok-num unit-scrub';
         extraAttrs =
           ' data-unit-start="' + tStart + '"' +
           ' data-unit-end="' + tEnd + '"' +
-          ' data-unit-val="' + escapeHtml(m[5]) + '"' +
-          ' data-unit-suffix="' + escapeHtml(m[6]) + '"' +
+          ' data-unit-val="' + escapeHtml(m[6]) + '"' +
+          ' data-unit-suffix="' + escapeHtml(m[7]) + '"' +
           (isCompound ? ' data-unit-compound="true"' : '') +
           ' title="Drag up/down to scrub (' + escapeHtml(tok) + '), hold Shift for 0.1 steps"';
-      } else if (m[7]) cls = 'tok-num';
-      else if (m[8]) cls = 'tok-math';
-      else if (m[9]) cls = 'tok-sym';
-
-      out += '<span class="' + cls + '" data-seg-start="' + tStart + '" data-seg-end="' + tEnd + '" data-seg-kind="' + kind + '"' + extraAttrs + '>' + escapeHtml(tok) + '</span>';
-
-      if (m[2] && /^["']#[0-9a-fA-F]{3,8}["']$/.test(tok)) {
-        var hexVal = tok.slice(1, -1);
-        var parsedCol = TypstScopeEvaluator.parseHexColor(hexVal);
-        out += '<span class="color-swatch" style="background:' + escapeHtml(parsedCol.css) + '" data-color-start="' + (tStart + 1) + '" data-color-end="' + (tEnd - 1) + '" data-color-hex="' + escapeHtml(hexVal) + '" title="Pick color (' + escapeHtml(hexVal) + ')"></span>';
+      } else if (m[8]) {
+        cls = 'tok-num';
+      } else if (m[9]) {
+        cls = 'tok-math';
+      } else if (m[10]) {
+        cls = 'tok-sym';
+      } else if (m[12]) {
+        var cleanIdent = tok.replace(/^#/, '');
+        if (Object.prototype.hasOwnProperty.call(TypstScopeEvaluator.namedColors, cleanIdent)) {
+          var namedHex = TypstScopeEvaluator.namedColors[cleanIdent];
+          var namedCol = TypstScopeEvaluator.parseHexColor(namedHex);
+          swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(namedCol.css) + '" data-color-start="' + tStart + '" data-color-end="' + tEnd + '" data-color-mode="expr" data-color-hex="' + escapeHtml(namedHex) + '" title="Pick color (' + escapeHtml(cleanIdent) + ')"></span>';
+        } else if (scope && scope.vars && scope.vars[cleanIdent] && scope.vars[cleanIdent].type === 'color') {
+          var varCol = scope.vars[cleanIdent];
+          swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(varCol.css) + '" data-color-start="' + tStart + '" data-color-end="' + tEnd + '" data-color-mode="var" data-color-varname="' + escapeHtml(cleanIdent) + '" data-color-hex="' + escapeHtml(varCol.hex || '#2563eb') + '" title="Pick color for ' + escapeHtml(cleanIdent) + ' (' + escapeHtml(varCol.hex || '') + ')"></span>';
+        }
       }
+
+      out += '<span class="' + cls + '" data-seg-start="' + tStart + '" data-seg-end="' + tEnd + '" data-seg-kind="' + kind + '"' + extraAttrs + '>' + escapeHtml(tok) + '</span>' + swatchHtml;
     }
     return out;
   }

@@ -59,6 +59,17 @@ TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
 
 TypstWYSIWYGEditor.prototype.getActivePageIndex = function() {
   var head = this.cursors[0] ? this.cursors[0].head : 0;
+  if (this.pageStartOffsets && this.pageStartOffsets.length > 1) {
+    var activeIdx = 0;
+    for (var i = 0; i < this.pageStartOffsets.length; i++) {
+      if (head >= this.pageStartOffsets[i]) {
+        activeIdx = i;
+      } else {
+        break;
+      }
+    }
+    return activeIdx;
+  }
   var before = this.rawSource.slice(0, head);
   var matches = before.match(/#pagebreak\(\s*\)/g);
   return matches ? matches.length : 0;

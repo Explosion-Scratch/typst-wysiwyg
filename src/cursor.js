@@ -371,6 +371,40 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
 
   return bestOffset;
 };
+// Maps a click inside a rendered pill (WASM SVG block, equation) to the exact
+// proportional source offset in [segStart, segEnd]. Uses the existing hit-test
+// first (exact for wrapped lines), clamped to the pill range; falls back to
+// bounding-rect proportional mapping when hit-test data is unavailable.
+TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, segStart, segEnd, clientX, clientY, rawSource) {
+  var s = parseInt(segStart, 10);
+  var e = parseInt(segEnd, 10);
+  if (isNaN(s)) s = 0;
+  if (isNaN(e)) e = s;
+  if (e < s) { var tmp = s; s = e; e = tmp; }
+  if (e === s) return s;
+  try {
+    if (this.visualLines && this.visualLines.length > 0) {
+      var off = this.visualToSourcePosition(clientX, clientY);
+      if (typeof off === 'number' && !isNaN(off)) {
+        return Math.max(s, Math.min(e, Math.round(off)));
+      }
+    }
+  } catch (err) {}
+  try {
+    var rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+    if (!rect || (rect.width <= 0 && rect.height <= 0)) return s;
+    var fx = rect.width > 0 ? (clientX - rect.left) / rect.width : 0;
+    var fy = rect.height > 0 ? (clientY - rect.top) / rect.height : 0;
+    fx = Math.max(0, Math.min(1, fx));
+    fy = Math.max(0, Math.min(1, fy));
+    // Wide pills (equations): x dominates. Tall blocks: blend y so clicks on
+    // lower rows map deeper into the source range.
+    var frac = rect.height > rect.width * 1.5 ? (fy * 0.6 + fx * 0.4) : fx;
+    return Math.max(s, Math.min(e, Math.round(s + frac * (e - s))));
+  } catch (err2) {
+    return s;
+  }
+};
 TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
   this.selectionLayerEl.innerHTML = '';
   if (!selections || selections.length === 0) return;

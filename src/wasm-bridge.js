@@ -11,6 +11,10 @@ var TypstWasmBridge = {
   ready: false,
   initializing: false,
   snippetSvgCache: {},
+  snippetErrorCache: {},
+  lastGoodSlotSvg: {},
+  lastGoodFnSvg: {},
+  slotErrors: {},
   pendingSnippets: {},
   pageSvgs: [],
   pageCount: 1,
@@ -119,7 +123,6 @@ var TypstWasmBridge = {
       var line = rawSource.slice(i, lineEnd);
       var trimmed = line.trim();
       if (/^#(let|import|set|show)\b/.test(trimmed)) {
-        // Scan balanced parens/brackets/braces across multiple lines
         var dp = 0, db = 0, dbr = 0, inQ = null;
         var k = i;
         while (k < len) {
@@ -158,7 +161,7 @@ var TypstWasmBridge = {
     return preamble.join('\n');
   },
 
-  // Scales SVG width/height from pt to px (at 96/72 = 1.3333x, or 1.42x for math legibility) so real Typst SVGs match Typst page metrics
+  // Scales SVG width/height from pt to px (at 96/72 = 1.3333x, or 1.42x for math legibility)
   normalizeSnippetSvg: function(svgStr, kind) {
     if (!svgStr) return svgStr;
     var scaleFactor = (kind === 'block-math' || kind === 'inline-math') ? 1.42 : (96 / 72);
@@ -182,19 +185,35 @@ var TypstWasmBridge = {
     });
   },
 
-  // Renders an equation ($...$) or arbitrary Typst block/inline snippet through the real Typst WASM compiler
-  getSnippetSvg: function(snippetCode, rawSource, kind) {
+  // Returns { svg, error } while preserving the last good render if the current snippet fails to compile
+  getSnippetRenderState: function(snippetCode, rawSource, kind, slotKey, fnName) {
     var mode = kind || 'inline-math';
     var preamble = this.extractPreambleLines(rawSource);
     var cacheKey = mode + ':' + preamble + '\n---\n' + snippetCode;
+    var sKey = slotKey || (mode + ':' + (fnName || 'snippet'));
+    var fKey = mode + ':' + (fnName || '');
+
     if (this.snippetSvgCache[cacheKey]) {
-      return this.snippetSvgCache[cacheKey];
+      var goodSvg = this.snippetSvgCache[cacheKey];
+      this.lastGoodSlotSvg[sKey] = goodSvg;
+      if (fnName) this.lastGoodFnSvg[fKey] = goodSvg;
+      delete this.slotErrors[sKey];
+      return { svg: goodSvg, error: null };
     }
+
+    var fallbackSvg = this.lastGoodSlotSvg[sKey] || (fnName && this.lastGoodFnSvg[fKey]) || null;
+
+    if (this.snippetErrorCache[cacheKey]) {
+      var cachedErr = this.snippetErrorCache[cacheKey];
+      this.slotErrors[sKey] = cachedErr;
+      return { svg: fallbackSvg, error: cachedErr };
+    }
+
     if (!this.ready || !window.$typst) {
-      return null;
+      return { svg: fallbackSvg, error: null };
     }
     if (this.pendingSnippets[cacheKey]) {
-      return null;
+      return { svg: fallbackSvg, error: this.slotErrors[sKey] || null };
     }
 
     var self = this;
@@ -216,49 +235,88 @@ var TypstWasmBridge = {
     }).then(function(svgStr) {
       delete self.pendingSnippets[cacheKey];
       if (svgStr && svgStr.indexOf('<svg') !== -1) {
-        self.snippetSvgCache[cacheKey] = self.normalizeSnippetSvg(svgStr, mode);
+        var norm = self.normalizeSnippetSvg(svgStr, mode);
+        self.snippetSvgCache[cacheKey] = norm;
+        delete self.snippetErrorCache[cacheKey];
+        self.lastGoodSlotSvg[sKey] = norm;
+        if (fnName) self.lastGoodFnSvg[fKey] = norm;
+        delete self.slotErrors[sKey];
         if (self.onUpdateCallback) self.onUpdateCallback();
       }
-    }).catch(function() {
+    }).catch(function(err) {
       delete self.pendingSnippets[cacheKey];
+      var errMsg = String((err && err.message) ? err.message : (err || 'Typst compile error'));
+      self.snippetErrorCache[cacheKey] = errMsg;
+      self.slotErrors[sKey] = errMsg;
+      if (self.onUpdateCallback) self.onUpdateCallback();
     });
 
-    return null;
+    return { svg: fallbackSvg, error: this.slotErrors[sKey] || null };
+  },
+
+  getSnippetSvg: function(snippetCode, rawSource, kind, slotKey, fnName) {
+    return this.getSnippetRenderState(snippetCode, rawSource, kind, slotKey, fnName).svg;
   },
 
   // Splits a multi-page Typst SVG into individual per-page SVGs using real Typst page boundaries
   extractPagesFromFullSvg: function(svgStr) {
-    if (!svgStr || svgStr.indexOf('<svg') === -1) return [svgStr];
+    if (!svgStr || svgStr.indexOf('<svg') === -1) return svgStr ? [svgStr] : [];
     try {
+      var ensuredSvg = svgStr;
+      if (ensuredSvg.indexOf('xmlns:xlink') === -1) {
+        ensuredSvg = ensuredSvg.replace('<svg ', '<svg xmlns:xlink="http://www.w3.org/1999/xlink" ');
+      }
       var parser = new DOMParser();
-      var doc = parser.parseFromString(svgStr, 'image/svg+xml');
+      var doc = parser.parseFromString(ensuredSvg, 'text/html');
       var rootSvg = doc.querySelector('svg');
       if (!rootSvg) return [svgStr];
 
+      var vbAttr = rootSvg.getAttribute('viewBox') || '';
+      var vbParts = vbAttr.trim().split(/\s+/);
+      var rootVbW = vbParts.length === 4 ? parseFloat(vbParts[2]) : 595.28;
+      var rootVbH = vbParts.length === 4 ? parseFloat(vbParts[3]) : 841.89;
+
       var pageGroups = rootSvg.querySelectorAll('g.typst-page');
-      if (!pageGroups || pageGroups.length <= 1) {
-        if (pageGroups && pageGroups.length === 1) {
-          var pg0 = pageGroups[0];
-          var pw0 = parseFloat(pg0.getAttribute('data-page-width'));
-          var ph0 = parseFloat(pg0.getAttribute('data-page-height'));
-          if (!isNaN(pw0) && pw0 > 50) this.pageWidthPt = pw0;
-          if (!isNaN(ph0) && ph0 > 50) this.pageHeightPt = ph0;
-        }
+      if (!pageGroups || pageGroups.length === 0) {
+        if (!isNaN(rootVbW) && rootVbW > 50) this.pageWidthPt = rootVbW;
+        if (!isNaN(rootVbH) && rootVbH > 50) this.pageHeightPt = rootVbH;
         return [svgStr];
       }
 
+      if (pageGroups.length === 1) {
+        var pg0 = pageGroups[0];
+        var pw0 = parseFloat(pg0.getAttribute('data-page-width')) || rootVbW;
+        var ph0 = parseFloat(pg0.getAttribute('data-page-height')) || rootVbH;
+        if (!isNaN(pw0) && pw0 > 50) this.pageWidthPt = pw0;
+        if (!isNaN(ph0) && ph0 > 50) this.pageHeightPt = ph0;
+        return [ensuredSvg];
+      }
+
+      // Collect shared <defs> and <style> elements only
       var defs = [];
-      for (var c = rootSvg.firstElementChild; c; c = c.nextElementSibling) {
-        if (c.tagName.toLowerCase() !== 'g' || !c.classList.contains('typst-page')) {
-          defs.push(c.outerHTML);
+      var sharedNodes = rootSvg.querySelectorAll('defs, style');
+      for (var d = 0; d < sharedNodes.length; d++) {
+        if (!sharedNodes[d].closest('g.typst-page')) {
+          defs.push(sharedNodes[d].outerHTML);
         }
+      }
+
+      // Extract y-offsets from transform="translate(x, y)" to infer page heights if data-page-height is absent
+      var yOffsets = [];
+      for (var pIdx = 0; pIdx < pageGroups.length; pIdx++) {
+        var tr = pageGroups[pIdx].getAttribute('transform') || '';
+        var trMatch = tr.match(/translate\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/);
+        yOffsets.push(trMatch && trMatch[2] !== undefined ? parseFloat(trMatch[2]) : (pIdx * 841.89));
       }
 
       var pages = [];
       for (var i = 0; i < pageGroups.length; i++) {
         var pg = pageGroups[i];
-        var pw = parseFloat(pg.getAttribute('data-page-width')) || this.pageWidthPt || 595.28;
-        var ph = parseFloat(pg.getAttribute('data-page-height')) || this.pageHeightPt || 841.89;
+        var pw = parseFloat(pg.getAttribute('data-page-width')) || rootVbW || this.pageWidthPt || 595.28;
+        var inferredH = (i + 1 < yOffsets.length && yOffsets[i + 1] > yOffsets[i])
+          ? (yOffsets[i + 1] - yOffsets[i])
+          : (rootVbH - yOffsets[i] > 50 ? rootVbH - yOffsets[i] : 841.89);
+        var ph = parseFloat(pg.getAttribute('data-page-height')) || inferredH || this.pageHeightPt || 841.89;
         if (i === 0) {
           this.pageWidthPt = pw;
           this.pageHeightPt = ph;
@@ -345,22 +403,19 @@ var TypstWasmBridge = {
     if (!badge) return;
     if (showSpinner) {
       badge.innerHTML = this.spinnerSvg;
-      badge.classList.remove('has-err');
+      badge.classList.remove('has-err', 'wasm-idle', 'wasm-live');
       badge.classList.add('wasm-loading');
-      badge.style.display = 'inline-flex';
       return;
     }
     badge.classList.remove('wasm-loading');
     if (this.diagnostics.length > 0) {
       badge.textContent = this.diagnostics.length + ' Error' + (this.diagnostics.length > 1 ? 's' : '');
-      badge.classList.remove('wasm-live');
+      badge.classList.remove('wasm-live', 'wasm-idle');
       badge.classList.add('has-err');
-      badge.style.display = 'inline-flex';
     } else {
       badge.innerHTML = '';
+      badge.classList.remove('has-err', 'wasm-idle');
       badge.classList.add('wasm-live');
-      badge.classList.remove('has-err');
-      badge.style.display = 'none';
     }
   }
 };

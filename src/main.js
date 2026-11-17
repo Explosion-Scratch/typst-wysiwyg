@@ -28,11 +28,15 @@ editor.bindEditorEvents();
 editor.render();
 editor.updateResponsiveScale();
 
-// Initialize Real Typst.ts WASM Compiler & Universe Registry
+// Initialize Real Typst.ts WASM Compiler, Dynamic LSP Introspection & Universe Registry
+TypstCompletionEngine.onAsyncUpdate = function() {
+  editor.updateLspPopup();
+};
 TypstWasmBridge.onUpdateCallback = function() {
   editor.render(true);
 };
 TypstWasmBridge.init(function() {
+  TypstCompletionEngine.bootstrapFromWasm();
   editor.render(false);
 });
 TypstUniverseRegistry.fetchRegistry(function() {
@@ -59,9 +63,12 @@ document.getElementById('compilerBadge').addEventListener('click', function() {
   editor.updateDebugInspector();
 });
 
-// Topbar Menu Dropdown Accelerators (Click & Hover across File / Edit / Insert)
+// Topbar Menu Dropdown Accelerators (With 240ms Hover-Intent Grace Timer for Submenus)
 var topMenuWraps = document.querySelectorAll('.menu-wrap[data-top-menu]');
+var menuCloseTimer = null;
+
 function openMenuById(targetId) {
+  clearTimeout(menuCloseTimer);
   var allMenus = document.querySelectorAll('.dropdown-menu');
   for (var i = 0; i < allMenus.length; i++) {
     allMenus[i].classList.toggle('open', allMenus[i].id === targetId);
@@ -73,6 +80,7 @@ for (var mw = 0; mw < topMenuWraps.length; mw++) {
     if (!btn) return;
     var menuId = btn.getAttribute('data-menu-toggle');
     wrapEl.addEventListener('mouseenter', function() {
+      clearTimeout(menuCloseTimer);
       openMenuById(menuId);
     });
     wrapEl.addEventListener('mouseleave', function(e) {
@@ -80,10 +88,35 @@ for (var mw = 0; mw < topMenuWraps.length; mw++) {
       if (toEl && toEl.closest && toEl.closest('.menu-wrap[data-top-menu]')) {
         return;
       }
-      var menuEl = document.getElementById(menuId);
-      if (menuEl) menuEl.classList.remove('open');
+      clearTimeout(menuCloseTimer);
+      menuCloseTimer = setTimeout(function() {
+        var menuEl = document.getElementById(menuId);
+        if (menuEl) menuEl.classList.remove('open');
+      }, 240);
     });
   })(topMenuWraps[mw]);
+}
+
+// Submenu hover-intent tolerance so moving diagonally into a submenu keeps it open
+var submenuItems = document.querySelectorAll('.menu-item.has-submenu');
+for (var sm = 0; sm < submenuItems.length; sm++) {
+  (function(subEl) {
+    var subTimer = null;
+    subEl.addEventListener('mouseenter', function() {
+      clearTimeout(subTimer);
+      var siblings = subEl.parentElement ? subEl.parentElement.querySelectorAll('.menu-item.has-submenu') : [];
+      for (var s = 0; s < siblings.length; s++) {
+        if (siblings[s] !== subEl) siblings[s].classList.remove('submenu-open');
+      }
+      subEl.classList.add('submenu-open');
+    });
+    subEl.addEventListener('mouseleave', function() {
+      clearTimeout(subTimer);
+      subTimer = setTimeout(function() {
+        subEl.classList.remove('submenu-open');
+      }, 240);
+    });
+  })(submenuItems[sm]);
 }
 
 document.addEventListener('click', function(e) {
@@ -136,13 +169,15 @@ document.querySelector('.sidebar-tabs').addEventListener('click', function(e) {
   editor.updateSidebarPanes();
 });
 
-// Sidebar Page Thumbnail Click -> Jump to corresponding pagebreak offset
+// Sidebar Page Thumbnail Click -> Jump cursor to the first element on that page & scroll to it
 document.getElementById('sidePane-thumbs').addEventListener('click', function(e) {
   var card = e.target.closest ? e.target.closest('[data-thumb-page]') : null;
   if (!card) return;
   var pageIdx = parseInt(card.getAttribute('data-thumb-page'), 10);
   var targetOffset = 0;
-  if (pageIdx > 0) {
+  if (editor.pageStartOffsets && editor.pageStartOffsets[pageIdx] !== undefined) {
+    targetOffset = editor.pageStartOffsets[pageIdx];
+  } else if (pageIdx > 0) {
     var re = /#pagebreak\(\s*\)/g;
     var m;
     var count = 0;
@@ -157,7 +192,7 @@ document.getElementById('sidePane-thumbs').addEventListener('click', function(e)
   editor.cursors = [{ anchor: targetOffset, head: targetOffset, preferredX: null }];
   editor.render(true);
   var vPos = editor.cursorEngine.sourceToVisualPosition(targetOffset);
-  editor.workspaceEl.scrollTo({ top: Math.max(0, vPos.y - 60), behavior: 'smooth' });
+  editor.workspaceEl.scrollTo({ top: Math.max(0, vPos.y * (editor.cursorEngine.scale || 1) - 60), behavior: 'smooth' });
   editor.hiddenInput.focus();
 });
 

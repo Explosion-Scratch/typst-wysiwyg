@@ -449,6 +449,16 @@ TypstWYSIWYGEditor.prototype.handleEnterKey = function(e) {
   var tblCtx = this.findTableContextAt(head);
   if (tblCtx) {
     if (e.metaKey || e.ctrlKey) {
+      this.contextTableTarget = {
+        tableIdx: tblCtx.tableIdx,
+        rowIdx: tblCtx.rowIdx,
+        colIdx: tblCtx.colIdx
+      };
+      this.performTableOperation('add-row-below');
+      showToast('Added table row below');
+      return;
+    }
+    if (e.shiftKey) {
       this.insertTextAtCursors('\n');
       return;
     }
@@ -457,7 +467,7 @@ TypstWYSIWYGEditor.prototype.handleEnterKey = function(e) {
       var belowCell = tblCtx.table.cells[nextRowIdx * tblCtx.cols + tblCtx.colIdx];
       if (belowCell) {
         this.cursors = [{ anchor: belowCell.bodyStart, head: belowCell.bodyStart, preferredX: null }];
-        this.render();
+        this.render(true);
         return;
       }
     }
@@ -568,20 +578,35 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
 
-    // 2. Color Swatch Picker click (preserves alpha suffix if 8-digit hex!)
+    // 2. Color Swatch Picker click (supports hex literals, rgb()/luma()/named expressions, and #let color variables)
     var swatchEl = e.target.closest ? e.target.closest('.color-swatch') : null;
     if (swatchEl) {
       e.preventDefault();
       e.stopPropagation();
       var cStart = parseInt(swatchEl.getAttribute('data-color-start'), 10);
       var cEnd = parseInt(swatchEl.getAttribute('data-color-end'), 10);
+      var cMode = swatchEl.getAttribute('data-color-mode') || 'hex';
+      var cVarName = swatchEl.getAttribute('data-color-varname') || '';
       var curHex = swatchEl.getAttribute('data-color-hex') || '#2563eb';
       var alphaSuffix = curHex.length === 9 ? curHex.slice(7, 9) : '';
       var picker = document.getElementById('colorPickerInput');
       picker.value = curHex.slice(0, 7);
       picker.onchange = function() {
         self.pushUndo();
-        var newColorStr = picker.value + alphaSuffix;
+        var chosenHex = picker.value + alphaSuffix;
+        if (cMode === 'var' && cVarName) {
+          var varDefRe = new RegExp('(#let\\s+' + cVarName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '\\s*=\\s*)([^\\n]+)');
+          if (varDefRe.test(self.rawSource)) {
+            self.rawSource = self.rawSource.replace(varDefRe, '$1rgb("' + chosenHex + '")');
+            self.render();
+            return;
+          }
+        }
+        var existingToken = self.rawSource.slice(cStart, cEnd);
+        var hasLeadingHash = existingToken.startsWith('#') && cMode === 'expr';
+        var newColorStr = cMode === 'expr'
+          ? ((hasLeadingHash ? '#' : '') + 'rgb("' + chosenHex + '")')
+          : chosenHex;
         self.rawSource = self.rawSource.slice(0, cStart) + newColorStr + self.rawSource.slice(cEnd);
         self.render();
       };
@@ -613,41 +638,81 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    // 4. Double-Click (Select Word) & Triple-Click (Select Paragraph or Table Cell)
-    var clickedOffset = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY);
+    // 4. Direct click inside an expanded WASM block's live preview (.typ-wasm-live-preview)
+    var livePreviewEl = e.target.closest ? e.target.closest('.typ-wasm-live-preview[data-preview-start]') : null;
+    var clickedOffset;
+    if (livePreviewEl) {
+      var pStart = parseInt(livePreviewEl.getAttribute('data-preview-start'), 10);
+      var pEnd = parseInt(livePreviewEl.getAttribute('data-preview-end'), 10);
+      clickedOffset = self.cursorEngine.mapClickInsidePillToSource(livePreviewEl, pStart, pEnd, e.clientX, e.clientY, self.rawSource);
+    } else {
+      var directPillEl = e.target.closest ? e.target.closest('[data-seg-kind="pill"]') : null;
+      if (directPillEl) {
+        var dpStart = parseInt(directPillEl.getAttribute('data-seg-start'), 10);
+        var dpEnd = parseInt(directPillEl.getAttribute('data-seg-end'), 10);
+        clickedOffset = self.cursorEngine.mapClickInsidePillToSource(directPillEl, dpStart, dpEnd, e.clientX, e.clientY, self.rawSource);
+        self._lastExpandedPillClick = { time: performance.now(), offset: clickedOffset, x: e.clientX, y: e.clientY };
+      } else {
+        clickedOffset = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY, self.rawSource);
+      }
+    }
+
+    // If double-clicking immediately after a single-click that expanded a pill and shifted DOM layout, use the resolved offset
+    if (e.detail === 2 && self._lastExpandedPillClick && (performance.now() - self._lastExpandedPillClick.time < 450)) {
+      if (Math.hypot(e.clientX - self._lastExpandedPillClick.x, e.clientY - self._lastExpandedPillClick.y) < 12 && livePreviewEl) {
+        clickedOffset = self._lastExpandedPillClick.offset;
+      }
+    }
+
     var tdEl = e.target.closest ? e.target.closest('.typ-table td[data-cell-start]') : null;
 
+    // 5. Double-Click (Select Word + Enable Word-by-Word Drag Selection)
     if (e.detail === 2) {
       e.preventDefault();
       var wordBounds = self.getWordBoundsAt(clickedOffset);
       self.selectedTableCells = null;
       self.cursors = [{ anchor: wordBounds.start, head: wordBounds.end, preferredX: null }];
-      self.isMouseSelecting = false;
+      self.isMouseSelecting = true;
+      self.dragSelectionGranularity = 'word';
+      self.dragInitialRange = { start: wordBounds.start, end: wordBounds.end };
+      self.mouseDownClientX = e.clientX;
+      self.mouseDownClientY = e.clientY;
+      self.hasExceededDragThreshold = false;
       self.render(true);
       self.hiddenInput.focus();
       return;
     }
 
+    // 6. Triple-Click (Select Paragraph or Table Cell + Enable Paragraph Drag Selection)
     if (e.detail >= 3) {
       e.preventDefault();
       self.selectedTableCells = null;
+      var triStart, triEnd;
       if (tdEl) {
-        var cS = parseInt(tdEl.getAttribute('data-cell-start'), 10);
-        var cE = parseInt(tdEl.getAttribute('data-cell-end'), 10);
-        self.cursors = [{ anchor: cS, head: cE, preferredX: null }];
+        triStart = parseInt(tdEl.getAttribute('data-cell-start'), 10);
+        triEnd = parseInt(tdEl.getAttribute('data-cell-end'), 10);
       } else {
         var parBounds = self.getParagraphBoundsAt(clickedOffset);
-        self.cursors = [{ anchor: parBounds.start, head: parBounds.end, preferredX: null }];
+        triStart = parBounds.start;
+        triEnd = parBounds.end;
       }
-      self.isMouseSelecting = false;
+      self.cursors = [{ anchor: triStart, head: triEnd, preferredX: null }];
+      self.isMouseSelecting = true;
+      self.dragSelectionGranularity = 'line';
+      self.dragInitialRange = { start: triStart, end: triEnd };
+      self.mouseDownClientX = e.clientX;
+      self.mouseDownClientY = e.clientY;
+      self.hasExceededDragThreshold = false;
       self.render(true);
       self.hiddenInput.focus();
       return;
     }
 
-    // 5. Single Click / Drag Start
+    // 7. Single Click / Drag Start
     e.preventDefault();
     self.selectedTableCells = null;
+    self.dragSelectionGranularity = 'char';
+    self.dragInitialRange = null;
 
     if (tdEl) {
       var tdStart = parseInt(tdEl.getAttribute('data-cell-start'), 10);
@@ -754,8 +819,41 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    var dragOffset = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY);
+    var dragOffset = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY, self.rawSource);
     var primary = self.cursors[self.cursors.length - 1];
+
+    // Word-by-word selection when dragging after double-click
+    if (self.dragSelectionGranularity === 'word' && self.dragInitialRange) {
+      var dragWord = self.getWordBoundsAt(dragOffset);
+      var newAnchor = dragOffset < self.dragInitialRange.start ? self.dragInitialRange.end : self.dragInitialRange.start;
+      var newHead = dragOffset < self.dragInitialRange.start ? dragWord.start : Math.max(self.dragInitialRange.end, dragWord.end);
+      if (primary.anchor !== newAnchor || primary.head !== newHead) {
+        primary.anchor = newAnchor;
+        primary.head = newHead;
+        primary.preferredX = e.clientX;
+        self.cursorEngine.renderSelections(self.cursors);
+        self.cursorEngine.renderCarets(self.cursors);
+        self.updateDebugInspector();
+      }
+      return;
+    }
+
+    // Paragraph/line selection when dragging after triple-click
+    if (self.dragSelectionGranularity === 'line' && self.dragInitialRange) {
+      var dragPar = self.getParagraphBoundsAt(dragOffset);
+      var lAnchor = dragOffset < self.dragInitialRange.start ? self.dragInitialRange.end : self.dragInitialRange.start;
+      var lHead = dragOffset < self.dragInitialRange.start ? dragPar.start : Math.max(self.dragInitialRange.end, dragPar.end);
+      if (primary.anchor !== lAnchor || primary.head !== lHead) {
+        primary.anchor = lAnchor;
+        primary.head = lHead;
+        primary.preferredX = e.clientX;
+        self.cursorEngine.renderSelections(self.cursors);
+        self.cursorEngine.renderCarets(self.cursors);
+        self.updateDebugInspector();
+      }
+      return;
+    }
+
     if (primary.head !== dragOffset) {
       var wasCollapsed = primary.anchor === primary.head;
       primary.head = dragOffset;
@@ -773,7 +871,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
   window.addEventListener('mouseup', function(e) {
     if (self.activeScrub) {
       if (!self.activeScrub.moved) {
-        var clickOff = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY);
+        var clickOff = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY, self.rawSource);
         self.cursors = [{ anchor: clickOff, head: clickOff, preferredX: e.clientX }];
         self.render(true);
       }
@@ -783,6 +881,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (self.isMouseSelecting) {
       self.isMouseSelecting = false;
       self.isTableCellDragging = null;
+      self.dragSelectionGranularity = 'char';
+      self.dragInitialRange = null;
     }
   });
 
@@ -816,7 +916,14 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    // 2. Global Document & Formatting Shortcuts
+    // 2. Table Cmd+Enter / Ctrl+Enter: Add New Row Below (must run before generic Mod shortcuts)
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      self.handleEnterKey(e);
+      return;
+    }
+
+    // 3. Global Document & Formatting Shortcuts
     if (isMod) {
       var k = e.key.toLowerCase();
       if (k === 's') {
@@ -879,7 +986,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    // 3. Table Tab / Shift+Tab Cell Navigation
+    // 4. Table Tab / Shift+Tab Cell Navigation
     if (e.key === 'Tab') {
       var tblCtx = self.findTableContextAt(self.cursors[0].head);
       if (tblCtx) {
@@ -897,7 +1004,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
 
-    // 4. Arrow Key Navigation (Supports Option+Arrow word move/select, Cmd+Arrow line move/select, and selection start/end collapse)
+    // 5. Arrow Key Navigation
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       var dir = e.key === 'ArrowLeft' ? -1 : 1;
@@ -981,11 +1088,6 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (e.key === 'Delete') {
       e.preventDefault();
       self.deleteAtCursors(1, e);
-      return;
-    }
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      self.handleEnterKey(e);
       return;
     }
   });

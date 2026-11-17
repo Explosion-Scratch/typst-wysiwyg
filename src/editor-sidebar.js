@@ -88,7 +88,7 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
     thumbsPane.innerHTML = tHtml;
   }
 
-  // 2. Document Outline (Headings, Figures, Tables, Equations, Images)
+  // 2. Document Outline (Headings, Figures, Tables, Equations, Images) — Full Panel Width
   var outlinePane = document.getElementById('sidePane-outline');
   if (outlinePane && this.lastCompile) {
     var items = this.lastCompile.outline || [];
@@ -105,26 +105,29 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
         oHtml +=
           '<div class="outline-item ' + cls + '" data-outline-offset="' + it.offset + '">' +
             '<span class="outline-badge">' + badge + '</span>' +
-            '<span>' + escapeHtml(it.title) + '</span>' +
+            '<span class="outline-title">' + escapeHtml(it.title) + '</span>' +
           '</div>';
       }
       outlinePane.innerHTML = oHtml;
     }
   }
 
-  // 3. Workspace File Tree Tab
+  // 3. Workspace File Tree Tab (Clean SVG Icons — Never Emoji)
   var fileListEl = document.getElementById('fileTreeList');
   if (fileListEl) {
     var fNames = Object.keys(TypstVFS.files);
     var fHtml = '';
+    var svgDocIcon = '<svg class="file-icon-svg" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
+    var svgImgIcon = '<svg class="file-icon-svg" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>';
+    var svgDlIcon = '<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
     for (var f = 0; f < fNames.length; f++) {
       var fn = fNames[f];
       var fObj = TypstVFS.files[fn];
       var isAct = fn === TypstVFS.activeFile;
       fHtml +=
         '<div class="file-row' + (isAct ? ' active' : '') + '" data-vfs-file="' + escapeHtml(fn) + '">' +
-          '<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + (fObj.kind === 'image' ? '🖼 ' : '📄 ') + escapeHtml(fn) + '</span>' +
-          '<button type="button" class="side-btn" data-vfs-download="' + escapeHtml(fn) + '" title="Download file">↓</button>' +
+          '<span class="file-row-name">' + (fObj.kind === 'image' ? svgImgIcon : svgDocIcon) + '<span>' + escapeHtml(fn) + '</span></span>' +
+          '<button type="button" class="side-btn icon-only-btn" data-vfs-download="' + escapeHtml(fn) + '" title="Download file">' + svgDlIcon + '</button>' +
         '</div>';
     }
     fileListEl.innerHTML = fHtml;
@@ -138,10 +141,14 @@ TypstWYSIWYGEditor.prototype.renderUniversePackageList = function() {
   var pkgListEl = document.getElementById('pkgInstalledList');
   if (!pkgListEl) return;
   var searchInput = document.getElementById('pkgSearchInput');
-  var query = searchInput ? searchInput.value : '';
+  var query = searchInput ? searchInput.value.trim() : '';
+  if (!query) {
+    pkgListEl.innerHTML = '<div style="font-size:11px;color:var(--text-faint);padding:6px 4px;">Type above to search @preview/ packages in Typst Universe.</div>';
+    return;
+  }
   var results = TypstUniverseRegistry.search(query);
   if (results.length === 0) {
-    pkgListEl.innerHTML = '<div style="font-size:11px;color:var(--text-faint);padding:4px;">No matching packages in Universe index.</div>';
+    pkgListEl.innerHTML = '<div style="font-size:11px;color:var(--text-faint);padding:6px 4px;">No matching packages for "' + escapeHtml(query) + '".</div>';
     return;
   }
   var pHtml = '';
@@ -196,6 +203,142 @@ TypstWYSIWYGEditor.prototype.downloadBlob = function(blob, filename) {
   setTimeout(function() { URL.revokeObjectURL(url); }, EditorConfig.overlays.urlRevokeDelayMs);
 };
 
+TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
+  var c = this.cursors[0] || { anchor: 0, head: 0 };
+  var head = c.head;
+  var lStart = this.rawSource.lastIndexOf('\n', Math.max(0, head - 1)) + 1;
+  var lEnd = this.rawSource.indexOf('\n', head);
+  if (lEnd === -1) lEnd = this.rawSource.length;
+  var lineStr = this.rawSource.slice(lStart, lEnd);
+
+  var scope = (this.lastCompile && this.lastCompile.scope) || null;
+  var parRules = (scope && scope.setRules && scope.setRules.par) || {};
+  var isJustify = Boolean(parRules.justify && (parRules.justify.value === true || parRules.justify.value === 'true'));
+  var isDoubleSpace = Boolean(scope && scope.vars && scope.vars['double-space'] && scope.vars['double-space'].value === true);
+
+  var activeMap = {
+    'bullet-list': /^\s*-\s+/.test(lineStr),
+    'enum-list': /^\s*\+\s+/.test(lineStr),
+    'heading1': /^\s*=\s+/.test(lineStr),
+    'heading': /^\s*==\s+/.test(lineStr),
+    'heading3': /^\s*===\s+/.test(lineStr),
+    'justify': isJustify,
+    'double-space': isDoubleSpace,
+    'bold': this.isCursorInsideDelim('*', head),
+    'italic': this.isCursorInsideDelim('_', head),
+    'code': this.isCursorInsideDelim('`', head),
+    'underline': this.isCursorInsideFuncCall('underline', head),
+    'center': this.isCursorInsideAlign('center', head),
+    'align-right': this.isCursorInsideAlign('right', head)
+  };
+
+  var actionBtns = document.querySelectorAll('[data-action]');
+  for (var i = 0; i < actionBtns.length; i++) {
+    var btn = actionBtns[i];
+    var act = btn.getAttribute('data-action');
+    if (Object.prototype.hasOwnProperty.call(activeMap, act)) {
+      btn.classList.toggle('active', Boolean(activeMap[act]));
+    }
+  }
+};
+
+TypstWYSIWYGEditor.prototype.isCursorInsideDelim = function(delim, offset) {
+  var lStart = this.rawSource.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
+  var lEnd = this.rawSource.indexOf('\n', offset);
+  if (lEnd === -1) lEnd = this.rawSource.length;
+  var i = lStart;
+  while (i < lEnd) {
+    if (this.rawSource[i] === delim) {
+      var close = this.rawSource.indexOf(delim, i + 1);
+      if (close !== -1 && close < lEnd) {
+        if (offset > i && offset <= close) return { open: i, close: close };
+        i = close + 1;
+        continue;
+      }
+    }
+    i++;
+  }
+  return null;
+};
+
+TypstWYSIWYGEditor.prototype.isCursorInsideFuncCall = function(fnName, offset) {
+  var prefix = '#' + fnName + '[';
+  var searchFrom = Math.max(0, offset - 300);
+  var idx = this.rawSource.lastIndexOf(prefix, offset);
+  if (idx !== -1 && idx >= searchFrom) {
+    var openBrk = idx + prefix.length - 1;
+    var closeBrk = this.rawSource.indexOf(']', openBrk + 1);
+    if (closeBrk !== -1 && offset >= idx && offset <= closeBrk + 1) {
+      return { start: idx, bodyStart: openBrk + 1, bodyEnd: closeBrk, end: closeBrk + 1 };
+    }
+  }
+  return null;
+};
+
+TypstWYSIWYGEditor.prototype.isCursorInsideAlign = function(alignVal, offset) {
+  var re = new RegExp('#align\\(\\s*' + alignVal + '\\s*\\)\\[', 'g');
+  var m;
+  while ((m = re.exec(this.rawSource)) !== null) {
+    var openBrk = m.index + m[0].length - 1;
+    var closeBrk = this.rawSource.indexOf(']', openBrk + 1);
+    if (closeBrk !== -1 && offset >= m.index && offset <= closeBrk + 1) {
+      return { start: m.index, bodyStart: openBrk + 1, bodyEnd: closeBrk, end: closeBrk + 1 };
+    }
+  }
+  return null;
+};
+
+TypstWYSIWYGEditor.prototype.toggleLinePrefix = function(targetPrefix, alternatePrefixes) {
+  var c = this.cursors[0];
+  var from = Math.min(c.anchor, c.head);
+  var to = Math.max(c.anchor, c.head);
+  var startLine = this.rawSource.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
+  var endLine = this.rawSource.indexOf('\n', to);
+  if (endLine === -1) endLine = this.rawSource.length;
+
+  var blockSlice = this.rawSource.slice(startLine, endLine);
+  var lines = blockSlice.split('\n');
+  var allHaveTarget = true;
+  for (var i = 0; i < lines.length; i++) {
+    var trimmed = lines[i].replace(/^\s*/, '');
+    if (trimmed.length > 0 && trimmed.indexOf(targetPrefix) !== 0) {
+      allHaveTarget = false;
+      break;
+    }
+  }
+
+  var newLines = [];
+  for (var j = 0; j < lines.length; j++) {
+    var ln = lines[j];
+    var indentMatch = ln.match(/^(\s*)/);
+    var indent = indentMatch ? indentMatch[1] : '';
+    var rest = ln.slice(indent.length);
+    if (allHaveTarget) {
+      if (rest.indexOf(targetPrefix) === 0) {
+        rest = rest.slice(targetPrefix.length);
+      }
+      newLines.push(indent + rest);
+    } else {
+      for (var a = 0; a < alternatePrefixes.length; a++) {
+        if (rest.indexOf(alternatePrefixes[a]) === 0) {
+          rest = rest.slice(alternatePrefixes[a].length);
+          break;
+        }
+      }
+      newLines.push(indent + targetPrefix + rest);
+    }
+  }
+
+  var replacement = newLines.join('\n');
+  var delta = replacement.length - blockSlice.length;
+  this.pushUndo();
+  this.rawSource = this.rawSource.slice(0, startLine) + replacement + this.rawSource.slice(endLine);
+  var newHead = Math.max(startLine, to + delta);
+  var newAnchor = from === to ? newHead : Math.max(startLine, from + (lines.length === 1 ? delta : 0));
+  this.cursors = [{ anchor: newAnchor, head: newHead, preferredX: null }];
+  this.render();
+};
+
 TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   var self = this;
   var c = this.cursors[0];
@@ -242,27 +385,53 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     return;
   }
 
-  if (action === 'bold') {
-    this.insertTextAtCursors('*');
+  if (action === 'bold' || action === 'italic' || action === 'code') {
+    var delim = action === 'bold' ? '*' : (action === 'italic' ? '_' : '`');
+    var existingDelim = this.isCursorInsideDelim(delim, from);
+    if (existingDelim) {
+      this.pushUndo();
+      var innerTxt = this.rawSource.slice(existingDelim.open + 1, existingDelim.close);
+      this.rawSource = this.rawSource.slice(0, existingDelim.open) + innerTxt + this.rawSource.slice(existingDelim.close + 1);
+      var newPos = Math.max(existingDelim.open, from - 1);
+      this.cursors = [{ anchor: newPos, head: newPos, preferredX: null }];
+      this.render();
+      return;
+    }
+    if (from === to) {
+      this.pushUndo();
+      var wBounds = this.getWordBoundsAt(from);
+      if (wBounds.end > wBounds.start) {
+        var wText = this.rawSource.slice(wBounds.start, wBounds.end);
+        this.rawSource = this.rawSource.slice(0, wBounds.start) + delim + wText + delim + this.rawSource.slice(wBounds.end);
+        this.cursors = [{ anchor: from + 1, head: from + 1, preferredX: null }];
+      } else {
+        this.rawSource = this.rawSource.slice(0, from) + delim + delim + this.rawSource.slice(from);
+        this.cursors = [{ anchor: from + 1, head: from + 1, preferredX: null }];
+      }
+      this.render();
+      return;
+    }
+    this.insertTextAtCursors(delim);
     return;
   }
-  if (action === 'italic') {
-    this.insertTextAtCursors('_');
-    return;
-  }
-  if (action === 'code') {
-    this.insertTextAtCursors('`');
-    return;
-  }
+
   if (action === 'underline') {
+    var uExisting = this.isCursorInsideFuncCall('underline', from);
     this.pushUndo();
-    var uDefault = EditorDefaults.snippets.underline;
-    var uWrap = '#underline[' + (selText || uDefault) + ']';
-    this.rawSource = this.rawSource.slice(0, from) + uWrap + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 11, head: from + 11 + (selText || uDefault).length, preferredX: null }];
+    if (uExisting) {
+      var uBody = this.rawSource.slice(uExisting.bodyStart, uExisting.bodyEnd);
+      this.rawSource = this.rawSource.slice(0, uExisting.start) + uBody + this.rawSource.slice(uExisting.end);
+      this.cursors = [{ anchor: uExisting.start, head: uExisting.start + uBody.length, preferredX: null }];
+    } else {
+      var uDefault = EditorDefaults.snippets.underline;
+      var uWrap = '#underline[' + (selText || uDefault) + ']';
+      this.rawSource = this.rawSource.slice(0, from) + uWrap + this.rawSource.slice(to);
+      this.cursors = [{ anchor: from + 11, head: from + 11 + (selText || uDefault).length, preferredX: null }];
+    }
     this.render();
     return;
   }
+
   if (action === 'math') {
     this.pushUndo();
     var mDefault = EditorDefaults.snippets.inlineMath;
@@ -281,39 +450,93 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     this.render();
     return;
   }
-  if (action === 'heading1' || action === 'heading') {
-    var lvlPrefix = action === 'heading1' ? '= ' : '== ';
-    var lStart = this.rawSource.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
-    this.pushUndo();
-    this.rawSource = this.rawSource.slice(0, lStart) + lvlPrefix + this.rawSource.slice(lStart);
-    this.cursors = [{ anchor: from + lvlPrefix.length, head: to + lvlPrefix.length, preferredX: null }];
-    this.render();
+  if (action === 'heading1' || action === 'heading' || action === 'heading3') {
+    var hTarget = action === 'heading1' ? '= ' : (action === 'heading' ? '== ' : '=== ');
+    this.toggleLinePrefix(hTarget, ['=== ', '== ', '= ']);
     return;
   }
   if (action === 'bullet-list') {
-    var bStart = this.rawSource.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
+    this.toggleLinePrefix('- ', ['+ ', '- ']);
+    return;
+  }
+  if (action === 'enum-list') {
+    this.toggleLinePrefix('+ ', ['- ', '+ ']);
+    return;
+  }
+  if (action === 'justify') {
     this.pushUndo();
-    this.rawSource = this.rawSource.slice(0, bStart) + '- ' + this.rawSource.slice(bStart);
-    this.cursors = [{ anchor: from + 2, head: to + 2, preferredX: null }];
+    if (/#set\s+par\([^)]*justify\s*:\s*true/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*justify\s*:\s*)true/, '$1false');
+    } else if (/#set\s+par\([^)]*justify\s*:\s*false/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*justify\s*:\s*)false/, '$1true');
+    } else if (/#set\s+par\(/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/#set\s+par\(/, '#set par(justify: true, ');
+    } else {
+      this.rawSource = '#set par(justify: true)\n' + this.rawSource;
+    }
     this.render();
     return;
   }
-  if (action === 'center') {
+  if (action === 'double-space') {
     this.pushUndo();
+    if (/#let\s+double-space\s*=\s*false/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/(#let\s+double-space\s*=\s*)false/, '$1true');
+    } else if (/#let\s+double-space\s*=\s*true/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/(#let\s+double-space\s*=\s*)true/, '$1false');
+    } else {
+      this.rawSource = '#let double-space = true\n#set par(leading: if double-space { 1.35em } else { 0.65em })\n' + this.rawSource;
+    }
+    this.render();
+    return;
+  }
+  if (action === 'center' || action === 'align-right' || action === 'align-left') {
+    var alignMode = action === 'center' ? 'center' : (action === 'align-right' ? 'right' : 'left');
+    var curAlign = this.isCursorInsideAlign(alignMode, from);
+    this.pushUndo();
+    if (curAlign || action === 'align-left') {
+      var anyAlign = curAlign || this.isCursorInsideAlign('center', from) || this.isCursorInsideAlign('right', from);
+      if (anyAlign) {
+        var innerAlign = this.rawSource.slice(anyAlign.bodyStart, anyAlign.bodyEnd).trim();
+        this.rawSource = this.rawSource.slice(0, anyAlign.start) + innerAlign + this.rawSource.slice(anyAlign.end);
+        this.cursors = [{ anchor: anyAlign.start, head: anyAlign.start + innerAlign.length, preferredX: null }];
+      }
+      this.render();
+      return;
+    }
     var cDef = EditorDefaults.snippets.centerBlock;
-    var cBlock = '#align(center)[\n  ' + (selText || cDef) + '\n]';
+    var cBlock = '#align(' + alignMode + ')[\n  ' + (selText || cDef) + '\n]';
+    var bodyOffset = from + 11 + alignMode.length;
     this.rawSource = this.rawSource.slice(0, from) + cBlock + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 18, head: from + 18 + (selText || cDef).length, preferredX: null }];
+    this.cursors = [{ anchor: bodyOffset, head: bodyOffset + (selText || cDef).length, preferredX: null }];
     this.render();
     return;
   }
   if (action === 'rect') {
+    var rExisting = this.isCursorInsideFuncCall('rect', from);
     this.pushUndo();
-    var rDef = EditorDefaults.snippets.rectBlock;
-    var rBlock = '#rect(inset: 10pt, radius: 4pt)[\n  ' + (selText || rDef) + '\n]';
-    this.rawSource = this.rawSource.slice(0, from) + rBlock + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 35, head: from + 35 + (selText || rDef).length, preferredX: null }];
+    if (rExisting) {
+      var rInner = this.rawSource.slice(rExisting.bodyStart, rExisting.bodyEnd).trim();
+      this.rawSource = this.rawSource.slice(0, rExisting.start) + rInner + this.rawSource.slice(rExisting.end);
+      this.cursors = [{ anchor: rExisting.start, head: rExisting.start + rInner.length, preferredX: null }];
+    } else {
+      var rDef = EditorDefaults.snippets.rectBlock;
+      var rBlock = '#rect(inset: 10pt, radius: 4pt)[\n  ' + (selText || rDef) + '\n]';
+      this.rawSource = this.rawSource.slice(0, from) + rBlock + this.rawSource.slice(to);
+      this.cursors = [{ anchor: from + 35, head: from + 35 + (selText || rDef).length, preferredX: null }];
+    }
     this.render();
+    return;
+  }
+  if (action === 'codeblock') {
+    this.pushUndo();
+    var cbSnippet = '\n```typ\n' + (selText || '// code') + '\n```\n';
+    this.rawSource = this.rawSource.slice(0, from) + cbSnippet + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 8, head: from + 8 + (selText || '// code').length, preferredX: null }];
+    this.render();
+    return;
+  }
+  if (action === 'line') {
+    this.insertTextAtCursors('\n#line(length: 100%, stroke: 0.6pt)\n');
     return;
   }
   if (action === 'table') {
@@ -326,6 +549,16 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   }
   if (action === 'pagebreak') {
     this.insertTextAtCursors('\n#pagebreak()\n');
+    return;
+  }
+  if (action === 'new-file') {
+    document.getElementById('btnSideNewFile').click();
+    this.toggleSidebar(true);
+    return;
+  }
+  if (action === 'open-file') {
+    document.getElementById('btnSideUploadFile').click();
+    this.toggleSidebar(true);
     return;
   }
   if (action === 'upload-image') {
@@ -363,7 +596,6 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     }
     return;
   }
-
   // Real Typst WASM Binary PDF Export
   if (action === 'save-pdf-tab') {
     try {

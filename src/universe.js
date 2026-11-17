@@ -54,7 +54,7 @@ var TypstUniverseRegistry = {
 
   search: function(query) {
     var q = String(query || '').trim().toLowerCase().replace(/^@preview\//, '');
-    if (!q) return this.packages.slice(0, 30);
+    if (!q) return [];
     var matches = [];
     for (var i = 0; i < this.packages.length; i++) {
       var p = this.packages[i];

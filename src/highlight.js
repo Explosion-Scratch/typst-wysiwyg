@@ -8,7 +8,7 @@ import { escapeHtml } from './config.js';
  * 9. TYPST SYNTAX HIGHLIGHTER & EXPRESSION-SAFE UNIT SCRUBBER
  *************************************************************************/
 var TypstSyntaxHighlighter = {
-  tokenRegex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not)\b)|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)|(-?\d+(?:\.\d+)?)|(\$[^$\n]*\$?)|([#\(\)\[\]\{\}:,+=\-\*\/<>|]+)|(\s+)|([^\s#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)/g,
+  tokenRegex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)\b)|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)|(-?\d+(?:\.\d+)?)|(\$[^$\n]*\$?)|([#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)|(\s+)|([^\s#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)/g,
 
   // Checks whether a unit token in rawCode is part of a binary expression like `2pt + col`
   isCompoundUnitExpression: function(rawCode, matchIndex, matchLen) {

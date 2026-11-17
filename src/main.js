@@ -59,8 +59,39 @@ document.getElementById('compilerBadge').addEventListener('click', function() {
   editor.updateDebugInspector();
 });
 
-// Topbar Menu Dropdown Accelerators
+// Topbar Menu Dropdown Accelerators (Click & Hover across File / Edit / Insert)
+var topMenuWraps = document.querySelectorAll('.menu-wrap[data-top-menu]');
+function openMenuById(targetId) {
+  var allMenus = document.querySelectorAll('.dropdown-menu');
+  for (var i = 0; i < allMenus.length; i++) {
+    allMenus[i].classList.toggle('open', allMenus[i].id === targetId);
+  }
+}
+for (var mw = 0; mw < topMenuWraps.length; mw++) {
+  (function(wrapEl) {
+    var btn = wrapEl.querySelector('[data-menu-toggle]');
+    if (!btn) return;
+    var menuId = btn.getAttribute('data-menu-toggle');
+    wrapEl.addEventListener('mouseenter', function() {
+      openMenuById(menuId);
+    });
+    wrapEl.addEventListener('mouseleave', function(e) {
+      var toEl = e.relatedTarget;
+      if (toEl && toEl.closest && toEl.closest('.menu-wrap[data-top-menu]')) {
+        return;
+      }
+      var menuEl = document.getElementById(menuId);
+      if (menuEl) menuEl.classList.remove('open');
+    });
+  })(topMenuWraps[mw]);
+}
+
 document.addEventListener('click', function(e) {
+  var subTrigger = e.target.closest ? e.target.closest('.has-submenu') : null;
+  if (subTrigger && !e.target.closest('[data-action]')) {
+    e.stopPropagation();
+    return;
+  }
   var menuBtn = e.target.closest ? e.target.closest('[data-menu-toggle]') : null;
   var allMenus = document.querySelectorAll('.dropdown-menu');
   if (menuBtn) {
@@ -75,7 +106,6 @@ document.addEventListener('click', function(e) {
     allMenus[j].classList.remove('open');
   }
 });
-
 // Toolbar & Menu Action Buttons
 document.addEventListener('click', function(e) {
   var actBtn = e.target.closest ? e.target.closest('[data-action]') : null;
@@ -184,17 +214,19 @@ document.getElementById('btnSideUploadFile').addEventListener('click', function(
       var f = up.files[i];
       var kind = TypstVFS.detectFileKind(f, f.type);
       if (kind === 'image') {
+        var buf = await f.arrayBuffer();
         var dUrl = await new Promise(function(res) {
           var r = new FileReader();
           r.onload = function() { res(r.result); };
           r.readAsDataURL(f);
         });
-        TypstVFS.putFile(f.name, dUrl, 'image', null, f.type);
+        TypstVFS.putFile(f.name, dUrl, 'image', null, f.type, new Uint8Array(buf));
       } else {
         var t = await f.text();
         TypstVFS.putFile(f.name, t, 'text', null, f.type);
       }
     }
+    editor.render();
     editor.updateSidebarPanes();
     showToast('Uploaded file(s) to workspace');
   };

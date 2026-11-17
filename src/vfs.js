@@ -17,8 +17,36 @@ var TypstVFS = {
       kind: 'text',
       mime: 'text/plain',
       content: EditorDefaults.initialSource,
-      handle: null
+      handle: null,
+      bytes: null
     };
+  },
+
+  normalizePath: function(name) {
+    return String(name || '').trim().replace(/^(\.\/|\/)+/, '');
+  },
+
+  dataUrlToBytes: function(dataUrl) {
+    if (!dataUrl || typeof dataUrl !== 'string') return null;
+    var commaIdx = dataUrl.indexOf(',');
+    if (commaIdx === -1) return null;
+    var meta = dataUrl.slice(0, commaIdx);
+    var body = dataUrl.slice(commaIdx + 1);
+    try {
+      if (meta.indexOf(';base64') !== -1) {
+        var binStr = atob(body);
+        var bytes = new Uint8Array(binStr.length);
+        for (var i = 0; i < binStr.length; i++) {
+          bytes[i] = binStr.charCodeAt(i);
+        }
+        return bytes;
+      } else {
+        var dec = decodeURIComponent(body);
+        return new TextEncoder().encode(dec);
+      }
+    } catch (e) {
+      return null;
+    }
   },
 
   detectFileKind: function(fileOrName, mimeType) {
@@ -29,20 +57,49 @@ var TypstVFS = {
     return 'text';
   },
 
-  putFile: function(name, content, kind, handle, mime) {
-    var resolvedKind = kind || this.detectFileKind(name, mime);
-    this.files[name] = {
-      name: name,
+  putFile: function(name, content, kind, handle, mime, bytes) {
+    var cleanName = this.normalizePath(name);
+    var resolvedKind = kind || this.detectFileKind(cleanName, mime);
+    var binBytes = bytes || null;
+    if (!binBytes && resolvedKind === 'image' && typeof content === 'string' && content.indexOf('data:') === 0) {
+      binBytes = this.dataUrlToBytes(content);
+    }
+    this.files[cleanName] = {
+      name: cleanName,
       kind: resolvedKind,
-      mime: mime || (resolvedKind === 'image' ? 'image/*' : 'text/plain'),
+      mime: mime || (resolvedKind === 'image' ? 'image/png' : 'text/plain'),
       content: content,
-      handle: handle || (this.files[name] && this.files[name].handle) || null
+      bytes: binBytes,
+      handle: handle || (this.files[cleanName] && this.files[cleanName].handle) || null
     };
   },
 
-  getFile: function(name) {
-    var clean = String(name || '').replace(/^\.\//, '');
-    return this.files[clean] || null;
+  getFile: function(name, relativeToFile) {
+    var raw = String(name || '').trim();
+    if (!raw) return null;
+    var clean = this.normalizePath(raw);
+    if (this.files[clean]) return this.files[clean];
+    if (relativeToFile && !raw.startsWith('/')) {
+      var baseDir = this.normalizePath(relativeToFile).split('/');
+      baseDir.pop();
+      var parts = raw.split('/');
+      for (var i = 0; i < parts.length; i++) {
+        if (parts[i] === '.' || parts[i] === '') continue;
+        if (parts[i] === '..') baseDir.pop();
+        else baseDir.push(parts[i]);
+      }
+      var relResolved = baseDir.join('/');
+      if (this.files[relResolved]) return this.files[relResolved];
+    }
+    // Fallback by basename match
+    var base = clean.split('/').pop();
+    var keys = Object.keys(this.files);
+    for (var k = 0; k < keys.length; k++) {
+      if (keys[k] === base || keys[k].endsWith('/' + base)) {
+        return this.files[keys[k]];
+      }
+    }
+    return null;
   },
 
   getImageFiles: function() {
@@ -52,6 +109,34 @@ var TypstVFS = {
       if (this.files[names[i]].kind === 'image') imgs.push(names[i]);
     }
     return imgs;
+  },
+
+  // Synchronize all VFS text & binary image files into Typst.ts WASM shadow filesystem
+  syncToTypstWasm: async function(typst) {
+    if (!typst) return;
+    var names = Object.keys(this.files);
+    for (var i = 0; i < names.length; i++) {
+      var fn = names[i];
+      var entry = this.files[fn];
+      var vfsPath = '/' + this.normalizePath(fn);
+      try {
+        if (entry.kind === 'text' && typeof entry.content === 'string') {
+          if (typeof typst.addSource === 'function') {
+            await typst.addSource(vfsPath, entry.content);
+          } else if (typeof typst.mapShadow === 'function') {
+            await typst.mapShadow(vfsPath, new TextEncoder().encode(entry.content));
+          }
+        } else if (entry.kind === 'image') {
+          var imgBytes = entry.bytes || this.dataUrlToBytes(entry.content);
+          if (imgBytes && typeof typst.mapShadow === 'function') {
+            entry.bytes = imgBytes;
+            await typst.mapShadow(vfsPath, imgBytes);
+          }
+        }
+      } catch (e) {
+        // Non-fatal if shadow mapping is unsupported on a specific build
+      }
+    }
   },
 
   saveToNativeHandle: async function(name, content) {

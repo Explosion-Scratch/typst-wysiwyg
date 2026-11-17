@@ -276,15 +276,41 @@ TypstWYSIWYGEditor.prototype.getWordBoundsAt = function(offset) {
   var isWordChar = function(ch) {
     return /[a-zA-Z0-9_#\-]/.test(ch);
   };
-  var start = offset;
-  var end = offset;
-  if (start > 0 && !isWordChar(src[start]) && isWordChar(src[start - 1])) {
+  var start = Math.max(0, Math.min(len, offset));
+  var end = start;
+  if (start > 0 && (start === len || !isWordChar(src[start])) && isWordChar(src[start - 1])) {
     start--;
     end--;
   }
   while (start > 0 && isWordChar(src[start - 1])) start--;
   while (end < len && isWordChar(src[end])) end++;
   return { start: start, end: end };
+};
+
+TypstWYSIWYGEditor.prototype.moveByWordOffset = function(offset, dir) {
+  var src = this.rawSource;
+  var len = src.length;
+  var isWord = function(ch) { return /[a-zA-Z0-9_#\-]/.test(ch); };
+  var isSpace = function(ch) { return /\s/.test(ch); };
+  var pos = Math.max(0, Math.min(len, offset));
+
+  if (dir < 0) {
+    while (pos > 0 && isSpace(src[pos - 1])) pos--;
+    if (pos > 0 && isWord(src[pos - 1])) {
+      while (pos > 0 && isWord(src[pos - 1])) pos--;
+    } else if (pos > 0) {
+      while (pos > 0 && !isWord(src[pos - 1]) && !isSpace(src[pos - 1])) pos--;
+    }
+    return pos;
+  } else {
+    while (pos < len && isSpace(src[pos])) pos++;
+    if (pos < len && isWord(src[pos])) {
+      while (pos < len && isWord(src[pos])) pos++;
+    } else if (pos < len) {
+      while (pos < len && !isWord(src[pos]) && !isSpace(src[pos])) pos++;
+    }
+    return pos;
+  }
 };
 
 TypstWYSIWYGEditor.prototype.getParagraphBoundsAt = function(offset) {
@@ -338,7 +364,7 @@ TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
       this.rawSource = this.rawSource.slice(0, from) + wrapped + this.rawSource.slice(to);
       c.anchor = from + 1;
       c.head = from + 1 + selectedText.length;
-    } else if (from === to && (text === '(' || text === '[' || text === '{' || text === '"')) {
+    } else if (from === to && (text === '(' || text === '[' || text === '{' || text === '"' || text === '$')) {
       var pairInsert = text + pairs[text];
       this.rawSource = this.rawSource.slice(0, from) + pairInsert + this.rawSource.slice(to);
       c.anchor = c.head = from + 1;
@@ -353,31 +379,71 @@ TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
   this.render();
 };
 
-TypstWYSIWYGEditor.prototype.deleteAtCursors = function(direction) {
+TypstWYSIWYGEditor.prototype.deleteAtCursors = function(direction, e) {
+  var self = this;
   if (this.selectedTableCells && this.handleSelectedTableCellsDelete()) {
     return;
   }
-  this.pushUndo();
+  var isRepeat = Boolean(e && e.repeat);
+  var isAlt = Boolean(e && e.altKey);
+  var isMeta = Boolean(e && e.metaKey);
+
+  if (!isRepeat) {
+    this.pushUndo();
+  }
+  var pairs = { '(': ')', '[': ']', '{': '}', '"': '"', '$': '$' };
   var sorted = this.cursors.slice().sort(function(a, b) {
     return Math.min(b.anchor, b.head) - Math.min(a.anchor, a.head);
   });
+  var changed = false;
 
   for (var i = 0; i < sorted.length; i++) {
     var c = sorted[i];
     var from = Math.min(c.anchor, c.head);
     var to = Math.max(c.anchor, c.head);
     if (from === to) {
-      if (direction < 0 && from > 0) from--;
-      else if (direction > 0 && to < this.rawSource.length) to++;
+      if (direction < 0 && from > 0) {
+        if (isMeta) {
+          var lStart = this.rawSource.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
+          from = lStart < from ? lStart : Math.max(0, from - 1);
+        } else if (isAlt) {
+          from = this.moveByWordOffset(from, -1);
+        } else {
+          var prevCh = this.rawSource[from - 1];
+          var nextCh = this.rawSource[from];
+          if (pairs[prevCh] && pairs[prevCh] === nextCh) {
+            to++;
+          }
+          from--;
+        }
+      } else if (direction > 0 && to < this.rawSource.length) {
+        if (isAlt) {
+          to = this.moveByWordOffset(to, 1);
+        } else {
+          to++;
+        }
+      }
     }
-    this.rawSource = this.rawSource.slice(0, from) + this.rawSource.slice(to);
+    if (from !== to) {
+      this.rawSource = this.rawSource.slice(0, from) + this.rawSource.slice(to);
+      changed = true;
+    }
     c.anchor = c.head = from;
     c.preferredX = null;
   }
   this.cursors = sorted.reverse();
-  this.render();
-};
+  if (!changed) return;
 
+  if (isRepeat) {
+    this.render(true);
+    clearTimeout(this._repeatCompileTimer);
+    this._repeatCompileTimer = setTimeout(function() {
+      self.render(false);
+    }, 120);
+  } else {
+    this.render(false);
+  }
+};
 TypstWYSIWYGEditor.prototype.handleEnterKey = function(e) {
   var head = this.cursors[0].head;
   var tblCtx = this.findTableContextAt(head);
@@ -694,18 +760,13 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       var wasCollapsed = primary.anchor === primary.head;
       primary.head = dragOffset;
       primary.preferredX = e.clientX;
-      // If transitioning from collapsed caret inside a header chip to a range selection,
-      // or selecting inside an equation, re-render once if needed, otherwise update overlay layers directly
-      var inEq = self.cursorEngine.getEquationBoundsAt(self.rawSource, primary.anchor) ||
-                 self.cursorEngine.getEquationBoundsAt(self.rawSource, primary.head);
-      if (wasCollapsed && !inEq) {
-        self.cursorEngine.renderSelections(self.cursors);
-        self.cursorEngine.renderCarets(self.cursors);
+      if (wasCollapsed) {
+        self.render(true);
       } else {
         self.cursorEngine.renderSelections(self.cursors);
         self.cursorEngine.renderCarets(self.cursors);
+        self.updateDebugInspector();
       }
-      self.updateDebugInspector();
     }
   });
 
@@ -836,14 +897,14 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
 
-    // 4. Arrow Key Navigation
+    // 4. Arrow Key Navigation (Supports Option+Arrow word move/select, Cmd+Arrow line move/select, and selection start/end collapse)
     if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
       e.preventDefault();
       var dir = e.key === 'ArrowLeft' ? -1 : 1;
       var primary = self.cursors[0];
       var tCtx = self.findTableContextAt(primary.head);
 
-      if (!e.shiftKey && !isMod && tCtx) {
+      if (!e.shiftKey && !e.metaKey && !e.altKey && tCtx && primary.anchor === primary.head) {
         if (dir === 1 && primary.head === tCtx.cell.bodyEnd && tCtx.cellIdx + 1 < tCtx.table.cells.length) {
           var nextC = tCtx.table.cells[tCtx.cellIdx + 1];
           self.cursors = [{ anchor: nextC.bodyStart, head: nextC.bodyStart, preferredX: null }];
@@ -860,7 +921,15 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
 
       for (var cIdx = 0; cIdx < self.cursors.length; cIdx++) {
         var cur = self.cursors[cIdx];
-        if (!e.shiftKey && cur.anchor !== cur.head) {
+        if (e.metaKey) {
+          var edgeOff = self.cursorEngine.moveToVisualLineEdge(cur.head, dir > 0);
+          cur.head = edgeOff;
+          if (!e.shiftKey) cur.anchor = edgeOff;
+        } else if (e.altKey) {
+          var wordOff = self.moveByWordOffset(cur.head, dir);
+          cur.head = wordOff;
+          if (!e.shiftKey) cur.anchor = wordOff;
+        } else if (!e.shiftKey && cur.anchor !== cur.head) {
           cur.head = dir < 0 ? Math.min(cur.anchor, cur.head) : Math.max(cur.anchor, cur.head);
           cur.anchor = cur.head;
         } else {
@@ -879,6 +948,19 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       var lineDelta = e.key === 'ArrowUp' ? -1 : 1;
       for (var uIdx = 0; uIdx < self.cursors.length; uIdx++) {
         var cObj = self.cursors[uIdx];
+        if (e.metaKey) {
+          var docEdge = lineDelta < 0 ? 0 : self.rawSource.length;
+          cObj.head = docEdge;
+          if (!e.shiftKey) cObj.anchor = docEdge;
+          cObj.preferredX = null;
+          continue;
+        }
+        if (!e.shiftKey && cObj.anchor !== cObj.head) {
+          var collapsedOff = lineDelta < 0 ? Math.min(cObj.anchor, cObj.head) : Math.max(cObj.anchor, cObj.head);
+          cObj.anchor = cObj.head = collapsedOff;
+          cObj.preferredX = null;
+          continue;
+        }
         if (cObj.preferredX === null) {
           cObj.preferredX = self.cursorEngine.sourceToVisualPosition(cObj.head).clientX;
         }
@@ -892,16 +974,15 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
 
     if (e.key === 'Backspace') {
       e.preventDefault();
-      self.deleteAtCursors(-1);
+      self.deleteAtCursors(-1, e);
       return;
     }
 
     if (e.key === 'Delete') {
       e.preventDefault();
-      self.deleteAtCursors(1);
+      self.deleteAtCursors(1, e);
       return;
     }
-
     if (e.key === 'Enter') {
       e.preventDefault();
       self.handleEnterKey(e);

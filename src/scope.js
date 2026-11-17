@@ -20,9 +20,17 @@ var TypstScopeEvaluator = {
       var k = names[i];
       vars[k] = this.parseHexColor(this.namedColors[k]);
     }
-    return { vars: vars, fns: {} };
+    return {
+      vars: vars,
+      fns: {},
+      setRules: {
+        par: {},
+        text: {},
+        page: {},
+        heading: {}
+      }
+    };
   },
-
   rgbToHex: function(r, g, b) {
     var toHex = function(n) {
       var h = Math.max(0, Math.min(255, Math.round(n || 0))).toString(16);
@@ -53,9 +61,53 @@ var TypstScopeEvaluator = {
     };
   },
 
+  isTruthy: function(valObj) {
+    if (!valObj) return false;
+    if (valObj.type === 'boolean') return !!valObj.value;
+    if (valObj.value === false || valObj.value === 'false' || valObj.value === 'none' || valObj.value === 0 || valObj.value === '0') return false;
+    return Boolean(valObj.value !== undefined ? valObj.value : valObj.css);
+  },
+
+  evalCondition: function(condStr, scope) {
+    var c = String(condStr || '').trim();
+    if (!c) return false;
+    if (c.indexOf('not ') === 0) {
+      return !this.evalCondition(c.slice(4), scope);
+    }
+    var cmpMatch = c.match(/^(.+?)\s*(==|!=|>=|<=|>|<)\s*(.+)$/);
+    if (cmpMatch) {
+      var left = this.evalExpr(cmpMatch[1], scope);
+      var op = cmpMatch[2];
+      var right = this.evalExpr(cmpMatch[3], scope);
+      var lv = left && left.value !== undefined ? left.value : (left ? left.css : '');
+      var rv = right && right.value !== undefined ? right.value : (right ? right.css : '');
+      var ln = parseFloat(lv), rn = parseFloat(rv);
+      var bothNum = !isNaN(ln) && !isNaN(rn);
+      if (op === '==') return bothNum ? ln === rn : String(lv) === String(rv);
+      if (op === '!=') return bothNum ? ln !== rn : String(lv) !== String(rv);
+      if (op === '>=') return (bothNum ? ln : String(lv)) >= (bothNum ? rn : String(rv));
+      if (op === '<=') return (bothNum ? ln : String(lv)) <= (bothNum ? rn : String(rv));
+      if (op === '>') return (bothNum ? ln : String(lv)) > (bothNum ? rn : String(rv));
+      if (op === '<') return (bothNum ? ln : String(lv)) < (bothNum ? rn : String(rv));
+    }
+    return this.isTruthy(this.evalExpr(c, scope));
+  },
+
   evalExpr: function(rawExpr, scope) {
     if (!rawExpr) return { type: 'string', value: '', css: '' };
     var expr = rawExpr.trim();
+
+    if (expr === 'true' || expr === 'false') {
+      return { type: 'boolean', value: expr === 'true', css: expr };
+    }
+
+    // Procedural conditional expression: if cond { branchA } else { branchB }
+    var ifMatch = expr.match(/^if\s+([^{]+)\{\s*([\s\S]*?)\s*\}(?:\s*else\s*\{\s*([\s\S]*?)\s*\})?$/);
+    if (ifMatch) {
+      var condVal = this.evalCondition(ifMatch[1], scope);
+      var chosenBranch = condVal ? ifMatch[2] : (ifMatch[3] !== undefined ? ifMatch[3] : '');
+      return this.evalExpr(chosenBranch, scope);
+    }
 
     var methodMatch = expr.match(/^(.+?)\.(transparentize|lighten|darken|opacify)\(\s*([^)]+)\s*\)$/);
     if (methodMatch) {
@@ -152,6 +204,21 @@ var TypstScopeEvaluator = {
     }
 
     return { type: 'raw', value: expr, css: expr };
+  },
+
+  applySetRule: function(targetFn, parsedArgs, scope) {
+    if (!scope || !scope.setRules || !targetFn || !parsedArgs) return;
+    if (!scope.setRules[targetFn]) scope.setRules[targetFn] = {};
+    var rules = scope.setRules[targetFn];
+    if (parsedArgs._namedList) {
+      for (var i = 0; i < parsedArgs._namedList.length; i++) {
+        var nm = parsedArgs._namedList[i];
+        rules[nm.key] = this.evalExpr(nm.valRaw, scope);
+      }
+    }
+    if (targetFn === 'align' && parsedArgs._pos && parsedArgs._pos[0]) {
+      rules.alignment = parsedArgs._pos[0];
+    }
   },
 
   parseArgsAndCells: function(argsStr, argsStartOffset, scope) {

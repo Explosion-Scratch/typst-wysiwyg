@@ -180,6 +180,7 @@ body {
 }
 
 .menu-item {
+    position: relative;
     background: transparent;
     border: none;
     border-radius: 5px;
@@ -193,10 +194,50 @@ body {
     justify-content: space-between;
     gap: 12px;
     text-align: left;
+    width: 100%;
 }
 
 .menu-item:hover {
     background: var(--bg-subtle);
+}
+
+.menu-item.active {
+    background: rgba(37, 99, 235, 0.08);
+    color: #1d4ed8;
+    font-weight: 500;
+}
+
+.menu-item.active::before {
+    content: "✓";
+    font-size: 10px;
+    margin-right: 4px;
+    color: #2563eb;
+}
+
+.submenu-caret {
+    font-size: 10px;
+    color: var(--text-faint);
+}
+
+.dropdown-submenu {
+    position: absolute;
+    top: -4px;
+    left: 100%;
+    min-width: 175px;
+    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 7px;
+    box-shadow:
+        0 8px 24px rgba(15, 23, 42, 0.08),
+        0 1px 3px rgba(15, 23, 42, 0.05);
+    padding: 4px;
+    display: none;
+    flex-direction: column;
+    z-index: 110;
+}
+
+.menu-item.has-submenu:hover > .dropdown-submenu {
+    display: flex;
 }
 
 .menu-kbd {
@@ -221,6 +262,30 @@ body {
     border: 1px solid var(--border-subtle);
     padding: 2px 6px;
     border-radius: 4px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.compiler-badge.wasm-loading {
+    background: transparent;
+    border-color: transparent;
+    padding: 2px 4px;
+    color: var(--text-muted);
+}
+
+.wasm-spinner {
+    animation: wasmSpin 0.75s linear infinite;
+    display: block;
+}
+
+@keyframes wasmSpin {
+    from {
+        transform: rotate(0deg);
+    }
+    to {
+        transform: rotate(360deg);
+    }
 }
 
 .compiler-badge.wasm-live {
@@ -235,7 +300,6 @@ body {
     border-color: #fecaca;
     cursor: pointer;
 }
-
 /* Main Layout & Toggleable Left Sidebar */
 .main-area {
     display: flex;
@@ -308,26 +372,28 @@ body {
     gap: 8px;
 }
 
-/* Compact Real Typst SVG Page Thumbnails in Sidebar */
+/* Full-Width Real Typst SVG Page Thumbnails in Sidebar */
 #sidePane-thumbs.active {
-    display: grid;
-    grid-template-columns: repeat(2, 1fr);
-    gap: 8px;
-    align-content: start;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    align-items: stretch;
+    width: 100%;
 }
 
 .thumb-card {
+    width: 100%;
     border: 1px solid var(--border-subtle);
-    border-radius: 5px;
+    border-radius: 6px;
     background: var(--bg-canvas);
-    padding: 5px;
+    padding: 6px;
     cursor: pointer;
     transition:
         border-color 0.12s,
         box-shadow 0.12s;
     display: flex;
     flex-direction: column;
-    align-items: center;
+    align-items: stretch;
 }
 
 .thumb-card:hover,
@@ -338,35 +404,40 @@ body {
 
 .thumb-preview {
     width: 100%;
-    max-width: 96px;
-    aspect-ratio: 8.5 / 11;
     background: #ffffff;
     border: 1px solid var(--border-subtle);
-    border-radius: 2px;
+    border-radius: 3px;
     overflow: hidden;
-    display: flex;
-    align-items: flex-start;
-    justify-content: center;
+    display: block;
     pointer-events: none;
 }
 
 .thumb-preview svg {
     width: 100% !important;
-    height: 100% !important;
+    height: auto !important;
     display: block;
 }
 
 .thumb-label {
-    font-size: 10px;
+    font-size: 10.5px;
     color: var(--text-muted);
-    margin-top: 4px;
+    margin-top: 5px;
     text-align: center;
     font-family: var(--font-mono);
 }
 
-/* Real Compiler Introspection Outline Items */
+/* Real Compiler Introspection Outline Items (Full Panel Width) */
+#sidePane-outline.active {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    width: 100%;
+    gap: 2px;
+}
+
 .outline-item {
-    padding: 5px 8px;
+    width: 100%;
+    padding: 6px 8px;
     border-radius: 5px;
     font-size: 12px;
     color: var(--text-main);
@@ -379,10 +450,16 @@ body {
     text-overflow: ellipsis;
 }
 
+.outline-title {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
 .outline-item:hover {
     background: var(--bg-subtle);
 }
-
 .outline-lvl-1 {
     font-weight: 600;
     padding-left: 6px;
@@ -438,6 +515,7 @@ body {
 
 .file-row,
 .pkg-row {
+    width: 100%;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -447,6 +525,29 @@ body {
     cursor: pointer;
     border: 1px solid transparent;
     gap: 6px;
+}
+
+.file-row-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.file-icon-svg {
+    flex-shrink: 0;
+    color: var(--text-muted);
+}
+
+.icon-only-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 4px 5px !important;
 }
 
 .file-row:hover,
@@ -624,7 +725,7 @@ body {
 }
 
 .vline.par-line {
-    margin-bottom: 0.12em;
+    margin-bottom: var(--par-spacing, 0.35em);
 }
 
 .vline.heading-1 {
@@ -1248,8 +1349,9 @@ body {
     max-width: 150px;
 }
 
-/* Visual Page Break Divider */
-.page-break-divider {
+/* Visual Page Break Divider & Auto Page Break Indicator */
+.page-break-divider,
+.auto-page-break-divider {
     margin: 24px -84px;
     height: 24px;
     background: var(--bg-canvas);
@@ -1264,15 +1366,95 @@ body {
     user-select: none;
 }
 
-/* Rendered Image Block */
-.typ-image-render {
-    display: inline-block;
-    max-width: 100%;
-    border-radius: 2px;
-    margin: 4px 0;
-    vertical-align: middle;
+.auto-page-break-divider {
+    border-top-style: dashed;
+    border-bottom-style: dashed;
 }
 
+/* Real Typst WASM Block Render (#layout, #pseudocode-list, #diagram, #figure) */
+.typ-wasm-block-vline {
+    margin: 6px 0;
+}
+
+.typ-wasm-block-render {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    width: 100%;
+    padding: 4px 2px;
+    border-radius: 4px;
+    cursor: pointer;
+}
+
+.typ-wasm-block-render:hover {
+    background: rgba(37, 99, 235, 0.04);
+    outline: 1px dashed rgba(37, 99, 235, 0.3);
+}
+
+.typ-wasm-block-render svg {
+    max-width: 100%;
+    height: auto !important;
+    display: block;
+    pointer-events: none;
+}
+
+.typ-wasm-block-editor {
+    margin: 6px 0;
+}
+
+.typ-wasm-live-preview {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    padding: 8px;
+    margin-bottom: 4px;
+    background: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 6px;
+}
+
+.typ-wasm-live-preview svg {
+    max-width: 100%;
+    height: auto !important;
+    display: block;
+}
+
+.typ-wasm-placeholder {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-muted);
+    padding: 8px 12px;
+    background: var(--bg-subtle);
+    border-radius: 4px;
+}
+
+/* Rendered Image Block */
+.typ-image-container {
+    display: flex;
+    justify-content: center;
+    width: 100%;
+    margin: 4px 0;
+}
+
+.typ-image-render {
+    display: block;
+    max-width: 100%;
+    height: auto;
+    border-radius: 2px;
+}
+
+.typ-image-missing {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border: 1px dashed #cbd5e1;
+    border-radius: 6px;
+    color: #64748b;
+    font-family: var(--font-sans);
+    font-size: 12px;
+    margin: 4px 0;
+}
 /* Modal Dialog */
 .modal-backdrop {
     position: fixed;

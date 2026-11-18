@@ -856,7 +856,7 @@ body {
 /* Visual Lines & Blocks */
 .vline {
     position: relative;
-    min-height: var(--typst-line-height, 1.37em);
+    min-height: 1.45em;
     margin: 0;
     padding: 0;
 }
@@ -902,18 +902,16 @@ body {
 
 .vline.list-bullet,
 .vline.list-enum {
-    padding-left: var(--list-body-indent, 1.35em);
-    margin-bottom: var(--list-spacing, 0px);
+    padding-left: 1.35em;
     position: relative;
 }
 
 .list-marker-gutter {
     position: absolute;
-    left: 0;
+    left: 0.2em;
     top: 0;
-    width: var(--list-body-indent, 1.35em);
-    padding-left: 0.15em;
-    text-align: left;
+    width: 1em;
+    text-align: center;
     color: var(--text-muted);
     font-weight: 600;
     user-select: none;
@@ -2097,41 +2095,6 @@ body {
     padding: 0 !important;
     font-family: inherit;
     font-size: inherit;
-}
-/* Typst-Rendered Prose SVG Blocks & Exact Line-Wrapped Active Lines */
-.typ-wasm-prose-vline {
-    min-height: 0 !important;
-    margin-bottom: var(--par-spacing, 0.45em);
-}
-.typ-wasm-prose-vline.typ-prose-list-item {
-    margin-bottom: var(--list-spacing, 0px);
-}
-.typ-wasm-prose-render {
-    width: 100%;
-    display: flex;
-    align-items: center;
-    cursor: text;
-}
-.typ-wasm-prose-render svg {
-    display: block;
-    width: 100% !important;
-    height: auto !important;
-    pointer-events: none;
-}
-.typ-exact-line {
-    min-height: 0 !important;
-    white-space: nowrap;
-}
-.typ-exact-line.par-line:not(.typ-exact-last-line) {
-    margin-bottom: 0 !important;
-}
-.typ-exact-line.list-bullet:not(.typ-exact-last-line),
-.typ-exact-line.list-enum:not(.typ-exact-last-line) {
-    margin-bottom: 0 !important;
-}
-.typ-exact-line.typ-exact-justify {
-    text-align: justify;
-    text-align-last: justify;
 }
 
 /* Highlighted active signature parameter in WYSIWYG LSP popup */

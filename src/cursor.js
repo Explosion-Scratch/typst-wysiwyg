@@ -849,27 +849,6 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     var charOff = leadCols + Math.round(hxFrac * trimmedLen);
     return Math.max(s, Math.min(e, lineStart + charOff));
   }
-  // Single-source-line paragraph wrapped into multiple visual SVG bands:
-  // weight offset by cumulative glyphs across bands + position within clicked band!
-  if (clusters.length > 1) {
-    var bandGlyphs = {};
-    var totalGlyphs = 0;
-    for (var ci = 0; ci < clusters.length; ci++) {
-      var bIdx = clusters[ci].bandIndex;
-      var cnt = clusters[ci].items.length;
-      bandGlyphs[bIdx] = (bandGlyphs[bIdx] || 0) + cnt;
-      totalGlyphs += cnt;
-    }
-    if (totalGlyphs > 0) {
-      var glyphsBefore = 0;
-      for (var bi = 0; bi < bestBandIdx; bi++) {
-        glyphsBefore += (bandGlyphs[bi] || 0);
-      }
-      var curBandTotal = bandGlyphs[bestBandIdx] || chosenCluster.items.length || 1;
-      var globalFrac = (glyphsBefore + hxFrac * curBandTotal) / totalGlyphs;
-      return Math.max(s, Math.min(e, Math.round(s + globalFrac * (e - s))));
-    }
-  }
 
   return Math.max(s, Math.min(e, Math.round(s + hxFrac * (e - s))));
 };

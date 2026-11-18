@@ -2,7 +2,6 @@ import { $typst, TypstSnippet } from '@myriaddreamin/typst.ts/dist/esm/contrib/a
 import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url';
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
 import { EditorConfig, showToast } from './config.js';
-import { TypstScopeEvaluator } from './scope.js';
 import { TypstVFS } from './vfs.js';
 import { positionToOffset } from './tinymist/client.js';
 
@@ -212,25 +211,6 @@ var TypstWasmBridge = {
 
   snippetSvgCache: {},
   snippetErrorCache: {},
-  proseSvgCache: {},
-  proseErrorCache: {},
-  lastGoodProseSvg: {},
-  pendingProseBlocks: {},
-  _proseQueue: [],
-  _proseFlushScheduled: false,
-  _proseInFlight: false,
-  _proseReschedule: false,
-  _preambleIndexKey: null,
-  _preambleIndexList: [],
-  _lineBreakCache: {},
-  _lineBreakPending: {},
-  _lineBreakPendingArgs: null,
-  _lineBreakTimer: null,
-  _lineBreakInFlight: false,
-  _lastBlockLineBreaks: {},
-  _lineMetricsCache: {},
-  _lineMetricsPending: {},
-  _lastLineMetrics: null,
   lastGoodSlotSvg: {},
   lastGoodFnSvg: {},
   slotErrors: {},
@@ -447,24 +427,6 @@ var TypstWasmBridge = {
     clearTimeout(this._spinnerTimer);
     this.isCompiling = false;
     this.lastGoodSlotSvg = {};
-    this.proseSvgCache = {};
-    this.proseErrorCache = {};
-    this.lastGoodProseSvg = {};
-    this.pendingProseBlocks = {};
-    this._proseQueue = [];
-    this._proseInFlight = false;
-    this._proseReschedule = false;
-    this._preambleIndexKey = null;
-    this._preambleIndexList = [];
-    this._lineBreakCache = {};
-    this._lineBreakPending = {};
-    this._lineBreakPendingArgs = null;
-    clearTimeout(this._lineBreakTimer);
-    this._lineBreakInFlight = false;
-    this._lastBlockLineBreaks = {};
-    this._lineMetricsCache = {};
-    this._lineMetricsPending = {};
-    this._lastLineMetrics = null;
     this.slotErrors = {};
     this.pageSvgs = [];
     this.pageCount = 1;
@@ -553,9 +515,8 @@ var TypstWasmBridge = {
     return this.fullSvg ? [this.fullSvg] : [];
   },
 
-  _getPreambleIndex: function(rawSource) {
-    if (this._preambleIndexKey === rawSource) return this._preambleIndexList;
-    var list = [];
+  extractPreambleLines: function(rawSource, snippetCode, mode) {
+    var statements = [];
     var i = 0;
     var len = rawSource.length;
     while (i < len) {
@@ -564,7 +525,11 @@ var TypstWasmBridge = {
       var line = rawSource.slice(i, lineEnd);
       var trimmed = line.trim();
       if (/^#(let|import|set|show)\b/.test(trimmed)) {
-        var dp = 0, db = 0, dbr = 0, inQ = null, k = i;
+        var dp = 0;
+        var db = 0;
+        var dbr = 0;
+        var inQ = null;
+        var k = i;
         while (k < len) {
           var ch = rawSource[k];
           if (inQ) {
@@ -589,28 +554,15 @@ var TypstWasmBridge = {
         }
         var stmt = rawSource.slice(i, k).trim();
         if (!/^#set\s+page\b/.test(stmt)) {
-          list.push({ start: i, stmt: stmt });
+          statements.push(stmt);
         }
         i = k + 1;
       } else {
         i = lineEnd + 1;
       }
     }
-    this._preambleIndexKey = rawSource;
-    this._preambleIndexList = list;
-    return list;
-  },
 
-  extractPreambleLines: function(rawSource, snippetCode, mode, upToOffset) {
-    var index = this._getPreambleIndex(rawSource);
-    var limit = typeof upToOffset === 'number' ? upToOffset : rawSource.length;
-    var statements = [];
-    for (var i = 0; i < index.length; i++) {
-      if (index[i].start >= limit) break;
-      statements.push(index[i].stmt);
-    }
-
-    if (mode !== 'block-typst' && mode !== 'inline-typst' && mode !== 'prose-typst' && snippetCode) {
+    if (mode !== 'block-typst' && mode !== 'inline-typst' && snippetCode) {
       var nonImportText = statements
         .filter(function(s) { return !/^#import\b/.test(s); })
         .join('\n') + '\n' + snippetCode;
@@ -641,23 +593,19 @@ var TypstWasmBridge = {
       ? 1.42
       : (1 / EditorConfig.page.ptPerPx);
     return svgStr.replace(/<svg\b([^>]*)>/, function(full, attrs) {
+      var wMatch = attrs.match(/\bwidth="([\d.]+)(pt|px)?"/);
+      var hMatch = attrs.match(/\bheight="([\d.]+)(pt|px)?"/);
       var vbMatch = attrs.match(/\bviewBox="0\s+0\s+([\d.]+)\s+([\d.]+)"/);
-      var wMatch = attrs.match(/(?:^|\s)width="([\d.]+)(pt|px)?"/);
-      var hMatch = attrs.match(/(?:^|\s)height="([\d.]+)(pt|px)?"/);
-      var wPt = vbMatch
-        ? parseFloat(vbMatch[1])
-        : (wMatch ? (wMatch[2] === 'px' ? parseFloat(wMatch[1]) * EditorConfig.page.ptPerPx : parseFloat(wMatch[1])) : null);
-      var hPt = vbMatch
-        ? parseFloat(vbMatch[2])
-        : (hMatch ? (hMatch[2] === 'px' ? parseFloat(hMatch[1]) * EditorConfig.page.ptPerPx : parseFloat(hMatch[1])) : null);
+      var wPt = wMatch ? parseFloat(wMatch[1]) : (vbMatch ? parseFloat(vbMatch[1]) : null);
+      var hPt = hMatch ? parseFloat(hMatch[1]) : (vbMatch ? parseFloat(vbMatch[2]) : null);
       if (wPt && hPt && !isNaN(wPt) && !isNaN(hPt)) {
         var wPx = (wPt * scaleFactor).toFixed(2);
         var hPx = (hPt * scaleFactor).toFixed(2);
         var newAttrs = attrs
-          .replace(/(^|\s)width="[^"]*"/, '$1width="' + wPx + 'px"')
-          .replace(/(^|\s)height="[^"]*"/, '$1height="' + hPx + 'px"');
-        if (!/(?:^|\s)width="/.test(newAttrs)) newAttrs += ' width="' + wPx + 'px"';
-        if (!/(?:^|\s)height="/.test(newAttrs)) newAttrs += ' height="' + hPx + 'px"';
+          .replace(/\bwidth="[^"]*"/, 'width="' + wPx + 'px"')
+          .replace(/\bheight="[^"]*"/, 'height="' + hPx + 'px"');
+        if (newAttrs.indexOf('width=') === -1) newAttrs += ' width="' + wPx + 'px"';
+        if (newAttrs.indexOf('height=') === -1) newAttrs += ' height="' + hPx + 'px"';
         return '<svg' + newAttrs + '>';
       }
       return full;
@@ -804,408 +752,6 @@ var TypstWasmBridge = {
   getSnippetSvg: function(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset) {
     return this.getSnippetRenderState(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset).svg;
   },
-  _getActiveContentWidthPt: function(scope) {
-    var metrics = TypstScopeEvaluator.resolvePageMetrics(scope, this.pageWidthPt, this.pageHeightPt);
-    return +metrics.contentWidthPt.toFixed(2);
-  },
-
-  getProseBlockState: function(blockCode, rawSource, slotKey, blockStartOffset, scope, extraPrelude) {
-    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
-    var preamble = this.extractPreambleLines(rawSource, blockCode, 'prose-typst', blockStartOffset);
-    var contentWidthPt = this._getActiveContentWidthPt(scope);
-    var fullPrelude = (preamble ? preamble + '\n' : '') + (extraPrelude || '');
-    var cacheKey = activeFile + ':prose:' + contentWidthPt + ':' + fullPrelude + '\n---\n' + blockCode;
-
-    if (this.proseSvgCache[cacheKey]) {
-      return { svg: this.proseSvgCache[cacheKey], error: null, stale: false };
-    }
-    if (this.proseErrorCache[cacheKey]) {
-      return { svg: null, error: this.proseErrorCache[cacheKey], stale: false };
-    }
-    if (!this.ready || this.pendingProseBlocks[cacheKey]) {
-      return { svg: null, error: null, stale: false };
-    }
-
-    this.pendingProseBlocks[cacheKey] = true;
-    this._proseQueue.push({
-      cacheKey: cacheKey,
-      contentWidthPt: contentWidthPt,
-      prelude: fullPrelude,
-      blockCode: blockCode,
-    });
-    this._scheduleProseBatchFlush();
-
-    // Return null until exact SVG is ready so live HTML renders accurately without stale-text flash
-    return { svg: null, error: null, stale: false };
-  },
-
-  _scheduleProseBatchFlush: function() {
-    var self = this;
-    if (this._proseInFlight) {
-      this._proseReschedule = true;
-      return;
-    }
-    if (this._proseFlushScheduled) return;
-    this._proseFlushScheduled = true;
-
-    setTimeout(function() {
-      self._proseFlushScheduled = false;
-      var batch = self._proseQueue.splice(0, self._proseQueue.length);
-      if (batch.length === 0) return;
-
-      self._proseInFlight = true;
-      self._enqueueWasm(async function() {
-        var anyUpdated = false;
-        try {
-          await TypstVFS.syncToTypstWasm($typst);
-          var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
-          var dirPrefix = activeFile.indexOf('/') !== -1 ? activeFile.slice(0, activeFile.lastIndexOf('/') + 1) : '';
-          var batchPath = '/' + dirPrefix + '__prose_batch.typ';
-          var compiler = await $typst.getCompiler();
-
-          var groups = [];
-          var groupMap = {};
-          for (var i = 0; i < batch.length; i++) {
-            var it = batch[i];
-            var gKey = it.contentWidthPt + '::' + it.prelude;
-            if (!groupMap[gKey]) {
-              groupMap[gKey] = { contentWidthPt: it.contentWidthPt, prelude: it.prelude, items: [] };
-              groups.push(groupMap[gKey]);
-            }
-            groupMap[gKey].items.push(it);
-          }
-
-          for (var g = 0; g < groups.length; g++) {
-            var grp = groups[g];
-            var header =
-              '#set page(width: ' + grp.contentWidthPt + 'pt, height: auto, margin: 0pt, fill: none)\n' +
-              '#set text(size: 11pt)\n' +
-              (grp.prelude ? grp.prelude + '\n' : '');
-
-            var parts = [];
-            for (var k = 0; k < grp.items.length; k++) {
-              if (k > 0) parts.push('\n#pagebreak()\n');
-              var code = grp.items[k].blockCode;
-              parts.push(code && code.trim() ? code : '#v(0pt)');
-            }
-            var docSrc = header + parts.join('');
-
-            var batchOk = false;
-            try {
-              if (compiler && typeof compiler.addSource === 'function') {
-                await compiler.addSource(batchPath, docSrc);
-                var fullSvg = await $typst.svg({ mainFilePath: batchPath });
-                var pages = self.extractPagesFromFullSvg(fullSvg, false);
-                if (pages.length === grp.items.length) {
-                  for (var p = 0; p < grp.items.length; p++) {
-                    var item = grp.items[p];
-                    delete self.pendingProseBlocks[item.cacheKey];
-                    var norm = self.normalizeSnippetSvg(pages[p], 'block-typst');
-                    self.proseSvgCache[item.cacheKey] = norm;
-                    delete self.proseErrorCache[item.cacheKey];
-                  }
-                  batchOk = true;
-                  anyUpdated = true;
-                }
-              }
-            } catch (_) {
-              batchOk = false;
-            }
-
-            if (!batchOk) {
-              for (var f = 0; f < grp.items.length; f++) {
-                var fItem = grp.items[f];
-                var singleSrc = header + (fItem.blockCode && fItem.blockCode.trim() ? fItem.blockCode : '#v(0pt)');
-                try {
-                  if (compiler && typeof compiler.addSource === 'function') {
-                    await compiler.addSource(batchPath, singleSrc);
-                    var sSvg = await $typst.svg({ mainFilePath: batchPath });
-                    delete self.pendingProseBlocks[fItem.cacheKey];
-                    if (sSvg && sSvg.indexOf('<svg') !== -1) {
-                      self.proseSvgCache[fItem.cacheKey] = self.normalizeSnippetSvg(sSvg, 'block-typst');
-                      delete self.proseErrorCache[fItem.cacheKey];
-                      anyUpdated = true;
-                    }
-                  }
-                } catch (_) {
-                  delete self.pendingProseBlocks[fItem.cacheKey];
-                  self.proseErrorCache[fItem.cacheKey] = true;
-                }
-              }
-            }
-          }
-        } finally {
-          self._proseInFlight = false;
-          if (anyUpdated && self.onUpdateCallback) {
-            self.onUpdateCallback();
-          }
-          if (self._proseReschedule || self._proseQueue.length > 0) {
-            self._proseReschedule = false;
-            self._scheduleProseBatchFlush();
-          }
-        }
-      });
-    }, EditorConfig.rendering.proseBatchDelayMs);
-  },
-  // Measures Typst's exact baseline pitch, paragraph spacing, list spacing and
-  // bullet indent under the active document rules by querying metadata anchors.
-  getLineMetrics: function(rawSource, blockStartOffset) {
-    if (!this.ready) return null;
-    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
-    var preamble = this.extractPreambleLines(rawSource, '', 'prose-typst', blockStartOffset);
-    var key = activeFile + ':lm2:' + preamble;
-
-    if (this._lineMetricsCache[key]) return this._lineMetricsCache[key];
-    if (this._lineMetricsPending[key]) return this._lastLineMetrics || null;
-
-    var self = this;
-    this._lineMetricsPending[key] = true;
-    this._enqueueWasm(async function() {
-      try {
-        var compiler = await $typst.getCompiler();
-        var dirPrefix = activeFile.indexOf('/') !== -1 ? activeFile.slice(0, activeFile.lastIndexOf('/') + 1) : '';
-        var lmPath = '/' + dirPrefix + '__linemetrics_probe.typ';
-        var probeSrc =
-          '#set page(width: 400pt, height: auto, margin: 0pt)\n' +
-          '#set text(size: 11pt)\n' +
-          (preamble ? preamble + '\n' : '') +
-          '#par[\n' +
-          '  Ag #context metadata((y1: here().position().y.pt())) <__lm> \\\n' +
-          '  Ag #context metadata((y2: here().position().y.pt())) <__lm>\n' +
-          ']\n' +
-          '#par[\n' +
-          '  Ag #context metadata((y3: here().position().y.pt())) <__lm>\n' +
-          ']\n' +
-          '- #context metadata((bx: here().position().x.pt(), ly1: here().position().y.pt())) <__lm> Ag\n' +
-          '- #context metadata((ly2: here().position().y.pt())) <__lm> Ag\n';
-        await compiler.addSource(lmPath, probeSrc);
-        var res = await compiler.query({
-          mainFilePath: lmPath,
-          selector: '<__lm>',
-          field: 'value',
-        });
-        var arr = Array.isArray(res) ? res : (res ? [res] : []);
-        var y1 = null, y2 = null, y3 = null, bx = null, ly1 = null, ly2 = null;
-        for (var i = 0; i < arr.length; i++) {
-          var v = arr[i] && arr[i].value !== undefined ? arr[i].value : arr[i];
-          if (!v) continue;
-          if (v.y1 !== undefined) y1 = Number(v.y1);
-          if (v.y2 !== undefined) y2 = Number(v.y2);
-          if (v.y3 !== undefined) y3 = Number(v.y3);
-          if (v.bx !== undefined) bx = Number(v.bx);
-          if (v.ly1 !== undefined) ly1 = Number(v.ly1);
-          if (v.ly2 !== undefined) ly2 = Number(v.ly2);
-        }
-        if (y1 !== null && y2 !== null && y2 > y1) {
-          var lineHeightPt = y2 - y1;
-          var parSpacingPt = (y3 !== null && y3 > y2) ? Math.max(0, (y3 - y2) - lineHeightPt) : null;
-          var listSpacingPt = (ly1 !== null && ly2 !== null && ly2 > ly1) ? Math.max(0, (ly2 - ly1) - lineHeightPt) : null;
-          var bulletIndentPt = (bx !== null && bx > 0) ? bx : null;
-          var metrics = {
-            lineHeightPt: lineHeightPt,
-            parSpacingPt: parSpacingPt,
-            listSpacingPt: listSpacingPt,
-            bulletIndentPt: bulletIndentPt,
-          };
-          self._lineMetricsCache[key] = metrics;
-          self._lastLineMetrics = metrics;
-          if (self.onUpdateCallback) self.onUpdateCallback();
-        }
-      } catch (_) {
-      } finally {
-        delete self._lineMetricsPending[key];
-      }
-    });
-
-    return this._lastLineMetrics || null;
-  },
-
-
-  _computeLineBreakKey: function(rawSource, blockStart, blockEnd, scope, listPrefix) {
-    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
-    var slice = rawSource.slice(blockStart, blockEnd);
-    var contentWidthPt = this._getActiveContentWidthPt(scope);
-    var preamble = this.extractPreambleLines(rawSource, slice, 'prose-typst', blockStart);
-    var prefixTag = listPrefix || '';
-    return {
-      key: activeFile + ':' + contentWidthPt + ':' + prefixTag + ':' + blockStart + ':' + preamble + '\n---\n' + slice,
-      activeFile: activeFile,
-      slice: slice,
-      contentWidthPt: contentWidthPt,
-      preamble: preamble,
-      prefixTag: prefixTag,
-    };
-  },
-
-  getCachedLineBreaks: function(rawSource, blockStart, blockEnd, scope, listPrefix) {
-    var info = this._computeLineBreakKey(rawSource, blockStart, blockEnd, scope, listPrefix);
-    return this._lineBreakCache[info.key] || null;
-  },
-
-  // Debounced, sticky line-wrap probe: measures Typst's exact lineHeightPt from
-  // probed y deltas, fires immediately on first click into a paragraph, and queues
-  // (never drops) requests while a probe is in flight.
-  // Probes sit at wordEnd so wrapped words drag their probe to the new line; wraps attribute to wordStart.
-  // listPrefix ('- '/'+ ') renders straight list items under their real marker for exact wraps.
-  getParagraphLineBreaks: function(rawSource, blockStart, blockEnd, scope, listPrefix, passivePrewarm) {
-    if (!EditorConfig.rendering.activeLineWrapSync) return null;
-    if (!this.ready || blockEnd - blockStart < 16) return null;
-    var info = this._computeLineBreakKey(rawSource, blockStart, blockEnd, scope, listPrefix);
-    var activeFile = info.activeFile;
-    var key = info.key;
-
-    if (this._lineBreakCache[key]) {
-      if (!passivePrewarm) {
-        this._lastBlockLineBreaks[activeFile] = {
-          blockStart: blockStart,
-          blockEnd: blockEnd,
-          breaks: this._lineBreakCache[key].breaks,
-          lineHeightPt: this._lineBreakCache[key].lineHeightPt,
-        };
-      }
-      return this._lineBreakCache[key];
-    }
-
-    var self = this;
-    var sticky = this._lastBlockLineBreaks[activeFile];
-    var isSameBlock = !passivePrewarm && sticky && sticky.blockStart === blockStart;
-    var delay = passivePrewarm ? 40 : (isSameBlock ? 140 : 0);
-
-    var runProbe = function(req) {
-      if (self._lineBreakInFlight) {
-        if (!req.passivePrewarm || !self._lineBreakPendingArgs) {
-          self._lineBreakPendingArgs = req;
-        }
-        return;
-      }
-      self._lineBreakInFlight = true;
-      self._enqueueWasm(async function() {
-        try {
-          await TypstVFS.syncToTypstWasm($typst);
-          var rSlice = req.slice;
-          var rStart = req.blockStart;
-          var words = [];
-          var i = 0;
-          while (i < rSlice.length) {
-            while (i < rSlice.length && /\s/.test(rSlice[i])) i++;
-            if (i >= rSlice.length) break;
-            var ws = i;
-            while (i < rSlice.length && !/\s/.test(rSlice[i])) i++;
-            var we = i;
-            var prefix = rSlice.slice(0, we);
-            var dCount = (prefix.match(/\$/g) || []).length;
-            var ob = (prefix.match(/\[/g) || []).length - (prefix.match(/\]/g) || []).length;
-            var op = (prefix.match(/\(/g) || []).length - (prefix.match(/\)/g) || []).length;
-            var qCount = (prefix.match(/"/g) || []).length;
-            if (dCount % 2 === 0 && ob === 0 && op === 0 && qCount % 2 === 0 && !/\/\/[^\n]*$/.test(prefix)) {
-              words.push({ ws: ws, we: we });
-            }
-          }
-          if (words.length < 2) {
-            self._lineBreakCache[req.key] = { breaks: [], lineHeightPt: null };
-            return;
-          }
-
-          var parts = ['#set page(width: ' + req.contentWidthPt + 'pt, height: auto, margin: 0pt)\n#set text(size: 11pt)\n'];
-          if (req.preamble) parts.push(req.preamble + '\n');
-          if (req.prefixTag) parts.push(req.prefixTag);
-          var last = 0;
-          for (var w = 0; w < words.length; w++) {
-            var wd = words[w];
-            parts.push(rSlice.slice(last, wd.we));
-            parts.push('#context metadata((ws: ' + (rStart + wd.ws) + ', y: here().position().y.pt())) <__lb>');
-            last = wd.we;
-          }
-          parts.push(rSlice.slice(last));
-
-          var compiler = await $typst.getCompiler();
-          var dirPrefix = req.activeFile.indexOf('/') !== -1 ? req.activeFile.slice(0, req.activeFile.lastIndexOf('/') + 1) : '';
-          var lbPath = '/' + dirPrefix + '__linebreak_probe.typ';
-          await compiler.addSource(lbPath, parts.join(''));
-          var queried = await compiler.query({
-            mainFilePath: lbPath,
-            selector: '<__lb>',
-            field: 'value',
-          });
-          var rows = Array.isArray(queried) ? queried : (queried ? [queried] : []);
-          var breaks = [];
-          var deltas = [];
-          var prevY = null;
-          for (var r = 0; r < rows.length; r++) {
-            var v = rows[r] && rows[r].value !== undefined ? rows[r].value : rows[r];
-            var wsAbs = Number(v?.ws);
-            var y = Number(v?.y);
-            if (isNaN(wsAbs) || isNaN(y)) continue;
-            if (prevY !== null && y > prevY + 4) {
-              breaks.push(wsAbs);
-              deltas.push(y - prevY);
-            }
-            prevY = y;
-          }
-
-          var lineHeightPt = null;
-          if (deltas.length > 0) {
-            deltas.sort(function(a, b) { return a - b; });
-            lineHeightPt = deltas[Math.floor(deltas.length / 2)];
-          }
-
-          var entryVal = { breaks: breaks, lineHeightPt: lineHeightPt };
-          self._lineBreakCache[req.key] = entryVal;
-          if (!req.passivePrewarm) {
-            var prev = self._lastBlockLineBreaks[req.activeFile];
-            var prevSig = prev ? prev.breaks.join(',') : '';
-            self._lastBlockLineBreaks[req.activeFile] = {
-              blockStart: req.blockStart,
-              blockEnd: req.blockEnd,
-              breaks: breaks,
-              lineHeightPt: lineHeightPt,
-            };
-            if ((breaks.join(',') !== prevSig || !prev) && self.onUpdateCallback) {
-              self.onUpdateCallback();
-            }
-          }
-        } catch (_) {
-        } finally {
-          self._lineBreakInFlight = false;
-          var nextReq = self._lineBreakPendingArgs;
-          self._lineBreakPendingArgs = null;
-          if (nextReq) {
-            runProbe(nextReq);
-          }
-        }
-      });
-    };
-
-    var reqObj = {
-      key: key,
-      activeFile: activeFile,
-      blockStart: blockStart,
-      blockEnd: blockEnd,
-      slice: info.slice,
-      contentWidthPt: info.contentWidthPt,
-      preamble: info.preamble,
-      prefixTag: info.prefixTag,
-      passivePrewarm: Boolean(passivePrewarm),
-    };
-
-    if (passivePrewarm) {
-      runProbe(reqObj);
-      return null;
-    }
-
-    clearTimeout(this._lineBreakTimer);
-    this._lineBreakTimer = setTimeout(function() {
-      runProbe(reqObj);
-    }, delay);
-
-    if (isSameBlock && sticky.breaks.length > 0) {
-      return {
-        breaks: sticky.breaks.filter(function(o) { return o > blockStart && o < blockEnd; }),
-        lineHeightPt: sticky.lineHeightPt || null,
-      };
-    }
-    return null;
-  },
 
   // Split a full-document SVG into per-page SVGs by string scanning instead of
   // DOMParser + XMLSerializer. Parsing a 1.5 MB document into DOM and
@@ -1216,19 +762,18 @@ var TypstWasmBridge = {
   // the approach only needs matching <g>…</g> boundaries — no entity-aware
   // HTML parsing. Any structure we cannot carve up that way falls back to
   // the DOM implementation below, which stays authoritative for odd shapes.
-  extractPagesFromFullSvg: function(svgStr, updateMetrics) {
-    var shouldUpdate = updateMetrics !== false;
+  extractPagesFromFullSvg: function(svgStr) {
     if (!svgStr || svgStr.indexOf('<svg') === -1) return svgStr ? [svgStr] : [];
     try {
-      var carved = this._carvePagesFromString(svgStr, shouldUpdate);
+      var carved = this._carvePagesFromString(svgStr);
       if (carved) return carved;
     } catch (e) {
       console.warn('String page carving failed, falling back to DOM path:', e);
     }
-    return this._extractPagesFromFullSvgDom(svgStr, shouldUpdate);
+    return this._extractPagesFromFullSvgDom(svgStr);
   },
 
-  _carvePagesFromString: function(svgStr, updateMetrics) {
+  _carvePagesFromString: function(svgStr) {
     var defaultW = pxToPt(EditorConfig.page.widthPx);
     var defaultH = pxToPt(EditorConfig.page.heightPx);
 
@@ -1299,10 +844,8 @@ var TypstWasmBridge = {
     }
 
     if (pageNodes.length === 0) {
-      if (updateMetrics) {
-        if (!isNaN(rootVbW) && rootVbW > 50) this.pageWidthPt = rootVbW;
-        if (!isNaN(rootVbH) && rootVbH > 50) this.pageHeightPt = rootVbH;
-      }
+      if (!isNaN(rootVbW) && rootVbW > 50) this.pageWidthPt = rootVbW;
+      if (!isNaN(rootVbH) && rootVbH > 50) this.pageHeightPt = rootVbH;
       return [ensuredSvg];
     }
 
@@ -1316,10 +859,8 @@ var TypstWasmBridge = {
       var m1 = pg0.openTag.match(/data-page-height="([\d.]+)"/);
       var pw0 = m0 ? parseFloat(m0[1]) : rootVbW;
       var ph0 = m1 ? parseFloat(m1[1]) : rootVbH;
-      if (updateMetrics) {
-        if (!isNaN(pw0) && pw0 > 50) this.pageWidthPt = pw0;
-        if (!isNaN(ph0) && ph0 > 50) this.pageHeightPt = ph0;
-      }
+      if (!isNaN(pw0) && pw0 > 50) this.pageWidthPt = pw0;
+      if (!isNaN(ph0) && ph0 > 50) this.pageHeightPt = ph0;
       return [ensuredSvg];
     }
 
@@ -1340,7 +881,7 @@ var TypstWasmBridge = {
         ? yOffsets[k + 1] - yOffsets[k]
         : (rootVbH - yOffsets[k] > 50 ? rootVbH - yOffsets[k] : defaultH);
       var ph = (hMatch ? parseFloat(hMatch[1]) : 0) || inferredH || this.pageHeightPt || defaultH;
-      if (updateMetrics && k === 0) {
+      if (k === 0) {
         this.pageWidthPt = pw;
         this.pageHeightPt = ph;
       }
@@ -1361,7 +902,7 @@ var TypstWasmBridge = {
     return pages;
   },
 
-  _extractPagesFromFullSvgDom: function(svgStr, updateMetrics) {
+  _extractPagesFromFullSvgDom: function(svgStr) {
     var defaultW = pxToPt(EditorConfig.page.widthPx);
     var defaultH = pxToPt(EditorConfig.page.heightPx);
     try {
@@ -1386,10 +927,8 @@ var TypstWasmBridge = {
 
       var pageGroups = rootSvg.querySelectorAll('g.typst-page');
       if (!pageGroups || pageGroups.length === 0) {
-        if (updateMetrics) {
-          if (!isNaN(rootVbW) && rootVbW > 50) this.pageWidthPt = rootVbW;
-          if (!isNaN(rootVbH) && rootVbH > 50) this.pageHeightPt = rootVbH;
-        }
+        if (!isNaN(rootVbW) && rootVbW > 50) this.pageWidthPt = rootVbW;
+        if (!isNaN(rootVbH) && rootVbH > 50) this.pageHeightPt = rootVbH;
         return [ensuredSvg];
       }
 
@@ -1397,10 +936,8 @@ var TypstWasmBridge = {
         var pg0 = pageGroups[0];
         var pw0 = parseFloat(pg0.getAttribute('data-page-width')) || rootVbW;
         var ph0 = parseFloat(pg0.getAttribute('data-page-height')) || rootVbH;
-        if (updateMetrics) {
-          if (!isNaN(pw0) && pw0 > 50) this.pageWidthPt = pw0;
-          if (!isNaN(ph0) && ph0 > 50) this.pageHeightPt = ph0;
-        }
+        if (!isNaN(pw0) && pw0 > 50) this.pageWidthPt = pw0;
+        if (!isNaN(ph0) && ph0 > 50) this.pageHeightPt = ph0;
         return [ensuredSvg];
       }
 
@@ -1428,7 +965,7 @@ var TypstWasmBridge = {
           ? yOffsets[i + 1] - yOffsets[i]
           : (rootVbH - yOffsets[i] > 50 ? rootVbH - yOffsets[i] : defaultH);
         var ph = parseFloat(pg.getAttribute('data-page-height')) || inferredH || this.pageHeightPt || defaultH;
-        if (updateMetrics && i === 0) {
+        if (i === 0) {
           this.pageWidthPt = pw;
           this.pageHeightPt = ph;
         }
@@ -1452,58 +989,34 @@ var TypstWasmBridge = {
     if (!astNodes || astNodes.length === 0) {
       return { naturalBreaks: [], pageStarts: [0], anchors: [] };
     }
-    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
-    var cacheKey = activeFile + ':' + rawSource;
+    var cacheKey = (TypstVFS.activeFile || '') + ':' + rawSource;
     if (this._probeCacheKey === cacheKey && this._probeCacheVal) {
       return this._probeCacheVal;
     }
 
     var explicitBreaks = [];
-    var coarseProbes = []; // { attrOffset, insertOffset }
+    var probeOffsets = [];
 
-    var isInsideCommentLineAt = function(pos) {
-      var ls = rawSource.lastIndexOf('\n', Math.max(0, pos - 1)) + 1;
-      var lineBefore = rawSource.slice(ls, pos);
-      return /(?:^|\s)\/\//.test(lineBefore);
-    };
-
-    var isSafeProbePoint = function(pStart, pos) {
-      if (pos <= pStart || pos > rawSource.length) return false;
-      if (isInsideCommentLineAt(pos)) return false;
-      var prefixSlice = rawSource.slice(pStart, pos);
-      var dollarCount = (prefixSlice.match(/\$/g) || []).length;
-      var openBrk = (prefixSlice.match(/\[/g) || []).length - (prefixSlice.match(/\]/g) || []).length;
-      var openPar = (prefixSlice.match(/\(/g) || []).length - (prefixSlice.match(/\)/g) || []).length;
-      var quoteCount = (prefixSlice.match(/"/g) || []).length;
-      return dollarCount % 2 === 0 && quoteCount % 2 === 0 && openBrk === 0 && openPar === 0;
-    };
-
-    var addParagraphCoarseProbes = function(pStart, pEnd) {
-      coarseProbes.push({ attrOffset: pStart, insertOffset: pStart });
-      if (pEnd - pStart > 180) {
-        var step = 200;
+    var addParagraphProbes = function(pStart, pEnd) {
+      probeOffsets.push(pStart);
+      if (pEnd - pStart > 48) {
+        var step = 32;
         var cursor = pStart + step;
         while (cursor < pEnd - 12) {
           var sp = rawSource.indexOf(' ', cursor);
           if (sp === -1 || sp >= pEnd - 6) break;
-          if (isSafeProbePoint(pStart, sp)) {
-            var nextWordStart = sp + 1;
-            while (nextWordStart < pEnd && rawSource[nextWordStart] === ' ') nextWordStart++;
-            var nextSp = rawSource.indexOf(' ', nextWordStart);
-            var nextNl = rawSource.indexOf('\n', nextWordStart);
-            var we = pEnd;
-            if (nextSp !== -1 && nextSp < we) we = nextSp;
-            if (nextNl !== -1 && nextNl < we) we = nextNl;
-            if (we > nextWordStart && isSafeProbePoint(pStart, we)) {
-              coarseProbes.push({ attrOffset: nextWordStart, insertOffset: we });
-            }
+          var nextPos = sp + 1;
+          var prefixSlice = rawSource.slice(pStart, nextPos);
+          var dollarCount = (prefixSlice.match(/\$/g) || []).length;
+          var openBrk = (prefixSlice.match(/\[/g) || []).length - (prefixSlice.match(/\]/g) || []).length;
+          var openPar = (prefixSlice.match(/\(/g) || []).length - (prefixSlice.match(/\)/g) || []).length;
+          if (dollarCount % 2 === 0 && openBrk <= 0 && openPar <= 0 && /[a-zA-Z0-9]/.test(rawSource[nextPos] || '')) {
+            probeOffsets.push(nextPos);
           }
           cursor = sp + step;
         }
       }
-      if (pEnd > pStart && !isInsideCommentLineAt(pEnd)) {
-        coarseProbes.push({ attrOffset: pEnd, insertOffset: pEnd });
-      }
+      if (pEnd > pStart) probeOffsets.push(pEnd);
     };
 
     var collectProbes = function(nodeList) {
@@ -1530,7 +1043,7 @@ var TypstWasmBridge = {
           for (var c = 0; c < n.cells.length; c++) {
             var cell = n.cells[c];
             if (cell && cell.bodyStart < cell.bodyEnd) {
-              coarseProbes.push({ attrOffset: cell.bodyStart, insertOffset: cell.bodyStart });
+              probeOffsets.push(cell.bodyStart);
             }
           }
           continue;
@@ -1542,151 +1055,79 @@ var TypstWasmBridge = {
             var lineRe = /^(\s*[+-]\s+)/gm;
             var lm;
             while ((lm = lineRe.exec(bodySlice)) !== null) {
-              var pOff = brkOpen + 1 + lm.index + lm[0].length;
-              coarseProbes.push({ attrOffset: pOff, insertOffset: pOff });
+              probeOffsets.push(brkOpen + 1 + lm.index + lm[0].length);
             }
           }
           continue;
         }
         if (n.type === 'heading' || n.type === 'list-item') {
           if (n.markerEnd !== undefined && n.markerEnd <= n.end) {
-            addParagraphCoarseProbes(n.markerEnd, n.end);
+            addParagraphProbes(n.markerEnd, n.end);
           }
           continue;
         }
-        if (n.type === 'func-quoted-block') {
-          coarseProbes.push({ attrOffset: n.callStart, insertOffset: n.callStart });
+        if (n.type === 'func-quoted-block' && n.textStart !== undefined && n.textEnd !== undefined && n.textStart < n.textEnd) {
+          probeOffsets.push(n.textStart);
           continue;
         }
         if (n.type === 'paragraph') {
-          addParagraphCoarseProbes(n.start, n.end);
+          addParagraphProbes(n.start, n.end);
           continue;
         }
-        var blkStart = n.callStart !== undefined ? n.callStart : n.start;
-        coarseProbes.push({ attrOffset: blkStart, insertOffset: blkStart });
+        probeOffsets.push(n.callStart !== undefined ? n.callStart : n.start);
       }
     };
 
     collectProbes(astNodes);
 
-    var runProbeQuery = async function(compiler, probePath, probeList) {
-      var byInsert = new Map();
-      for (var i = 0; i < probeList.length; i++) {
-        var pr = probeList[i];
-        if (!byInsert.has(pr.insertOffset)) byInsert.set(pr.insertOffset, pr);
-      }
-      var sorted = Array.from(byInsert.values()).sort(function(a, b) {
-        return a.insertOffset - b.insertOffset;
-      });
+    probeOffsets = Array.from(new Set(probeOffsets)).sort(function(a, b) { return a - b; });
 
-      var probeParts = [];
-      var lastPos = 0;
-      for (var pIdx = 0; pIdx < sorted.length; pIdx++) {
-        var item = sorted[pIdx];
-        var off = item.insertOffset;
-        if (off < lastPos || off > rawSource.length) continue;
-        probeParts.push(rawSource.slice(lastPos, off));
-        probeParts.push(
-          '#context metadata((o: ' + item.attrOffset +
-          ', io: ' + off +
-          ', p: here().page()' +
-          ', pp: here().position().at("page", default: here().page())' +
-          ', x: here().position().x.pt()' +
-          ', y: here().position().y.pt())) <__pb>'
-        );
-        lastPos = off;
-      }
-      probeParts.push(rawSource.slice(lastPos));
-      await compiler.addSource(probePath, probeParts.join(''));
+    var probeParts = [];
+    var lastPos = 0;
+    for (var pIdx = 0; pIdx < probeOffsets.length; pIdx++) {
+      var off = probeOffsets[pIdx];
+      if (off < lastPos || off > rawSource.length) continue;
+      probeParts.push(rawSource.slice(lastPos, off));
+      probeParts.push('#context metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt())) <__pb>');
+      lastPos = off;
+    }
+    probeParts.push(rawSource.slice(lastPos));
+    var probeDoc = probeParts.join('');
+
+    try {
+      var compiler = await $typst.getCompiler();
+      var probePath = '/__pagebreak_probe.typ';
+      await compiler.addSource(probePath, probeDoc);
       var queried = await compiler.query({
         mainFilePath: probePath,
         selector: '<__pb>',
         field: 'value',
       });
       var results = Array.isArray(queried) ? queried : (queried ? [queried] : []);
-      var parsed = [];
-      for (var r = 0; r < results.length; r++) {
-        var entry = results[r];
-        var val = entry && entry.value !== undefined ? entry.value : entry;
-        var o = Number(val?.o ?? val?.offset);
-        var io = Number(val?.io ?? o);
-        var p = Number(val?.p ?? val?.page);
-        var pp = Number(val?.pp ?? p);
-        var xPt = Number(val?.x ?? 0);
-        var yPt = Number(val?.y ?? 0);
-        if (!pp || isNaN(o)) continue;
-        parsed.push({ o: o, io: io, p: p, pp: pp, x: xPt, y: yPt });
-      }
-      parsed.sort(function(a, b) { return a.io - b.io; });
-      return parsed;
-    };
-
-    var isPageTransition = function(prev, cur) {
-      if (!prev) return false;
-      if (cur.pp > prev.pp) return true;
-      if (cur.pp === prev.pp && (cur.p !== prev.p || cur.y < prev.y - 40)) return true;
-      return false;
-    };
-
-    try {
-      var compiler = await $typst.getCompiler();
-      var dirPrefix = activeFile.indexOf('/') !== -1 ? activeFile.slice(0, activeFile.lastIndexOf('/') + 1) : '';
-      var probePath = '/' + dirPrefix + '__pagebreak_probe.typ';
-
-      // Pass 1: Coarse
-      var coarseAnchors = await runProbeQuery(compiler, probePath, coarseProbes);
-
-      // Pass 2: Word-exact refinement inside transition windows only (probe at wordEnd, attribute to wordStart)
-      var refineProbes = [];
-      var coarsePrev = null;
-      for (var ca = 0; ca < coarseAnchors.length; ca++) {
-        var curA = coarseAnchors[ca];
-        if (coarsePrev && isPageTransition(coarsePrev, curA) && curA.io - coarsePrev.io > 24) {
-          var isExplicitWindow = explicitBreaks.some(function(eb) {
-            return eb <= curA.io && eb >= coarsePrev.io;
-          });
-          if (!isExplicitWindow) {
-            refineProbes.push({ attrOffset: coarsePrev.o, insertOffset: coarsePrev.io });
-            var scan = coarsePrev.io;
-            while (scan < curA.io) {
-              while (scan < curA.io && /\s/.test(rawSource[scan])) scan++;
-              if (scan >= curA.io) break;
-              var wss = scan;
-              while (scan < curA.io && !/\s/.test(rawSource[scan])) scan++;
-              var wee = scan;
-              if (wee > wss && isSafeProbePoint(coarsePrev.io, wee)) {
-                refineProbes.push({ attrOffset: wss, insertOffset: wee });
-              }
-            }
-          }
-        }
-        coarsePrev = curA;
-      }
-
-      var allAnchors = coarseAnchors;
-      if (refineProbes.length > 0) {
-        allAnchors = await runProbeQuery(compiler, probePath, coarseProbes.concat(refineProbes));
-      }
-
       var naturalBreaks = [];
       var pageStarts = [0];
       var anchors = [];
-      var lastAnchor = null;
+      var lastPage = 1;
 
-      for (var i = 0; i < allAnchors.length; i++) {
-        var a = allAnchors[i];
-        anchors.push({ o: a.o, p: a.pp, x: a.x, y: a.y });
-        if (lastAnchor && isPageTransition(lastAnchor, a)) {
+      for (var r = 0; r < results.length; r++) {
+        var entry = results[r];
+        var val = entry && entry.value !== undefined ? entry.value : entry;
+        var p = Number(val?.p || val?.page);
+        var o = Number(val?.o ?? val?.offset);
+        var xPt = Number(val?.x ?? 0);
+        var yPt = Number(val?.y ?? 0);
+        if (!p || isNaN(o)) continue;
+        anchors.push({ o: o, p: p, x: xPt, y: yPt });
+        if (p > lastPage) {
           var prevPageStart = pageStarts[pageStarts.length - 1] || 0;
-          var isExplicit = explicitBreaks.some(function(eb) { return eb <= a.o && eb >= prevPageStart; });
+          var isExplicit = explicitBreaks.some(function(eb) { return eb <= o && eb >= prevPageStart; });
           if (!isExplicit) {
-            naturalBreaks.push(a.o);
+            naturalBreaks.push(o);
           }
-          pageStarts.push(a.o);
+          pageStarts.push(o);
+          lastPage = p;
         }
-        lastAnchor = a;
       }
-
       var resVal = { naturalBreaks: naturalBreaks, pageStarts: pageStarts, anchors: anchors };
       this._probeCacheKey = cacheKey;
       this._probeCacheVal = resVal;
@@ -1954,7 +1395,7 @@ var TypstWasmBridge = {
             self._lastCompiledSource = rawSource;
             self._lastCompiledFile = activeFile;
             self.fullSvg = svgStr;
-            var extractedPages = self.extractPagesFromFullSvg(svgStr, true);
+            var extractedPages = self.extractPagesFromFullSvg(svgStr);
             self.pageSvgs = extractedPages;
             self.pageCount = extractedPages.length;
 
@@ -2015,36 +1456,33 @@ var TypstWasmBridge = {
     this._fullDiagTimer = setTimeout(function() {
       if ((TypstVFS.activeFile || EditorConfig.files.defaultMain) !== activeFile) return;
       self._enqueueWasm(async function() {
-        var mainPath = '/' + TypstVFS.normalizePath(activeFile);
-        var compiler = await $typst.getCompiler();
-        if (!compiler) return;
-
         try {
-          if (typeof compiler.compile === 'function') {
-            var compiledFull = await self._compileVector(compiler, mainPath, 'full', false);
-            var rawDiags = compiledFull && Array.isArray(compiledFull.diagnostics) ? compiledFull.diagnostics : [];
-            self.diagnostics = rawDiags
-              .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
-              .filter(Boolean);
+          var mainPath = '/' + TypstVFS.normalizePath(activeFile);
+          var compiler = await $typst.getCompiler();
+          if (!compiler || typeof compiler.compile !== 'function') return;
+
+          var compiledFull = await self._compileVector(compiler, mainPath, 'full', false);
+          var rawDiags = compiledFull && Array.isArray(compiledFull.diagnostics) ? compiledFull.diagnostics : [];
+          self.diagnostics = rawDiags
+            .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
+            .filter(Boolean);
+
+          if (astNodes) {
+            var breakInfo = await self.detectNaturalPageBreaks(rawSource, astNodes);
+            self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
+            self.pageStartOffsets = breakInfo.pageStarts;
+            self.svgAnchorPoints = breakInfo.anchors || [];
           }
+
+          self.updateBadgeStatus(false);
+          if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
+          if (cb) cb(null, self.fullSvg);
         } catch (err) {
           self.diagnostics = normalizeDiagnosticError(err, rawSource, activeFile);
+          self.updateBadgeStatus(false);
+          if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
+          if (cb) cb(err, null);
         }
-
-        if (astNodes) {
-          var prevBreaksSig = (self.naturalPageBreakOffsets || []).join(',');
-          var breakInfo = await self.detectNaturalPageBreaks(rawSource, astNodes);
-          self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
-          self.pageStartOffsets = breakInfo.pageStarts;
-          self.svgAnchorPoints = breakInfo.anchors || [];
-          if (breakInfo.naturalBreaks.join(',') !== prevBreaksSig && self.onUpdateCallback) {
-            self.onUpdateCallback();
-          }
-        }
-
-        self.updateBadgeStatus(false);
-        if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
-        if (cb) cb(null, self.fullSvg);
       });
     }, EditorConfig.timing.fastDiagDebounceMs);
   },

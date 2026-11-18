@@ -6,8 +6,8 @@ var EditorConfig = {
     widthPx: 793.7,
     heightPx: 1122.5,
     ptPerPx: 72 / 96,
-    paddingV: 94.5, // Exact Typst A4 default 2.5cm = 70.87pt = 94.49px
-    paddingH: 94.5,
+    paddingV: 72,
+    paddingH: 84,
     minScale: 0.25,
     zoomMin: 0.35,
     zoomMax: 2.0,
@@ -15,11 +15,6 @@ var EditorConfig = {
     workspaceGutter: 32,
     sidebarWidthPx: 252,
     pngExportScale: 2
-  },
-  rendering: {
-    batchProseWithTypst: true,
-    proseBatchDelayMs: 20,
-    activeLineWrapSync: true
   },
   overlays: {
     lspPopupMarginX: 280,

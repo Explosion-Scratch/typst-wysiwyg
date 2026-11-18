@@ -1305,6 +1305,19 @@ body {
 .typ-math-rendered:hover {
     background: rgba(37, 99, 235, 0.06);
 }
+.typ-script-rendered svg {
+    vertical-align: -0.15em;
+}
+.typ-script-empty {
+    font-family: var(--font-mono);
+    font-size: 10px;
+    color: var(--text-faint);
+    background: var(--pill-bg);
+    border: 1px dashed var(--pill-border);
+    padding: 0 4px;
+    border-radius: 4px;
+}
+
 
 /* Authentic Typst Default Tables (0.5pt black stroke, 5pt inset, normal weight rows) */
 .typ-table-wrap {

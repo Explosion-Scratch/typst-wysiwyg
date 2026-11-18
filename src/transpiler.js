@@ -132,6 +132,163 @@ var TypstBidirectionalTranspiler = {
       healed: healedParen || healedBracket
     };
   },
+  matchControlFlowAt: function(src, pos, rangeEnd) {
+    var limit = rangeEnd !== undefined ? rangeEnd : src.length;
+    if (src[pos] !== '#') return null;
+
+    // 1. #{ ... } or #( ... )
+    if (src[pos + 1] === '{' || src[pos + 1] === '(') {
+      var openCh = src[pos + 1];
+      var closeCh = openCh === '{' ? '}' : ')';
+      var endIdx = this.findBalancedClose(src, pos + 1, openCh, closeCh, limit);
+      var healed = endIdx === -1;
+      var callEnd = healed ? limit : endIdx + 1;
+      return {
+        fnName: openCh === '{' ? 'code' : 'expr',
+        callStart: pos,
+        callEnd: callEnd,
+        healed: healed
+      };
+    }
+
+    // 2. #if / #for / #while
+    var kwMatch = src.slice(pos, limit).match(/^#(if|for|while)\b/);
+    if (!kwMatch) return null;
+    var kw = kwMatch[1];
+
+    var scanHeaderToBody = function(startAt) {
+      var dp = 0, db = 0, q = null;
+      var k = startAt;
+      while (k < limit) {
+        var c = src[k];
+        if (q) {
+          if (c === '\\') { k += 2; continue; }
+          if (c === q) q = null;
+        } else if (c === '/' && src[k + 1] === '/') {
+          var nl = src.indexOf('\n', k + 2);
+          if (nl === -1 || nl >= limit) return -1;
+          k = nl;
+        } else if (c === '"' || c === "'") {
+          q = c;
+        } else if (c === '(') {
+          dp++;
+        } else if (c === ')') {
+          dp = Math.max(0, dp - 1);
+        } else if (dp === 0 && db === 0 && (c === '[' || c === '{')) {
+          return k;
+        } else if (c === '[') {
+          db++;
+        } else if (c === ']') {
+          db = Math.max(0, db - 1);
+        } else if (c === '\n' && dp === 0 && db === 0) {
+          return -1;
+        }
+        k++;
+      }
+      return -1;
+    };
+
+    var cur = pos + kwMatch[0].length;
+    var anyHealed = false;
+
+    while (cur < limit) {
+      var bodyOpen = scanHeaderToBody(cur);
+      if (bodyOpen === -1) return null;
+      var openB = src[bodyOpen];
+      var closeB = openB === '[' ? ']' : '}';
+      var bodyClose = this.findBalancedClose(src, bodyOpen, openB, closeB, limit);
+      if (bodyClose === -1) {
+        return { fnName: kw, callStart: pos, callEnd: limit, healed: true };
+      }
+      cur = bodyClose + 1;
+
+      if (kw !== 'if') break;
+
+      var look = cur;
+      while (look < limit && (src[look] === ' ' || src[look] === '\t' || src[look] === '\n')) {
+        if (src[look] === '\n') {
+          var nextNl = src.indexOf('\n', look + 1);
+          var nextRest = src.slice(look + 1, nextNl === -1 ? limit : nextNl).trimStart();
+          if (!/^else\b/.test(nextRest)) {
+            look = cur;
+            break;
+          }
+        }
+        look++;
+      }
+
+      if (src.slice(look, limit).match(/^else\b/)) {
+        cur = look + 4;
+        while (cur < limit && (src[cur] === ' ' || src[cur] === '\t')) cur++;
+        if (src.slice(cur, limit).match(/^if\b/)) {
+          cur += 2;
+          continue;
+        }
+        if (cur < limit && (src[cur] === '[' || src[cur] === '{')) {
+          var eOpen = src[cur];
+          var eClose = eOpen === '[' ? ']' : '}';
+          var eEnd = this.findBalancedClose(src, cur, eOpen, eClose, limit);
+          if (eEnd === -1) {
+            return { fnName: kw, callStart: pos, callEnd: limit, healed: true };
+          }
+          cur = eEnd + 1;
+        }
+      }
+      break;
+    }
+
+    return {
+      fnName: kw,
+      callStart: pos,
+      callEnd: cur,
+      healed: anyHealed
+    };
+  },
+
+  matchInlineCodeChainAt: function(src, pos, rangeEnd) {
+    var limit = rangeEnd !== undefined ? rangeEnd : src.length;
+    var head = src.slice(pos, limit).match(/^#([a-zA-Z_][a-zA-Z0-9_-]*)/);
+    if (!head) return null;
+
+    var cur = pos + head[0].length;
+    var hasChain = false;
+
+    while (cur < limit) {
+      if (src[cur] === '(') {
+        var cp = this.findBalancedClose(src, cur, '(', ')', limit);
+        if (cp === -1) break;
+        cur = cp + 1;
+        hasChain = true;
+      } else if (src[cur] === '[') {
+        var cb = this.findBalancedClose(src, cur, '[', ']', limit);
+        if (cb === -1) break;
+        cur = cb + 1;
+        hasChain = true;
+      } else if (src[cur] === '.' && cur + 1 < limit && /[a-zA-Z_]/.test(src[cur + 1])) {
+        var fm = src.slice(cur + 1, limit).match(/^[a-zA-Z_][a-zA-Z0-9_-]*/);
+        if (!fm) break;
+        cur += 1 + fm[0].length;
+        hasChain = true;
+      } else {
+        break;
+      }
+    }
+
+    var codeEnd = cur;
+    var consumedEnd = cur;
+    if (consumedEnd < limit && src[consumedEnd] === ';') {
+      consumedEnd++;
+    }
+
+    return {
+      ident: head[1],
+      hasChain: hasChain,
+      codeStart: pos,
+      codeEnd: codeEnd,
+      end: consumedEnd
+    };
+  },
+
 
   compile: function(rawSource, activeCursorOffsets) {
     var t0 = performance.now();
@@ -367,6 +524,29 @@ var TypstBidirectionalTranspiler = {
           pos = stmtEnd < rangeEnd && src[stmtEnd] === '\n' ? stmtEnd + 1 : stmtEnd;
           continue;
         }
+        var ctrlFlow = this.matchControlFlowAt(src, contentPos, rangeEnd);
+        if (ctrlFlow) {
+          var afterCtrlNl = src.indexOf('\n', ctrlFlow.callEnd);
+          var ctrlLineEnd = (afterCtrlNl === -1 || afterCtrlNl > rangeEnd) ? rangeEnd : afterCtrlNl;
+          var trailingCtrl = src.slice(ctrlFlow.callEnd, ctrlLineEnd).trim();
+          if (trailingCtrl === '' || trailingCtrl.startsWith('//')) {
+            nodes.push({
+              type: 'typst-wasm-block',
+              fnName: ctrlFlow.fnName,
+              start: pos,
+              callStart: ctrlFlow.callStart,
+              headerEnd: ctrlFlow.callStart + 1 + ctrlFlow.fnName.length,
+              end: ctrlFlow.callEnd,
+              raw: src.slice(ctrlFlow.callStart, ctrlFlow.callEnd)
+            });
+            if (intermediateParts) intermediateParts.push(src.slice(pos, ctrlFlow.callEnd));
+            var afterCf = ctrlFlow.callEnd;
+            while (afterCf < rangeEnd && (src[afterCf] === ' ' || src[afterCf] === '\t')) afterCf++;
+            pos = (afterCf < rangeEnd && src[afterCf] === '\n') ? afterCf + 1 : afterCf;
+            continue;
+          }
+        }
+
 
         var fnCall = this.matchFunctionCallAt(src, contentPos, rangeEnd);
         if (fnCall) {
@@ -621,7 +801,11 @@ var TypstBidirectionalTranspiler = {
             pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
             continue;
           }
-          if (!/^#(text|underline|h|box|comment)\b/.test(trimmedLine) && (fnCall.hasArgs || fnCall.hasBody)) {
+          var afterFnInlineCheck = fnCall.callEnd;
+          var fnRestOnLine = src.slice(afterFnInlineCheck, lineEnd).trim();
+          if (fnRestOnLine !== '' && !fnRestOnLine.startsWith('//') && src.slice(fnCall.callStart, fnCall.callEnd).indexOf('\n') === -1) {
+            // Fall through to paragraph inline parser when inline markup follows on the same line
+          } else if (!/^#(text|underline|h|box|comment)\b/.test(trimmedLine) && (fnCall.hasArgs || fnCall.hasBody)) {
             nodes.push({
               type: 'typst-wasm-block',
               fnName: fn,
@@ -639,7 +823,9 @@ var TypstBidirectionalTranspiler = {
           }
         }
 
-        if (!/^#(text|underline|h|box|comment)\b/.test(trimmedLine) && (!fnCall || (!fnCall.hasBody && !scope.vars[fnCall.fnName] && !scope.fns[fnCall.fnName]))) {
+        var restAfterHash = src.slice(contentPos, lineEnd);
+        var ctrlInlineFollow = /^#(\{|\(|if\b|for\b|while\b)/.test(restAfterHash);
+        if (!ctrlInlineFollow && !/^#(text|underline|h|box|comment)\b/.test(trimmedLine) && (!fnCall || (!fnCall.hasBody && !scope.vars[fnCall.fnName] && !scope.fns[fnCall.fnName]))) {
           var exprEnd = this.scanCodeStatementEnd(src, contentPos, rangeEnd);
           nodes.push({
             type: 'directive',
@@ -808,6 +994,21 @@ var TypstBidirectionalTranspiler = {
       }
 
       if (ch === '#') {
+        var inlineCtrl = this.matchControlFlowAt(src, i, end);
+        if (inlineCtrl && inlineCtrl.callEnd <= end) {
+          flushPlain(i);
+          var ctrlConsumedEnd = inlineCtrl.callEnd;
+          if (ctrlConsumedEnd < end && src[ctrlConsumedEnd] === ';') ctrlConsumedEnd++;
+          tokens.push({
+            type: 'inline-script',
+            rawCode: src.slice(i, inlineCtrl.callEnd),
+            start: i,
+            end: ctrlConsumedEnd
+          });
+          i = ctrlConsumedEnd;
+          plainStart = i;
+          continue;
+        }
         var fnCall = this.matchFunctionCallAt(src, i, end);
         if (fnCall && fnCall.callEnd <= end && (fnCall.hasBody || fnCall.hasArgs)) {
           flushPlain(i);
@@ -824,6 +1025,23 @@ var TypstBidirectionalTranspiler = {
             i = fnCall.callEnd;
             plainStart = i;
             continue;
+          }
+
+          var nextAfterFn = fnCall.callEnd < end ? src[fnCall.callEnd] : '';
+          if (!fnCall.hasBody && (nextAfterFn === '.' || nextAfterFn === ';')) {
+            var dotChain = this.matchInlineCodeChainAt(src, i, end);
+            if (dotChain) {
+              flushPlain(i);
+              tokens.push({
+                type: 'inline-script',
+                rawCode: src.slice(dotChain.codeStart, dotChain.codeEnd),
+                start: i,
+                end: dotChain.end
+              });
+              i = dotChain.end;
+              plainStart = i;
+              continue;
+            }
           }
 
           var posQuoted = (!fnCall.hasBody && parsedArgs._quotedStrings.length > 0)
@@ -863,28 +1081,28 @@ var TypstBidirectionalTranspiler = {
           plainStart = i;
           continue;
         }
-        var varMatch = src.slice(i, end).match(/^#([a-zA-Z_][a-zA-Z0-9_-]*)?/);
-        if (varMatch) {
-          var vName = varMatch[1] || '';
+        var chain = this.matchInlineCodeChainAt(src, i, end);
+        if (chain) {
           flushPlain(i);
-          if (vName && scope && scope.vars && Object.prototype.hasOwnProperty.call(scope.vars, vName)) {
-            var valObj = scope.vars[vName];
+          var hasDotOrArgs = chain.codeEnd > i + 1 + chain.ident.length;
+          if (!hasDotOrArgs && scope && scope.vars && Object.prototype.hasOwnProperty.call(scope.vars, chain.ident)) {
+            var valObj = scope.vars[chain.ident];
             tokens.push({
               type: 'var-ref',
-              varName: vName,
+              varName: chain.ident,
               displayValue: String(valObj.value !== undefined ? valObj.value : valObj.css),
               start: i,
-              end: i + varMatch[0].length
+              end: chain.end
             });
           } else {
             tokens.push({
-              type: 'inline-code-expr',
-              raw: varMatch[0],
+              type: 'inline-script',
+              rawCode: src.slice(chain.codeStart, chain.codeEnd),
               start: i,
-              end: i + varMatch[0].length
+              end: chain.end
             });
           }
-          i += varMatch[0].length;
+          i = chain.end;
           plainStart = i;
           continue;
         }

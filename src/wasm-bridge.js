@@ -462,7 +462,7 @@ var TypstWasmBridge = {
       }
     }
 
-    if (mode !== 'block-typst' && snippetCode) {
+    if (mode !== 'block-typst' && mode !== 'inline-typst' && snippetCode) {
       var nonImportText = statements
         .filter(function(s) { return !/^#import\b/.test(s); })
         .join('\n') + '\n' + snippetCode;
@@ -583,6 +583,9 @@ var TypstWasmBridge = {
           if (item.mode === 'block-typst') {
             pageSetup =
               '#set page(width: ' + contentWidthPt + 'pt, height: auto, margin: (x: 0pt, y: 2pt), fill: none)\n#set text(size: 11pt)\n';
+          } else if (item.mode === 'inline-typst') {
+            pageSetup =
+              '#set page(width: auto, height: auto, margin: (x: 0.5pt, y: 1.5pt), fill: none)\n#set text(size: 11pt)\n';
           } else if (item.mode === 'block-math') {
             pageSetup =
               '#set page(width: auto, height: auto, margin: (x: 4pt, y: 4pt), fill: none)\n#set text(size: 11.5pt)\n';

@@ -737,6 +737,11 @@ TypstWYSIWYGEditor.prototype.renderTypstBlockSvgHtml = function(rawBlockCode, fn
   var fallback = '<div class="typ-wasm-placeholder">Compiling #' + escapeHtml(fnName || 'block') + '…</div>';
   return this.renderTypstSnippetHtml(rawBlockCode, 'block-typst', slotKey || ('block:' + (fnName || '')), fnName, fallback, blockStartOffset).html;
 };
+TypstWYSIWYGEditor.prototype.renderTypstInlineSvgHtml = function(code, slotKey, blockStartOffset) {
+  var fallback = '<span class="code-chip">' + escapeHtml(code) + '</span>';
+  return this.renderTypstSnippetHtml(code, 'inline-typst', slotKey, null, fallback, blockStartOffset);
+};
+
 
 TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffset, badgeIcon, focused, scope) {
   if (focused) {
@@ -1312,6 +1317,30 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         out +=
           '<span class="var-substituted" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + (tok.start + 1) + '" title="' + escapeHtml(vRaw) + ' = ' + escapeHtml(tok.displayValue) + '">' +
             escapeHtml(tok.displayValue) +
+          '</span>';
+      }
+      continue;
+    }
+
+    if (tok.type === 'inline-script') {
+      var isActive = this.isCodeBlockFocused(tok.start, tok.end);
+      var isRaw = this.rawSource.slice(tok.start, tok.end);
+      var isSlotKey = 'inline-script:' + tok.start;
+      var isSvgState = this.renderTypstInlineSvgHtml(tok.rawCode, isSlotKey, tok.start);
+      if (isActive) {
+        out +=
+          '<span class="math-wrapper">' +
+            '<span class="math-live-tooltip">' + isSvgState.html + '</span>' +
+            '<span class="src-expanded">' +
+              TypstSyntaxHighlighter.renderSyntaxSpan(isRaw, tok.start, 'chip-inner', scope) +
+            '</span>' +
+          '</span>';
+      } else {
+        var hasSvg = isSvgState.svg && isSvgState.svg.indexOf('<svg') !== -1;
+        var emptyRendered = hasSvg && /width="0(?:\.0+)?px"/.test(isSvgState.svg);
+        out +=
+          '<span class="typ-math-rendered typ-script-rendered' + (emptyRendered ? ' typ-script-empty' : '') + '" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + (tok.start + 1) + '" title="Click to edit script">' +
+            (emptyRendered ? '<span class="chip-badge-icon">⟨/⟩</span>' + isSvgState.html : isSvgState.html) +
           '</span>';
       }
       continue;

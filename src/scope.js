@@ -172,17 +172,36 @@ var TypstScopeEvaluator = {
 
     if (expr.indexOf('+') !== -1 && !/^["']/.test(expr)) {
       var parts = expr.split('+');
+      var allNumeric = true;
+      var numSum = 0;
+      var hasColorOrStroke = false;
       var thickness = '1pt';
       var colorCss = '#000000';
+
       for (var i = 0; i < parts.length; i++) {
         var p = parts[i].trim();
-        if (/^-?\d+(?:\.\d+)?(?:pt|px|em|mm|cm|in)$/.test(p)) thickness = p;
-        else {
-          var ev = this.evalExpr(p, scope);
-          if (ev && ev.type === 'color') colorCss = ev.css;
+        if (/^-?\d+(?:\.\d+)?$/.test(p)) {
+          numSum += parseFloat(p);
+        } else {
+          allNumeric = false;
+          if (/^-?\d+(?:\.\d+)?(?:pt|px|em|mm|cm|in)$/.test(p)) {
+            thickness = p;
+            hasColorOrStroke = true;
+          } else {
+            var ev = this.evalExpr(p, scope);
+            if (ev && ev.type === 'color') {
+              colorCss = ev.css;
+              hasColorOrStroke = true;
+            }
+          }
         }
       }
-      return { type: 'stroke', thickness: thickness, color: colorCss, css: thickness + ' solid ' + colorCss };
+      if (allNumeric) {
+        return { type: 'number', value: String(numSum), css: String(numSum) };
+      }
+      if (hasColorOrStroke) {
+        return { type: 'stroke', thickness: thickness, color: colorCss, css: thickness + ' solid ' + colorCss };
+      }
     }
 
     if ((expr.startsWith('"') && expr.endsWith('"')) || (expr.startsWith("'") && expr.endsWith("'"))) {

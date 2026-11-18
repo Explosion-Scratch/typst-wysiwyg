@@ -132,7 +132,27 @@ var TypstBidirectionalTranspiler = {
       healed: healedParen || healedBracket
     };
   },
-  matchControlFlowAt: function(src, pos, rangeEnd, allowIncompleteLine) {
+  // A complete `#if` match is NOT "done" while the user is still typing it: if the only text
+  // trailing the statement on its line is whitespace, a partial/dangling `else` prefix, or an
+  // unclosed else body — and a cursor sits within the statement's line — keep the whole span
+  // as one INCOMPLETE token so the editor shows source instead of a (possibly empty) render.
+  ifStillTyping: function(src, pos, stmtEnd, limit, activeCursorOffsets) {
+    if (!activeCursorOffsets || !activeCursorOffsets.length) return null;
+    var nlAfter = src.indexOf('\n', stmtEnd);
+    var restLineEnd = (nlAfter === -1 || nlAfter > limit) ? limit : nlAfter;
+    var rest = src.slice(stmtEnd, restLineEnd);
+    var isElseTail =
+      /^\s*(e(l(s(e)?)?)?)?\s*$/.test(rest) ||
+      /^\s*else(?=\s|$|\[|\{)[\s\S]*$/.test(rest);
+    if (!isElseTail) return null;
+    for (var ci = 0; ci < activeCursorOffsets.length; ci++) {
+      if (activeCursorOffsets[ci] > pos && activeCursorOffsets[ci] <= restLineEnd) {
+        return { callEnd: restLineEnd };
+      }
+    }
+    return null;
+  },
+  matchControlFlowAt: function(src, pos, rangeEnd, allowIncompleteLine, activeCursorOffsets) {
     var limit = rangeEnd !== undefined ? rangeEnd : src.length;
     if (src[pos] !== '#') return null;
 
@@ -259,7 +279,13 @@ var TypstBidirectionalTranspiler = {
           var eClose = eOpen === '[' ? ']' : '}';
           var eEnd = this.findBalancedClose(src, cur, eOpen, eClose, limit);
           if (eEnd === -1) {
-            if (!allowIncompleteLine) return { fnName: kw, callStart: pos, callEnd: bodyClose + 1, healed: false, incomplete: false };
+            if (!allowIncompleteLine) {
+              var typingState = kw === 'if' ? this.ifStillTyping(src, pos, bodyClose + 1, limit, activeCursorOffsets) : null;
+              if (typingState) {
+                return { fnName: kw, callStart: pos, callEnd: typingState.callEnd, healed: true, incomplete: true };
+              }
+              return { fnName: kw, callStart: pos, callEnd: bodyClose + 1, healed: false, incomplete: false };
+            }
             return { fnName: kw, callStart: pos, callEnd: lineEnd, healed: true, incomplete: true };
           }
           cur = eEnd + 1;
@@ -268,6 +294,19 @@ var TypstBidirectionalTranspiler = {
         }
       }
       break;
+    }
+
+    if (kw === 'if') {
+      var stillTyping = this.ifStillTyping(src, pos, cur, limit, activeCursorOffsets);
+      if (stillTyping) {
+        return {
+          fnName: kw,
+          callStart: pos,
+          callEnd: stillTyping.callEnd,
+          healed: true,
+          incomplete: true
+        };
+      }
     }
 
     return {
@@ -558,7 +597,7 @@ var TypstBidirectionalTranspiler = {
           pos = stmtEnd < rangeEnd && src[stmtEnd] === '\n' ? stmtEnd + 1 : stmtEnd;
           continue;
         }
-        var ctrlFlow = this.matchControlFlowAt(src, contentPos, rangeEnd, false);
+        var ctrlFlow = this.matchControlFlowAt(src, contentPos, rangeEnd, false, activeCursorOffsets);
         if (ctrlFlow) {
           var afterCtrlNl = src.indexOf('\n', ctrlFlow.callEnd);
           var ctrlLineEnd = (afterCtrlNl === -1 || afterCtrlNl > rangeEnd) ? rangeEnd : afterCtrlNl;
@@ -567,6 +606,7 @@ var TypstBidirectionalTranspiler = {
             nodes.push({
               type: 'typst-wasm-block',
               fnName: ctrlFlow.fnName,
+              incomplete: Boolean(ctrlFlow.incomplete),
               start: pos,
               callStart: ctrlFlow.callStart,
               headerEnd: ctrlFlow.callStart + 1 + ctrlFlow.fnName.length,
@@ -671,7 +711,7 @@ var TypstBidirectionalTranspiler = {
                 bodyStart: c.bodyStart,
                 bodyEnd: c.bodyEnd,
                 closeBracket: c.closeBracket,
-                inlines: TypstBidirectionalTranspiler.parseInlines(src, c.bodyStart, c.bodyEnd, scope, heals)
+                inlines: TypstBidirectionalTranspiler.parseInlines(src, c.bodyStart, c.bodyEnd, scope, heals, activeCursorOffsets)
               };
             });
             if (outline) {
@@ -893,7 +933,7 @@ var TypstBidirectionalTranspiler = {
           markerStart: markerStart,
           markerEnd: markerEnd,
           end: lineEnd,
-          inlines: this.parseInlines(src, markerEnd, lineEnd, scope, heals)
+          inlines: this.parseInlines(src, markerEnd, lineEnd, scope, heals, activeCursorOffsets)
         });
         if (intermediateParts) intermediateParts.push(lineRaw);
         pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
@@ -916,7 +956,7 @@ var TypstBidirectionalTranspiler = {
           markerStart: mStart,
           markerEnd: mEnd,
           end: lineEnd,
-          inlines: this.parseInlines(src, mEnd, lineEnd, scope, heals)
+          inlines: this.parseInlines(src, mEnd, lineEnd, scope, heals, activeCursorOffsets)
         });
         if (intermediateParts) intermediateParts.push(lineRaw);
         pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
@@ -933,7 +973,7 @@ var TypstBidirectionalTranspiler = {
         var curLineEnd = (curNl === -1 || curNl > rangeEnd) ? rangeEnd : curNl;
         var curLineStr = src.slice(pos, curLineEnd);
 
-        var lineInlines = this.parseInlines(src, pos, curLineEnd, scope, heals);
+        var lineInlines = this.parseInlines(src, pos, curLineEnd, scope, heals, activeCursorOffsets);
         for (var li = 0; li < lineInlines.length; li++) {
           parInlines.push(lineInlines[li]);
         }
@@ -995,7 +1035,7 @@ var TypstBidirectionalTranspiler = {
     return nodes;
   },
 
-  parseInlines: function(src, start, end, scope, heals) {
+  parseInlines: function(src, start, end, scope, heals, activeCursorOffsets) {
     var tokens = [];
     var i = start;
     var plainStart = start;
@@ -1028,7 +1068,7 @@ var TypstBidirectionalTranspiler = {
       }
 
       if (ch === '#') {
-        var inlineCtrl = this.matchControlFlowAt(src, i, end, true);
+        var inlineCtrl = this.matchControlFlowAt(src, i, end, true, activeCursorOffsets);
         if (inlineCtrl && inlineCtrl.callEnd <= end) {
           flushPlain(i);
           var ctrlConsumedEnd = inlineCtrl.callEnd;
@@ -1099,7 +1139,7 @@ var TypstBidirectionalTranspiler = {
           }
 
           var innerInlines = fnCall.hasBody
-            ? this.parseInlines(src, fnCall.bodyStart, fnCall.bodyEnd, scope, heals)
+            ? this.parseInlines(src, fnCall.bodyStart, fnCall.bodyEnd, scope, heals, activeCursorOffsets)
             : (posQuoted ? [{ type: 'text', start: posQuoted.textStart, end: posQuoted.textEnd, text: posQuoted.text }] : []);
 
           tokens.push({
@@ -1197,7 +1237,7 @@ var TypstBidirectionalTranspiler = {
             healed: false,
             children: delim === '`'
               ? [{ type: 'text', start: i + 1, end: closeIdx, text: src.slice(i + 1, closeIdx) }]
-              : this.parseInlines(src, i + 1, closeIdx, scope, heals)
+              : this.parseInlines(src, i + 1, closeIdx, scope, heals, activeCursorOffsets)
           });
           i = closeIdx + 1;
         } else {
@@ -1213,7 +1253,7 @@ var TypstBidirectionalTranspiler = {
             healed: true,
             children: delim === '`'
               ? [{ type: 'text', start: i + 1, end: end, text: src.slice(i + 1, end) }]
-              : this.parseInlines(src, i + 1, end, scope, heals)
+              : this.parseInlines(src, i + 1, end, scope, heals, activeCursorOffsets)
           });
           i = end;
         }

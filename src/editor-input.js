@@ -129,6 +129,94 @@ TypstWYSIWYGEditor.prototype.findTableContextAt = function(offset) {
   return null;
 };
 
+// Vertical arrow navigation inside tables: moves between the cells above/below
+// in the same column, preserving the caret's horizontal position. Returns false
+// to fall back to generic visual-line movement when not applicable.
+TypstWYSIWYGEditor.prototype.navigateTableCellVertical = function(ctx, lineDelta, cur) {
+  if (cur.preferredX === null) {
+    cur.preferredX = this.cursorEngine.sourceToVisualPosition(cur.head).x;
+  }
+
+  // Caret on the opening bracket of the first cell: Down enters row 0, Up falls back to generic movement
+  var inHeaderZone = cur.head < ctx.cell.bodyStart;
+  if (inHeaderZone && lineDelta < 0) return false;
+
+  // Multi-line cells: walk the cell's own visual lines before switching rows.
+  // Only a visual line that strictly belongs to this cell counts: neighboring
+  // cells in the same table row share the caret's line height, so a plain
+  // moveByVisualLine can hit-test right back into the current cell.
+  if (!inHeaderZone) {
+    var vls = this.cursorEngine.visualLines;
+    var curTop = null;
+    for (var li = 0; li < vls.length; li++) {
+      if (cur.head >= vls[li].start && cur.head <= vls[li].end) { curTop = vls[li].top; break; }
+    }
+    if (curTop !== null) {
+      var bestLine = null;
+      for (var lj = 0; lj < vls.length; lj++) {
+        var vl2 = vls[lj];
+        if (vl2.start < ctx.cell.bodyStart || vl2.end > ctx.cell.bodyEnd) continue;
+        if (lineDelta > 0 ? vl2.top <= curTop : vl2.top >= curTop) continue;
+        if (!bestLine || (lineDelta > 0 ? vl2.top < bestLine.top : vl2.top > bestLine.top)) bestLine = vl2;
+      }
+      if (bestLine) {
+        var inCellPt = this.cursorEngine.modelToClient(cur.preferredX, bestLine.midY);
+        var inCellOff = this.cursorEngine.visualToSourcePosition(inCellPt.x, inCellPt.y);
+        if (inCellOff < bestLine.start) inCellOff = bestLine.start;
+        if (inCellOff > bestLine.end) inCellOff = bestLine.end;
+        cur.head = cur.anchor = inCellOff;
+        return true;
+      }
+    }
+  }
+
+  var targetRow = inHeaderZone ? 0 : ctx.rowIdx + lineDelta;
+  var targetCol = ctx.colIdx;
+  var targetCell = null;
+  if (targetRow >= 0 && targetRow < ctx.rows) {
+    targetCell = ctx.table.cells[targetRow * ctx.cols + ctx.colIdx];
+    if (!targetCell) {
+      // Ragged last row: fall back to the closest existing column
+      for (var cc = ctx.cols - 1; cc >= 0; cc--) {
+        var altCell = ctx.table.cells[targetRow * ctx.cols + cc];
+        if (altCell) { targetCell = altCell; targetCol = cc; break; }
+      }
+    }
+  }
+
+  // First/last row: leave the table entirely
+  if (!targetCell) {
+    var wrapEl = this.contentEl.querySelector('.typ-table-wrap[data-table-idx="' + ctx.tableIdx + '"]');
+    if (!wrapEl) return false;
+    var wrapRect = wrapEl.getBoundingClientRect();
+    var exitY = lineDelta < 0 ? wrapRect.top - 8 : wrapRect.bottom + 8;
+    var exitPt = this.cursorEngine.modelToClient(cur.preferredX, 0);
+    var exitOff = this.cursorEngine.visualToSourcePosition(exitPt.x, exitY);
+    if (exitOff >= ctx.table.callStart && exitOff <= ctx.table.end) {
+      exitOff = lineDelta < 0 ? ctx.table.headerEnd : ctx.table.end;
+    }
+    cur.head = cur.anchor = exitOff;
+    cur.preferredX = null;
+    return true;
+  }
+
+  var tdEl = this.contentEl.querySelector(
+    '.typ-table[data-table-idx="' + ctx.tableIdx + '"] td[data-row-idx="' + targetRow + '"][data-col-idx="' + targetCol + '"]'
+  );
+  if (!tdEl) return false;
+  var lineEls = tdEl.querySelectorAll('.vline');
+  if (lineEls.length === 0) return false;
+  var targetLineEl = lineDelta > 0 ? lineEls[0] : lineEls[lineEls.length - 1];
+  var lineRect = targetLineEl.getBoundingClientRect();
+  var hitPt = this.cursorEngine.modelToClient(cur.preferredX, 0);
+  var moved = this.cursorEngine.visualToSourcePosition(hitPt.x, (lineRect.top + lineRect.bottom) / 2);
+  if (moved < targetCell.bodyStart) moved = targetCell.bodyStart;
+  if (moved > targetCell.bodyEnd) moved = targetCell.bodyEnd;
+  cur.head = moved;
+  cur.anchor = moved;
+  return true;
+};
+
 TypstWYSIWYGEditor.prototype.applySelectedTableCellsHighlight = function() {
   var tds = this.contentEl.querySelectorAll('.typ-table td.td-selected');
   for (var i = 0; i < tds.length; i++) tds[i].classList.remove('td-selected');
@@ -824,7 +912,9 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     self.mouseDownClientX = e.clientX;
     self.mouseDownClientY = e.clientY;
     self.hasExceededDragThreshold = false;
+    self._pointerEditClick = true;
     self.render(true);
+    self._pointerEditClick = false;
     self.isMouseSelecting = !self._activeInlineCm;
     if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
   });
@@ -1102,7 +1192,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    // 4. Table Tab / Shift+Tab Cell Navigation
+    // 4. Table Tab / Shift+Tab Cell Navigation (jumps to adjacent cell and selects all its content)
     if (e.key === 'Tab') {
       var tblCtx = self.findTableContextAt(self.cursors[0].head);
       if (tblCtx) {
@@ -1110,7 +1200,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         var nextIdx = e.shiftKey ? tblCtx.cellIdx - 1 : tblCtx.cellIdx + 1;
         if (nextIdx >= 0 && nextIdx < tblCtx.table.cells.length) {
           var targetCell = tblCtx.table.cells[nextIdx];
-          self.cursors = [{ anchor: targetCell.bodyStart, head: targetCell.bodyStart, preferredX: null }];
+          self.selectedTableCells = null;
+          self.cursors = [{ anchor: targetCell.bodyStart, head: targetCell.bodyEnd, preferredX: null }];
           self.render(true);
         }
         return;
@@ -1169,6 +1260,16 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
       e.preventDefault();
       var lineDelta = e.key === 'ArrowUp' ? -1 : 1;
+
+      // Table rows: move to the cell above/below before generic line movement
+      if (!e.shiftKey && !e.metaKey && !e.altKey && self.cursors.length === 1 &&
+          self.cursors[0].anchor === self.cursors[0].head) {
+        var vTblCtx = self.findTableContextAt(self.cursors[0].head);
+        if (vTblCtx && self.navigateTableCellVertical(vTblCtx, lineDelta, self.cursors[0])) {
+          self.render(true);
+          return;
+        }
+      }
       for (var uIdx = 0; uIdx < self.cursors.length; uIdx++) {
         var cObj = self.cursors[uIdx];
         if (e.metaKey) {

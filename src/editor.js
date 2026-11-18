@@ -363,7 +363,9 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
       }
     },
     onEscape: function() {
-      exitBlock(cmStateRef.end);
+      // Escape means "done editing": place the cursor just past the block so the
+      // statement renders instead of staying in an editing state at its boundary.
+      exitBlock(cmStateRef.end + 1);
     },
     onSetHeadingLevel: function(lvl) {
       self.applyHeadingLevel(lvl);
@@ -381,7 +383,12 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
 TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlineCm) {
   var container = this.contentEl;
   var prevBlocks = this._renderedBlocks || [];
-
+  // Focus state must be captured before any innerHTML replacement silently blurs
+  // a mounted inline CM.
+  var activeCmHadFocus = Boolean(
+    this._activeInlineCm && this._activeInlineCm.hostEl &&
+    document.activeElement && this._activeInlineCm.hostEl.contains(document.activeElement)
+  );
   if (fromInlineCm && this._activeInlineCm) {
     var activeHost = this._activeInlineCm.hostEl;
     var activeBlockEl = activeHost.closest ? activeHost.closest('.wysiwyg-block') : null;
@@ -468,7 +475,13 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
   if (focusedCmBlockEl && focusedCmConfig) {
     this.mountOrUpdateInlineCm(focusedCmBlockEl, focusedCmConfig);
   } else if (this._activeInlineCm) {
+    // The active inline CM's block is gone (e.g. a mid-typing `#if` line flipped from a
+    // wasm-block to a paragraph). Destroying it would strand keystrokes with no focused
+    // input, so hand focus back to the hidden input at the current cursor.
     this.destroyActiveInlineCm();
+    if (activeCmHadFocus && this.viewMode === 'wysiwyg') {
+      this.hiddenInput.focus({ preventScroll: true });
+    }
   }
 };
 
@@ -860,11 +873,33 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         }
       }
     } else if (n.type === 'typst-wasm-block') {
-      var wbFocused = this.isCodeBlockFocused(n.callStart, n.end);
       var wbRaw = this.rawSource.slice(n.callStart, n.end);
       var wbSlotKey = 'block-typst:' + n.callStart;
       var wbSvgHtml = this.renderTypstBlockSvgHtml(wbRaw, n.fnName, wbSlotKey, n.callStart);
-      if (wbFocused) {
+      // Deep focus opens the CodeMirror editor: either a pointer-initiated click anywhere
+      // within the statement (end-inclusive, matching the pill hit area), or an already
+      // mounted CM kept alive while the cursor stays strictly inside. Plain typing through
+      // the statement never mounts the CM — it would steal focus and its shifting bounds
+      // corrupt trailing text — so typing shows the source box until the user moves on.
+      var wbDeepFocused = false;
+      var cmOnThisBlock = this._activeInlineCm && this._activeInlineCm.start === n.callStart;
+      for (var wbC = 0; wbC < this.cursors.length; wbC++) {
+        var wbCur = this.cursors[wbC];
+        var wbMin = Math.min(wbCur.anchor, wbCur.head);
+        var wbMax = Math.max(wbCur.anchor, wbCur.head);
+        var wbStrictlyInside = wbCur.anchor === wbCur.head
+          ? (wbCur.head > n.callStart && wbCur.head < n.end)
+          : (wbMin > n.callStart && wbMax < n.end);
+        var wbInsideIncl = wbCur.anchor === wbCur.head
+          ? (wbCur.head > n.callStart && wbCur.head <= n.end)
+          : (wbMin > n.callStart && wbMax <= n.end);
+        if ((cmOnThisBlock && wbStrictlyInside) || (this._pointerEditClick && wbInsideIncl)) {
+          wbDeepFocused = true;
+          break;
+        }
+      }
+      var wbTyping = n.incomplete && this.isCodeBlockFocused(n.callStart, n.end);
+      if (wbDeepFocused) {
         html =
           '<div class="typ-wasm-block-editor">' +
             '<div class="typ-wasm-live-preview" data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + wbSvgHtml + '</div>' +
@@ -876,6 +911,8 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
           end: n.end,
           previewHtml: wbSvgHtml,
         };
+      } else if (wbTyping) {
+        html = this.renderCodeEditorBox(n.callStart, n.end, '#', false, scope);
       } else {
         html =
           '<div class="vline typ-wasm-block-vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
@@ -1244,7 +1281,7 @@ TypstWYSIWYGEditor.prototype.renderTableCellLines = function(cell, scope) {
     var lineStr = subLines[i];
     var lStart = offset;
     var lEnd = lStart + lineStr.length;
-    var inlines = TypstBidirectionalTranspiler.parseInlines(this.rawSource, lStart, lEnd, scope, []);
+    var inlines = TypstBidirectionalTranspiler.parseInlines(this.rawSource, lStart, lEnd, scope, [], this.cursors.map(function(c) { return c.head; }));
     var inner = this.renderInlineNodes(inlines, scope);
     if (!inner) {
       inner = '<span class="t-run" data-seg-start="' + lStart + '" data-seg-end="' + lEnd + '" data-seg-kind="run"></span>';

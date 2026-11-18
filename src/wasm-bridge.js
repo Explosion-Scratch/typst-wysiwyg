@@ -660,10 +660,13 @@ var TypstWasmBridge = {
         ensuredSvg = ensuredSvg.replace('<svg ', '<svg xmlns:xlink="http://www.w3.org/1999/xlink" ');
       }
       var parser = new DOMParser();
-      var doc = parser.parseFromString(ensuredSvg, 'image/svg+xml');
-      if (doc.querySelector('parsererror')) {
-        doc = parser.parseFromString(ensuredSvg, 'text/html');
-      }
+      // Parse as HTML first: renderer SVG bytes with an unbound prefix or a
+      // stray byte make the XML parser log "XML Parsing Error" to the console
+      // on every keystroke, even though we recover. The HTML parser recovers
+      // silently, and the structure queries below only need elements and
+      // attributes, which it preserves (the old XML path is only a fallback
+      // when no <svg> root is found at all).
+      var doc = parser.parseFromString(ensuredSvg, 'text/html');
       var rootSvg = doc.querySelector('svg');
       if (!rootSvg) return [svgStr];
 

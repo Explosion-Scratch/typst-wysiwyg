@@ -118,6 +118,39 @@ TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
   this.updateResponsiveScale();
   this.updateSidebarPanes();
 };
+TypstWYSIWYGEditor.prototype.jumpToSourceLocation = function(offset, fileName) {
+  if (fileName && fileName !== TypstVFS.activeFile && TypstVFS.getFile(fileName)) {
+    this.switchToFile(fileName);
+  }
+  var len = this.rawSource.length;
+  var off = Math.max(0, Math.min(len, parseInt(offset, 10) || 0));
+  this.cursors = [{ anchor: off, head: off, preferredX: null }];
+  this.destroyActiveInlineCm();
+  if (this.viewMode === 'source') {
+    if (this._sourceCm) {
+      this._sourceCm.setSelection(off, off);
+      this._sourceCm.focus();
+    }
+    return;
+  }
+  if (this.viewMode === 'svg') {
+    this.setViewMode('wysiwyg');
+  }
+  this.render(true);
+  try {
+    var pos = this.cursorEngine.sourceToVisualPosition(off);
+    if (pos && isFinite(pos.y)) {
+      this.workspaceEl.scrollTo({
+        top: Math.max(0, pos.y * (this.cursorEngine.scale || 1) - EditorConfig.overlays.scrollTopOffsetOutlinePx),
+        behavior: 'smooth'
+      });
+    }
+  } catch (err) {
+    console.warn('jumpToSourceLocation scroll failed:', err);
+  }
+  if (this.hiddenInput) this.hiddenInput.focus();
+};
+
 
 TypstWYSIWYGEditor.prototype.getActivePageIndex = function() {
   var head = this.cursors[0] ? this.cursors[0].head : 0;

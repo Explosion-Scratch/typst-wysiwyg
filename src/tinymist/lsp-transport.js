@@ -116,7 +116,17 @@ function translateSliceResult(method, result, ctx) {
 }
 
 export function initTinymistLsp(opts = {}) {
-  if (singleton) return singleton;
+  if (singleton) {
+    // The first caller (often an inline editor during initial render) wins
+    // worker creation, but must not swallow handlers from later callers.
+    if (opts.completionEnricher) singleton.setCompletionEnricher(opts.completionEnricher);
+    if (opts.resolveHandler) singleton.setResolveHandler(opts.resolveHandler);
+    if (opts.onDiagnostics || opts.onError) singleton.setNotificationHandlers(opts);
+    if (opts.onReady) {
+      singleton.ready.then(() => { if (singleton.isReady()) opts.onReady(); }).catch(() => {});
+    }
+    return singleton;
+  }
 
   const readyTimeoutMs = opts.readyTimeoutMs || EditorConfig.timing.lspReadyTimeoutMs;
   const reqTimeoutMs = opts.requestTimeoutMs || EditorConfig.timing.lspRequestTimeoutMs;
@@ -125,6 +135,11 @@ export function initTinymistLsp(opts = {}) {
   const subscribers = new Set();
   const internalPending = new Map();
   const docState = new Map();
+  // URIs the worker has actually been sent a didOpen for. docState can run
+  // ahead of the server (optimistic entries, swallowed didOpens), so open
+  // decisions must key off this set — never docState alone — or the server
+  // sees didChange for a file it never opened ("file missing").
+  const serverOpened = new Set();
   const slices = new Map();
   const pendingSliceReqs = new Map();
   const pendingRealCompletionReqs = new Map();
@@ -133,6 +148,7 @@ export function initTinymistLsp(opts = {}) {
   let internalSeq = 0;
   let workerReady = false;
   let initialized = false;
+  let seenInitialized = false;
   let alive = true;
   let workerVersion = null;
   let serverInfo = null;
@@ -142,6 +158,8 @@ export function initTinymistLsp(opts = {}) {
   let sliceCounter = 0;
   let completionEnricher = opts.completionEnricher || null;
   let resolveHandler = opts.resolveHandler || null;
+  let diagHandler = opts.onDiagnostics || null;
+  let errHandler = opts.onError || null;
 
   let resolveBoot;
   let rejectBoot;
@@ -172,6 +190,19 @@ export function initTinymistLsp(opts = {}) {
   function postToWorker(obj) {
     if (!alive) return;
     if (!workerReady) {
+      outboundQueue.push(obj);
+      return;
+    }
+    // Tinymist drops notifications received before `initialized` ("server is
+    // not ready yet") and answers pre-init requests with errors. Hold
+    // everything behind the handshake, in order — except the handshake
+    // itself and responses to server requests (e.g. workspace/configuration
+    // during `initialize`, which the init result waits on).
+    const isHandshake =
+      obj.method === 'initialize' ||
+      obj.method === 'initialized' ||
+      (obj.id !== undefined && !obj.method);
+    if (!seenInitialized && !isHandshake) {
       outboundQueue.push(obj);
       return;
     }
@@ -218,32 +249,33 @@ export function initTinymistLsp(opts = {}) {
 
   function syncDocumentNow(realUri, text) {
     const existing = docState.get(realUri);
-    if (existing && existing.text === text) {
+    const opened = serverOpened.has(realUri);
+    if (existing && existing.text === text && opened) {
       return existing.version;
     }
-    if (!existing) {
-      const version = 1;
-      docState.set(realUri, { version, text });
+    const nextVersion = (existing ? existing.version : 0) + 1;
+    docState.set(realUri, { version: nextVersion, text });
+    if (opened) {
+      postToWorker({
+        jsonrpc: '2.0',
+        method: 'textDocument/didChange',
+        params: {
+          textDocument: { uri: realUri, version: nextVersion },
+          contentChanges: [{ text }],
+        },
+      });
+    } else {
+      // First send the server sees for this URI must be didOpen; a didChange
+      // for a never-opened file fails with "file missing".
       postToWorker({
         jsonrpc: '2.0',
         method: 'textDocument/didOpen',
         params: {
-          textDocument: { uri: realUri, languageId: 'typst', version, text },
+          textDocument: { uri: realUri, languageId: 'typst', version: nextVersion, text },
         },
       });
-      return version;
+      serverOpened.add(realUri);
     }
-    const nextVersion = existing.version + 1;
-    existing.version = nextVersion;
-    existing.text = text;
-    postToWorker({
-      jsonrpc: '2.0',
-      method: 'textDocument/didChange',
-      params: {
-        textDocument: { uri: realUri, version: nextVersion },
-        contentChanges: [{ text }],
-      },
-    });
     return nextVersion;
   }
 
@@ -293,7 +325,7 @@ export function initTinymistLsp(opts = {}) {
       alive = false;
       clearTimeout(readyTimer);
       updateFooterStatus('LSP Offline');
-      if (opts.onError) opts.onError(err.message);
+      if (errHandler) errHandler(err.message);
       rejectBoot(err);
       return;
     }
@@ -330,7 +362,7 @@ export function initTinymistLsp(opts = {}) {
         if (msg.params?.version !== undefined && bufVer && msg.params.version !== bufVer) {
           return;
         }
-        if (opts.onDiagnostics) opts.onDiagnostics(msg.params);
+        if (diagHandler) diagHandler(msg.params);
         if (uri) forwardSliceDiagnostics(uri, msg.params);
       }
       emitToLspClient(msg);
@@ -400,7 +432,7 @@ export function initTinymistLsp(opts = {}) {
       internalPending.delete(id);
       entry.reject(err);
     }
-    if (opts.onError) opts.onError(err.message);
+    if (errHandler) errHandler(err.message);
     rejectBoot(err);
   });
 
@@ -417,6 +449,16 @@ export function initTinymistLsp(opts = {}) {
       if (msg.method === 'initialize') {
         initReqId = msg.id;
         postToWorker(msg);
+        return;
+      }
+
+      if (msg.method === 'initialized' && msg.id === undefined) {
+        // Handshake complete: release everything held behind it, in order.
+        seenInitialized = true;
+        postToWorker(msg);
+        while (outboundQueue.length > 0) {
+          worker.postMessage(outboundQueue.shift());
+        }
         return;
       }
 
@@ -473,19 +515,10 @@ export function initTinymistLsp(opts = {}) {
       }
 
       if (msg.method === 'textDocument/didOpen' && uri) {
+        // syncDocumentNow owns open/change decisions: first send per URI is
+        // always didOpen, so the server can never see a bare didChange.
         const incomingText = msg.params.textDocument?.text ?? '';
-        if (docState.has(uri)) {
-          syncDocumentNow(uri, incomingText);
-          return;
-        }
-        docState.set(uri, { version: 1, text: incomingText });
-        postToWorker({
-          ...msg,
-          params: {
-            ...msg.params,
-            textDocument: { ...msg.params.textDocument, version: 1 },
-          },
-        });
+        syncDocumentNow(uri, incomingText);
         return;
       }
 
@@ -590,6 +623,10 @@ export function initTinymistLsp(opts = {}) {
     unregisterSlice,
     setCompletionEnricher: (fn) => { completionEnricher = fn; },
     setResolveHandler: (fn) => { resolveHandler = fn; },
+    setNotificationHandlers: (nextOpts = {}) => {
+      if (nextOpts.onDiagnostics) diagHandler = nextOpts.onDiagnostics;
+      if (nextOpts.onError) errHandler = nextOpts.onError;
+    },
   };
 
   bootPromise.then(() => {

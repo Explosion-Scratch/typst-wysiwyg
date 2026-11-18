@@ -704,7 +704,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         top: Math.max(0, jumpPos.y * (self.cursorEngine.scale || 1) - EditorConfig.overlays.scrollTopOffsetOutlinePx),
         behavior: 'smooth'
       });
-      if (!self._activeInlineCm) self.hiddenInput.focus();
+      if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
       return;
     }
 
@@ -760,7 +760,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       self.mouseDownClientY = e.clientY;
       self.hasExceededDragThreshold = false;
       self.render(true);
-      if (!self._activeInlineCm) self.hiddenInput.focus();
+      if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
       return;
     }
 
@@ -785,7 +785,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       self.mouseDownClientY = e.clientY;
       self.hasExceededDragThreshold = false;
       self.render(true);
-      if (!self._activeInlineCm) self.hiddenInput.focus();
+      if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
       return;
     }
 
@@ -826,7 +826,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     self.hasExceededDragThreshold = false;
     self.render(true);
     self.isMouseSelecting = !self._activeInlineCm;
-    if (!self._activeInlineCm) self.hiddenInput.focus();
+    if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
   });
 
   window.addEventListener('mousemove', function(e) {

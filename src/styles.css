@@ -811,13 +811,15 @@ body {
     right: 0;
     bottom: 0;
     pointer-events: none;
-    z-index: 10;
+    z-index: 25;
 }
 
 .editor-caret {
     position: absolute;
-    width: 1.8px;
+    width: 2px;
+    border-radius: 1px;
     background: var(--focus-ring);
+    box-shadow: 0 0 0 0.5px rgba(37, 99, 235, 0.25);
     pointer-events: none;
     animation: caretBlink 1.05s steps(1) infinite;
 }

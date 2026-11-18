@@ -86,7 +86,21 @@ TypstWYSIWYGEditor.prototype.isCodeBlockFocused = function(start, end) {
     var minC = Math.min(c.anchor, c.head);
     var maxC = Math.max(c.anchor, c.head);
     if (c.anchor === c.head) {
-      if (c.head >= start && c.head <= end) return true;
+      if (c.head > start && c.head <= end) return true;
+    } else {
+      if (minC >= start && maxC <= end) return true;
+    }
+  }
+  return false;
+};
+
+TypstWYSIWYGEditor.prototype.isInlinePillFocused = function(start, end) {
+  for (var i = 0; i < this.cursors.length; i++) {
+    var c = this.cursors[i];
+    var minC = Math.min(c.anchor, c.head);
+    var maxC = Math.max(c.anchor, c.head);
+    if (c.anchor === c.head) {
+      if (c.head > start && c.head <= end) return true;
     } else {
       if (minC >= start && maxC <= end) return true;
     }
@@ -377,24 +391,20 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
     var activeHost = this._activeInlineCm.hostEl;
     var activeBlockEl = activeHost.closest ? activeHost.closest('.wysiwyg-block') : null;
     if (activeBlockEl && activeBlockEl.parentNode === container) {
-      var activeIdx = -1;
-      for (var bi = 0; bi < blocks.length; bi++) {
-        if (blocks[bi].cmConfig && blocks[bi].start === this._activeInlineCm.start) {
-          activeIdx = bi;
-          break;
-        }
-      }
+      var activeIdx = Array.prototype.indexOf.call(container.children, activeBlockEl);
       if (activeIdx !== -1 && container.children.length === blocks.length) {
         for (var k = 0; k < blocks.length; k++) {
           var blk = blocks[k];
           var domEl = container.children[k];
           if (k === activeIdx) {
-            this._activeInlineCm.start = blk.cmConfig.start;
-            this._activeInlineCm.end = blk.cmConfig.end;
-            if (blk.cmConfig.previewHtml !== undefined) {
-              var prevNode = domEl.querySelector('.typ-wasm-live-preview, .math-live-tooltip');
-              if (prevNode && prevNode.innerHTML !== blk.cmConfig.previewHtml) {
-                prevNode.innerHTML = blk.cmConfig.previewHtml;
+            if (blk.cmConfig) {
+              this._activeInlineCm.start = blk.cmConfig.start;
+              this._activeInlineCm.end = blk.cmConfig.end;
+              if (blk.cmConfig.previewHtml !== undefined) {
+                var prevNode = domEl.querySelector('.typ-wasm-live-preview, .math-live-tooltip');
+                if (prevNode && prevNode.innerHTML !== blk.cmConfig.previewHtml) {
+                  prevNode.innerHTML = blk.cmConfig.previewHtml;
+                }
               }
             }
           } else if (!prevBlocks[k] || prevBlocks[k].html !== blk.html || domEl._pbDirty) {
@@ -836,10 +846,10 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       } else {
         var dShortMatch = dRaw.match(/^#([a-zA-Z_][a-zA-Z0-9_-]*)/);
         var dShortLabel = n.type === 'comment-line' ? '//' : (dShortMatch ? '#' + dShortMatch[1] : dRaw.slice(0, 16));
-        if (dFocused) {
+        if (dFocused || /^#(if|for|while)\b/.test(dRaw)) {
           html =
             '<div class="vline" data-line-start="' + dStart + '" data-line-end="' + n.end + '">' +
-              '<span class="src-expanded' + (n.type === 'comment-line' ? ' comment-chip' : '') + '">' +
+              '<span class="' + (dFocused ? 'src-expanded' : 'code-chip') + (n.type === 'comment-line' ? ' comment-chip' : '') + '">' +
                 TypstSyntaxHighlighter.renderSyntaxSpan(dRaw, dStart, 'chip-inner', scope) +
               '</span>' +
             '</div>';
@@ -928,7 +938,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       } else {
         html =
           '<div class="vline typ-math-block-vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-            '<div class="typ-math-rendered typ-math-block" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + n.innerStart + '">' +
+            '<div class="typ-math-rendered typ-math-block" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-inner-start="' + n.innerStart + '" data-inner-end="' + n.innerEnd + '" data-seg-kind="pill" data-focus-offset="' + n.innerStart + '">' +
               renderedBlockSvg +
             '</div>' +
           '</div>';
@@ -1323,8 +1333,16 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
     }
 
     if (tok.type === 'inline-script') {
-      var isActive = this.isCodeBlockFocused(tok.start, tok.end);
       var isRaw = this.rawSource.slice(tok.start, tok.end);
+      if (tok.incomplete) {
+        var incFocused = this.isInlinePillFocused(tok.start, tok.end);
+        out +=
+          '<span class="' + (incFocused ? 'src-expanded' : 'code-chip') + '">' +
+            TypstSyntaxHighlighter.renderSyntaxSpan(isRaw, tok.start, 'chip-inner', scope) +
+          '</span>';
+        continue;
+      }
+      var isActive = this.isInlinePillFocused(tok.start, tok.end);
       var isSlotKey = 'inline-script:' + tok.start;
       var isSvgState = this.renderTypstInlineSvgHtml(tok.rawCode, isSlotKey, tok.start);
       if (isActive) {
@@ -1347,7 +1365,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
     }
 
     if (tok.type === 'custom-fn-call') {
-      var cfActive = this.isCodeBlockFocused(tok.start, tok.end);
+      var cfActive = this.isInlinePillFocused(tok.start, tok.end);
       var cfRaw = this.rawSource.slice(tok.start, tok.end);
       var cfSlotKey = 'custom-fn:' + tok.start;
       var cfSvg = this.renderMathSnippetState(cfRaw, cfRaw, scope, false, cfSlotKey, tok.start).html;
@@ -1442,7 +1460,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
     }
 
     if (tok.type === 'math') {
-      var mActive = this.isCodeBlockFocused(tok.start, tok.end);
+      var mActive = this.isInlinePillFocused(tok.start, tok.end);
       var rawMathFull = this.rawSource.slice(tok.start, tok.end);
       var mSlotKey = 'inline-math:' + tok.start;
       var mathState = this.renderMathSnippetState('$' + tok.mathSrc + '$', tok.mathSrc, scope, false, mSlotKey, tok.start);

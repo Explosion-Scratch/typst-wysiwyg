@@ -212,11 +212,18 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
     if ((chosen.kind === 'run' || chosen.kind === 'chip-inner') && chosen.textNode) {
       var nodeVal = chosen.textNode.nodeValue || '';
       var localOff = Math.max(0, Math.min(nodeVal.length, offset - chosen.start));
-      if (localOff > 0 && localOff === nodeVal.length && nodeVal[localOff - 1] !== '\n') {
+      if (nodeVal.length === 0) {
+        var vlineHost = chosen.el.closest ? chosen.el.closest('.vline') : null;
+        var emptyElR = chosen.el.getBoundingClientRect();
+        var hostR = vlineHost ? vlineHost.getBoundingClientRect() : emptyElR;
+        clientX = emptyElR.left;
+        clientY = emptyElR.height > 2 ? emptyElR.top : hostR.top;
+        height = emptyElR.height > 2 ? emptyElR.height : (hostR.height || defLineH);
+      } else if (localOff > 0 && localOff === nodeVal.length && nodeVal[localOff - 1] !== '\n') {
         this._sharedRange.setStart(chosen.textNode, localOff - 1);
         this._sharedRange.setEnd(chosen.textNode, localOff);
         var endRects = this._sharedRange.getClientRects();
-        if (endRects.length > 0) {
+        if (endRects.length > 0 && endRects[endRects.length - 1].height > 0) {
           var er = endRects[endRects.length - 1];
           clientX = er.right;
           clientY = er.top;
@@ -229,20 +236,12 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
         }
       } else {
         this._sharedRange.setStart(chosen.textNode, localOff);
-        this._sharedRange.setEnd(chosen.textNode, localOff);
-        var rects = this._sharedRange.getClientRects();
-        if (rects.length > 0 && rects[0].height > 0) {
-          clientX = rects[0].left;
-          clientY = rects[0].top;
-          height = rects[0].height || defLineH;
-        } else if (localOff < nodeVal.length) {
-          this._sharedRange.setStart(chosen.textNode, localOff);
-          this._sharedRange.setEnd(chosen.textNode, localOff + 1);
-          var nextRects = this._sharedRange.getClientRects();
-          var nr = nextRects.length > 0 ? nextRects[0] : chosen.el.getBoundingClientRect();
-          clientX = nr.left;
-          clientY = nr.top;
-          height = nr.height || defLineH;
+        this._sharedRange.setEnd(chosen.textNode, localOff + 1);
+        var charRects = this._sharedRange.getClientRects();
+        if (charRects.length > 0 && charRects[0].height > 0) {
+          clientX = charRects[0].left;
+          clientY = charRects[0].top;
+          height = charRects[0].height || defLineH;
         } else {
           var elR = chosen.el.getBoundingClientRect();
           clientX = elR.left;
@@ -709,19 +708,18 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     var rowWidth = Math.max(1, rowRight - rowLeft);
     var spatialFrac = Math.max(0, Math.min(1, (clientX - rowLeft) / rowWidth));
 
-    var closestIdx = 0;
-    var closestDx = Infinity;
+    var boundaryIdx = 0;
     for (var gi = 0; gi < rowItems.length; gi++) {
       var gMid = (rowItems[gi].left + rowItems[gi].right) / 2;
-      var gDx = Math.abs(clientX - gMid);
-      if (gDx < closestDx) {
-        closestDx = gDx;
-        closestIdx = gi;
+      if (clientX >= gMid) {
+        boundaryIdx = gi + 1;
+      } else {
+        break;
       }
     }
-    if (clientX > rowRight) closestIdx = rowItems.length;
-    var glyphFrac = Math.max(0, Math.min(1, closestIdx / rowItems.length));
-    return rowItems.length >= 4 ? (glyphFrac * 0.55 + spatialFrac * 0.45) : spatialFrac;
+    var glyphFrac = Math.max(0, Math.min(1, boundaryIdx / rowItems.length));
+    if (rowItems.length === 1) return boundaryIdx;
+    return rowItems.length >= 3 ? (glyphFrac * 0.75 + spatialFrac * 0.25) : glyphFrac;
   };
 
   if (typeof pageIdx === 'number' && TypstWasmBridge.svgAnchorPoints && TypstWasmBridge.svgAnchorPoints.length > 0 && svgRect.width > 0 && svgRect.height > 0) {
@@ -863,12 +861,27 @@ TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, seg
   if (e < s) { var tmp = s; s = e; e = tmp; }
   if (e === s) return s;
 
+  var mapS = s;
+  var mapE = e;
+  if (typeof pageIdx !== 'number' && el && el.getAttribute) {
+    var innerS = parseInt(el.getAttribute('data-inner-start'), 10);
+    var innerE = parseInt(el.getAttribute('data-inner-end'), 10);
+    if (!isNaN(innerS) && !isNaN(innerE) && innerS >= s && innerE <= e && innerE >= innerS) {
+      mapS = innerS;
+      mapE = innerE;
+      if (rawSource && rawSource[mapS] === ' ' && rawSource[mapE - 1] === ' ' && mapE - mapS >= 2) {
+        mapS += 1;
+        mapE -= 1;
+      }
+    }
+  }
+
   try {
     var svgEl = el && el.tagName && el.tagName.toLowerCase() === 'svg'
       ? el
       : (el && el.querySelector ? el.querySelector('svg') : null);
     if (svgEl) {
-      var svgMapped = this.mapRenderedSvgClickToSource(svgEl, s, e, clientX, clientY, rawSource, pageIdx);
+      var svgMapped = this.mapRenderedSvgClickToSource(svgEl, mapS, mapE, clientX, clientY, rawSource, pageIdx);
       if (typeof svgMapped === 'number' && !isNaN(svgMapped)) {
         return svgMapped;
       }
@@ -886,16 +899,16 @@ TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, seg
 
   try {
     var rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-    if (!rect || (rect.width <= 0 && rect.height <= 0)) return s;
+    if (!rect || (rect.width <= 0 && rect.height <= 0)) return mapS;
     var fx = rect.width > 0 ? (clientX - rect.left) / rect.width : 0;
     var fy = rect.height > 0 ? (clientY - rect.top) / rect.height : 0;
     fx = Math.max(0, Math.min(1, fx));
     fy = Math.max(0, Math.min(1, fy));
     var frac = rect.height > rect.width * 1.5 ? (fy * 0.6 + fx * 0.4) : fx;
-    return Math.max(s, Math.min(e, Math.round(s + frac * (e - s))));
+    return Math.max(mapS, Math.min(mapE, Math.round(mapS + frac * (mapE - mapS))));
   } catch (err2) {
     console.error('mapClickInsidePillToSource bounding-rect fallback error:', err2);
-    return s;
+    return mapS;
   }
 };
 

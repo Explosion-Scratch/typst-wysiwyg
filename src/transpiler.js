@@ -132,27 +132,39 @@ var TypstBidirectionalTranspiler = {
       healed: healedParen || healedBracket
     };
   },
-  matchControlFlowAt: function(src, pos, rangeEnd) {
+  matchControlFlowAt: function(src, pos, rangeEnd, allowIncompleteLine) {
     var limit = rangeEnd !== undefined ? rangeEnd : src.length;
     if (src[pos] !== '#') return null;
+
+    var lineEnd = src.indexOf('\n', pos);
+    if (lineEnd === -1 || lineEnd > limit) lineEnd = limit;
 
     // 1. #{ ... } or #( ... )
     if (src[pos + 1] === '{' || src[pos + 1] === '(') {
       var openCh = src[pos + 1];
       var closeCh = openCh === '{' ? '}' : ')';
       var endIdx = this.findBalancedClose(src, pos + 1, openCh, closeCh, limit);
-      var healed = endIdx === -1;
-      var callEnd = healed ? limit : endIdx + 1;
+      if (endIdx === -1) {
+        if (!allowIncompleteLine) return null;
+        return {
+          fnName: openCh === '{' ? 'code' : 'expr',
+          callStart: pos,
+          callEnd: lineEnd,
+          healed: true,
+          incomplete: true
+        };
+      }
       return {
         fnName: openCh === '{' ? 'code' : 'expr',
         callStart: pos,
-        callEnd: callEnd,
-        healed: healed
+        callEnd: endIdx + 1,
+        healed: false,
+        incomplete: false
       };
     }
 
     // 2. #if / #for / #while
-    var kwMatch = src.slice(pos, limit).match(/^#(if|for|while)\b/);
+    var kwMatch = src.slice(pos, limit).match(/^#(if|for|while)(?=\s|$)/);
     if (!kwMatch) return null;
     var kw = kwMatch[1];
 
@@ -189,16 +201,34 @@ var TypstBidirectionalTranspiler = {
     };
 
     var cur = pos + kwMatch[0].length;
-    var anyHealed = false;
+    var anyIncomplete = false;
 
     while (cur < limit) {
       var bodyOpen = scanHeaderToBody(cur);
-      if (bodyOpen === -1) return null;
+      if (bodyOpen === -1) {
+        if (cur === pos + kwMatch[0].length && allowIncompleteLine) {
+          return {
+            fnName: kw,
+            callStart: pos,
+            callEnd: lineEnd,
+            healed: true,
+            incomplete: true
+          };
+        }
+        return null;
+      }
       var openB = src[bodyOpen];
       var closeB = openB === '[' ? ']' : '}';
       var bodyClose = this.findBalancedClose(src, bodyOpen, openB, closeB, limit);
       if (bodyClose === -1) {
-        return { fnName: kw, callStart: pos, callEnd: limit, healed: true };
+        if (!allowIncompleteLine) return null;
+        return {
+          fnName: kw,
+          callStart: pos,
+          callEnd: lineEnd,
+          healed: true,
+          incomplete: true
+        };
       }
       cur = bodyClose + 1;
 
@@ -217,10 +247,10 @@ var TypstBidirectionalTranspiler = {
         look++;
       }
 
-      if (src.slice(look, limit).match(/^else\b/)) {
+      if (src.slice(look, limit).match(/^else(?=\s|$|\[|\{)/)) {
         cur = look + 4;
         while (cur < limit && (src[cur] === ' ' || src[cur] === '\t')) cur++;
-        if (src.slice(cur, limit).match(/^if\b/)) {
+        if (src.slice(cur, limit).match(/^if(?=\s|$)/)) {
           cur += 2;
           continue;
         }
@@ -229,9 +259,12 @@ var TypstBidirectionalTranspiler = {
           var eClose = eOpen === '[' ? ']' : '}';
           var eEnd = this.findBalancedClose(src, cur, eOpen, eClose, limit);
           if (eEnd === -1) {
-            return { fnName: kw, callStart: pos, callEnd: limit, healed: true };
+            if (!allowIncompleteLine) return { fnName: kw, callStart: pos, callEnd: bodyClose + 1, healed: false, incomplete: false };
+            return { fnName: kw, callStart: pos, callEnd: lineEnd, healed: true, incomplete: true };
           }
           cur = eEnd + 1;
+        } else if (allowIncompleteLine) {
+          return { fnName: kw, callStart: pos, callEnd: lineEnd, healed: true, incomplete: true };
         }
       }
       break;
@@ -241,7 +274,8 @@ var TypstBidirectionalTranspiler = {
       fnName: kw,
       callStart: pos,
       callEnd: cur,
-      healed: anyHealed
+      healed: anyIncomplete,
+      incomplete: anyIncomplete
     };
   },
 
@@ -524,7 +558,7 @@ var TypstBidirectionalTranspiler = {
           pos = stmtEnd < rangeEnd && src[stmtEnd] === '\n' ? stmtEnd + 1 : stmtEnd;
           continue;
         }
-        var ctrlFlow = this.matchControlFlowAt(src, contentPos, rangeEnd);
+        var ctrlFlow = this.matchControlFlowAt(src, contentPos, rangeEnd, false);
         if (ctrlFlow) {
           var afterCtrlNl = src.indexOf('\n', ctrlFlow.callEnd);
           var ctrlLineEnd = (afterCtrlNl === -1 || afterCtrlNl > rangeEnd) ? rangeEnd : afterCtrlNl;
@@ -994,14 +1028,17 @@ var TypstBidirectionalTranspiler = {
       }
 
       if (ch === '#') {
-        var inlineCtrl = this.matchControlFlowAt(src, i, end);
+        var inlineCtrl = this.matchControlFlowAt(src, i, end, true);
         if (inlineCtrl && inlineCtrl.callEnd <= end) {
           flushPlain(i);
           var ctrlConsumedEnd = inlineCtrl.callEnd;
-          if (ctrlConsumedEnd < end && src[ctrlConsumedEnd] === ';') ctrlConsumedEnd++;
+          if (!inlineCtrl.incomplete && ctrlConsumedEnd < end && src[ctrlConsumedEnd] === ';') {
+            ctrlConsumedEnd++;
+          }
           tokens.push({
             type: 'inline-script',
             rawCode: src.slice(i, inlineCtrl.callEnd),
+            incomplete: Boolean(inlineCtrl.incomplete),
             start: i,
             end: ctrlConsumedEnd
           });

@@ -1,16 +1,10 @@
-// *************************************************************************/
-// Extracted from new.html lines 2168-2311.
-
-/*************************************************************************
- * 1. CENTRALIZED CONFIGURATION & DEFAULTS (EditorConfig & EditorDefaults)
- *************************************************************************/
 var EditorConfig = {
   cdn: {
     universeIndexUrl: 'https://packages.typst.org/preview/index.json'
   },
   page: {
-    widthPx: 793.7,   // A4 width at 96dpi (210mm) — updated dynamically from Typst SVG viewBox
-    heightPx: 1122.5, // A4 height at 96dpi (297mm)
+    widthPx: 793.7,
+    heightPx: 1122.5,
     ptPerPx: 72 / 96,
     paddingV: 72,
     paddingH: 84,
@@ -19,7 +13,7 @@ var EditorConfig = {
     zoomMax: 2.0,
     zoomStep: 0.1,
     workspaceGutter: 32,
-    sidebarWidthPx: 184,
+    sidebarWidthPx: 252,
     pngExportScale: 2
   },
   overlays: {
@@ -41,6 +35,7 @@ var EditorConfig = {
   },
   timing: {
     wasmCompileDebounceMs: 35,
+    fastDiagDebounceMs: 420,
     repeatCompileDebounceMs: 120,
     spinnerShowDelayMs: 50,
     snippetBatchMs: 16,
@@ -98,6 +93,10 @@ var EditorDefaults = {
     underline: 'text',
     strike: 'text',
     highlight: 'highlighted text',
+    superscript: '2',
+    subscript: 'i',
+    smallcaps: 'Small Caps',
+    link: '#link("https://typst.app")[Typst]',
     centerBlock: 'Centered content',
     rectBlock: 'Callout content',
     quoteBlock: 'Quoted passage',
@@ -134,9 +133,9 @@ var EditorDefaults = {
     '',
     '$ "OPT"(i, w) = max("OPT"(i - 1, w), v_i + "OPT"(i - 1, w - w_i)) $',
     '',
-    '== Divide-and-Conquer Pseudocode (`lovelace`)',
-    '- Toggle `#let double-space = true` in the preamble above to dynamically update document paragraph spacing.',
-    '- Double-click inside any code block or paragraph to select a word; use `Option+Arrow` and `Cmd+Arrow` to navigate.',
+    '== Divide-and-Conquer Pseudocode',
+    '- Base cases are evaluated in constant time before merging subproblems.',
+    '- Recurrence bounds assume balanced binary partitioning across markers.',
     '',
     '#pseudocode-list[',
     '+ $"bikepath"(M_m, M_e)$:',
@@ -148,7 +147,7 @@ var EditorDefaults = {
     '  + return whichever of $A$, $B$ has the largest decline',
     ']',
     '',
-    '== Responsive State Transition Graph (`fletcher`)',
+    '== State Transition Graph',
     '#layout(size => {',
     '  let body = diagram(',
     '    edge-stroke: 1pt,',
@@ -181,7 +180,7 @@ var EditorDefaults = {
     '#table(columns: 3, [Algorithm], [Recurrence], [Time Bound], [Divide & Conquer], [$T(n) = 2 T(n / 2) + O(n)$], [$O(n log n)$], [Knapsack DP], [$optv(1) = v_1$], [$O(n W)$])',
     '',
     '#rect(fill: rgb("#f0fdf4"), stroke: 1pt + col, inset: 10pt, radius: 5pt)[',
-    '  *Real Typst Rendering*: Equations, `#layout(...)` diagrams, `#pseudocode-list`, and document layout rules compile directly through the Typst WASM engine.',
+    '  *Summary*: Optimal substructure holds across both divide-and-conquer and value-indexed formulations.',
     ']'
   ].join('\n')
 };

@@ -158,7 +158,8 @@ export function createTinymistClient(worker, options = {}) {
         const respond = (result) => {
           worker.postMessage({ jsonrpc: '2.0', id: msg.id, result });
         };
-        handleServerRequest(msg.method, msg.params, respond);
+        handleServerRequest(msg.method, paramsSafe(msg), respond);
+        function paramsSafe(m) { return m.params; }
       } else {
         emitNotification(msg.method, msg.params);
       }
@@ -236,6 +237,9 @@ export function createTinymistClient(worker, options = {}) {
               documentationFormat: ['markdown', 'plaintext'],
               parameterInformation: { labelOffsetSupport: true },
             },
+          },
+          definition: {
+            linkSupport: false,
           },
           colorProvider: {},
           documentSymbol: {

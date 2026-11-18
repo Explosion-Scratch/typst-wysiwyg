@@ -3,6 +3,7 @@ import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_w
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
 import { EditorConfig, showToast } from './config.js';
 import { TypstVFS } from './vfs.js';
+import { positionToOffset } from './tinymist/client.js';
 
 if (typeof window !== 'undefined') {
   window.$typst = $typst;
@@ -12,10 +13,202 @@ function pxToPt(px) {
   return +(px * EditorConfig.page.ptPerPx).toFixed(2);
 }
 
+function normalizeTextFileName(rawPath) {
+  var p = String(rawPath || '').replace(/^\/+/, '');
+  return p || (TypstVFS.activeFile || EditorConfig.files.defaultMain);
+}
+
+function explainDiagnostic(message) {
+  var m = String(message || '').toLowerCase();
+  if (/unknown variable/.test(m)) {
+    return 'This identifier is not defined in the current scope. Check spelling or declare it with #let.';
+  }
+  if (/unknown field|does not have field/.test(m)) {
+    return 'This module or object does not expose the requested field or method.';
+  }
+  if (/unexpected argument|unknown argument/.test(m)) {
+    return 'A named or positional argument is not accepted by this function.';
+  }
+  if (/missing argument/.test(m)) {
+    return 'A required argument is missing from this function call.';
+  }
+  if (/unclosed|expected .*, found|unexpected end of/.test(m)) {
+    return 'Check for a missing closing bracket ], parenthesis ), brace }, quote ", or math delimiter $.';
+  }
+  if (/expected .*, found/.test(m)) {
+    return 'Syntax or type mismatch at this expression.';
+  }
+  if (/cannot apply|cannot add|cannot multiply|mismatched types/.test(m)) {
+    return 'The operand types cannot be combined with this operator.';
+  }
+  if (/file not found|failed to load|package/.test(m)) {
+    return 'Referenced file or package could not be resolved in the workspace or registry.';
+  }
+  if (/maximum show rule depth/.test(m)) {
+    return 'Recursive #show or function expansion exceeded Typst depth limits.';
+  }
+  return 'Typst compiler reported an issue at this location.';
+}
+
+function parseTypstRangeString(rangeStr, rawSource) {
+  var s = String(rangeStr || '').trim();
+  if (!s) return { line: 0, character: 0, endLine: 0, endCharacter: 0, offset: 0, endOffset: 0 };
+
+  var m = s.match(/^(\d+):(\d+)(?:-(\d+):(\d+))?$/);
+  if (!m) return { line: 0, character: 0, endLine: 0, endCharacter: 0, offset: 0, endOffset: 0 };
+
+  var startLine = Math.max(0, parseInt(m[1], 10));
+  var startChar = Math.max(0, parseInt(m[2], 10) - 1);
+  var endLine = m[3] !== undefined ? Math.max(0, parseInt(m[3], 10)) : startLine;
+  var endChar = m[4] !== undefined ? Math.max(0, parseInt(m[4], 10) - 1) : startChar;
+
+  var offset = rawSource ? positionToOffset(rawSource, { line: startLine, character: startChar }) : 0;
+  var endOffset = rawSource ? positionToOffset(rawSource, { line: endLine, character: endChar }) : offset;
+  return {
+    line: startLine,
+    character: startChar,
+    endLine: endLine,
+    endCharacter: endChar,
+    offset: offset,
+    endOffset: Math.max(offset, endOffset),
+  };
+}
+
+function parseDiagnosticString(rawStr, rawSource) {
+  var txt = String(rawStr || '').trim();
+  if (!txt) {
+    return {
+      severity: 'error',
+      source: 'typst',
+      file: TypstVFS.activeFile || EditorConfig.files.defaultMain,
+      line: 0,
+      character: 0,
+      offset: 0,
+      endOffset: 0,
+      message: 'Compilation failed',
+      hint: explainDiagnostic('Compilation failed'),
+    };
+  }
+
+  var sdMsgMatch = txt.match(/SourceDiagnostic\s*\{[\s\S]*?message:\s*"((?:\\.|[^"\\])*)"/);
+  if (sdMsgMatch) {
+    var cleanMsg = sdMsgMatch[1].replace(/\\"/g, '"').replace(/\\n/g, ' ').trim();
+    var sevM = txt.match(/severity:\s*(Error|Warning|Info|Hint)/i);
+    var hintsM = txt.match(/hints:\s*\[\s*"((?:\\.|[^"\\])*)"/);
+    var rangeM = txt.match(/range:\s*"(\d+:\d+(?:-\d+:\d+)?)"/);
+    var pos = parseTypstRangeString(rangeM ? rangeM[1] : '', rawSource);
+    return {
+      severity: sevM ? sevM[1].toLowerCase() : 'error',
+      source: 'typst',
+      file: TypstVFS.activeFile || EditorConfig.files.defaultMain,
+      line: pos.line,
+      character: pos.character,
+      offset: pos.offset,
+      endOffset: pos.endOffset,
+      message: cleanMsg,
+      hint: hintsM ? hintsM[1].replace(/\\"/g, '"') : explainDiagnostic(cleanMsg),
+    };
+  }
+
+  var unixM = txt.match(/^([^:\n]+):(\d+:\d+(?:-\d+:\d+)?):\s*(error|warning|info|hint)\s*:\s*([\s\S]+)$/i);
+  if (unixM) {
+    var uPos = parseTypstRangeString(unixM[2], rawSource);
+    var uMsg = unixM[4].trim();
+    return {
+      severity: unixM[3].toLowerCase(),
+      source: 'typst',
+      file: normalizeTextFileName(unixM[1]),
+      line: uPos.line,
+      character: uPos.character,
+      offset: uPos.offset,
+      endOffset: uPos.endOffset,
+      message: uMsg,
+      hint: explainDiagnostic(uMsg),
+    };
+  }
+
+  var stripped = txt.replace(/^Error:\s*/i, '').trim();
+  return {
+    severity: 'error',
+    source: 'typst',
+    file: TypstVFS.activeFile || EditorConfig.files.defaultMain,
+    line: 0,
+    character: 0,
+    offset: 0,
+    endOffset: 0,
+    message: stripped,
+    hint: explainDiagnostic(stripped),
+  };
+}
+
+function normalizeDiagnosticItem(item, rawSource, activeFile) {
+  if (!item) return null;
+  if (typeof item === 'string') {
+    return parseDiagnosticString(item, rawSource);
+  }
+  if (typeof item === 'object') {
+    if (typeof item.message === 'string' && /SourceDiagnostic\s*\{/.test(item.message)) {
+      return parseDiagnosticString(item.message, rawSource);
+    }
+    var file = item.path ? normalizeTextFileName(item.path) : (activeFile || EditorConfig.files.defaultMain);
+    var sev = String(item.severity || 'error').toLowerCase();
+    var pos = { line: 0, character: 0, offset: 0, endOffset: 0 };
+
+    if (typeof item.range === 'string') {
+      var targetSrc = (TypstVFS.getFile(file)?.content) || rawSource;
+      pos = parseTypstRangeString(item.range, targetSrc);
+    } else if (item.range && item.range.start) {
+      var lSrc = (TypstVFS.getFile(file)?.content) || rawSource;
+      pos.line = item.range.start.line || 0;
+      pos.character = item.range.start.character || 0;
+      pos.offset = lSrc ? positionToOffset(lSrc, item.range.start) : 0;
+      pos.endOffset = lSrc && item.range.end ? positionToOffset(lSrc, item.range.end) : pos.offset;
+    }
+
+    var cleanMsg = item.message
+      ? String(item.message).replace(/^Error:\s*/i, '').trim()
+      : 'Compilation error';
+    if (/^\[object Object\]$/.test(cleanMsg)) {
+      cleanMsg = 'Typst compilation error';
+    }
+    var rawHint = Array.isArray(item.hints) && item.hints.length > 0 ? String(item.hints[0]) : '';
+    return {
+      severity: sev,
+      source: item.source || (item.package ? item.package : 'typst'),
+      file: file,
+      line: pos.line,
+      character: pos.character,
+      offset: pos.offset,
+      endOffset: Math.max(pos.offset, pos.endOffset || pos.offset),
+      message: cleanMsg,
+      hint: rawHint || explainDiagnostic(cleanMsg),
+    };
+  }
+  return parseDiagnosticString(String(item), rawSource);
+}
+
+function normalizeDiagnosticError(err, rawSource, activeFile) {
+  if (Array.isArray(err)) {
+    return err
+      .map(function(e) { return normalizeDiagnosticItem(e, rawSource, activeFile); })
+      .filter(Boolean);
+  }
+  if (err && Array.isArray(err.diagnostics)) {
+    return err.diagnostics
+      .map(function(e) { return normalizeDiagnosticItem(e, rawSource, activeFile); })
+      .filter(Boolean);
+  }
+  var parsed = normalizeDiagnosticItem(err, rawSource, activeFile);
+  return parsed ? [parsed] : [];
+}
+
 var TypstWasmBridge = {
   ready: false,
   initializing: false,
   compilerVersion: null,
+  fastCompileMode: true,
+  incrementalEnabled: true,
+
   snippetSvgCache: {},
   snippetErrorCache: {},
   lastGoodSlotSvg: {},
@@ -33,13 +226,24 @@ var TypstWasmBridge = {
   fullSvg: '',
   naturalPageBreakOffsets: [],
   pageStartOffsets: [0],
+  svgAnchorPoints: [],
+  _probeCacheKey: null,
+  _probeCacheVal: null,
+
   diagnostics: [],
   lspDiagnostics: [],
   lastCompileMs: 0,
   isCompiling: false,
   _spinnerTimer: null,
+  _compileTimer: null,
+  _fullDiagTimer: null,
   _lastCompiledSource: null,
+  _lastCompiledFile: null,
+  _compileCount: 0,
+  _incrSupported: true,
+  _renderSessionSupported: true,
   onUpdateCallback: null,
+  onDiagnosticsChangeCallback: null,
 
   spinnerSvg:
     '<svg class="wasm-spinner" viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="42 18"/></svg>',
@@ -108,23 +312,102 @@ var TypstWasmBridge = {
         fireReady();
       } catch (err) {
         self.initializing = false;
-        var errMsg = err?.message || String(err);
+        var errList = normalizeDiagnosticError(err, '', TypstVFS.activeFile);
         console.error('Typst WASM initialization failed:', err);
-        self.diagnostics = [{ severity: 'error', source: 'typst-wasm', message: 'Init failed: ' + errMsg }];
+        self.diagnostics = errList.length ? errList : [{
+          severity: 'error',
+          source: 'typst-wasm',
+          file: TypstVFS.activeFile || EditorConfig.files.defaultMain,
+          line: 0,
+          character: 0,
+          offset: 0,
+          endOffset: 0,
+          message: 'Compiler failed to initialize',
+          hint: explainDiagnostic('failed to load'),
+        }];
         self.updateBadgeStatus(false);
-        showToast('Typst WASM failed to initialize: ' + errMsg);
+        showToast('Typst compiler initialization failed');
       }
     })();
   },
 
+  resetForFileSwitch: function() {
+    clearTimeout(this._compileTimer);
+    clearTimeout(this._fullDiagTimer);
+    clearTimeout(this._spinnerTimer);
+    this.isCompiling = false;
+    this.lastGoodSlotSvg = {};
+    this.slotErrors = {};
+    this.pageSvgs = [];
+    this.pageCount = 1;
+    this.fullSvg = '';
+    this.naturalPageBreakOffsets = [];
+    this.pageStartOffsets = [0];
+    this.svgAnchorPoints = [];
+    this._probeCacheKey = null;
+    this._probeCacheVal = null;
+    this.diagnostics = [];
+    this._lastCompiledSource = null;
+    this._lastCompiledFile = null;
+    this.updateBadgeStatus(false);
+
+    if (this.ready) {
+      this._enqueueWasm(async function() {
+        try {
+          var compiler = await $typst.getCompiler();
+          if (compiler && typeof compiler.reset === 'function') {
+            await compiler.reset();
+            TypstVFS._syncedSignatures = {};
+          }
+        } catch (e) {
+          console.warn('Compiler reset on file switch skipped:', e);
+        }
+      });
+    }
+  },
+
+  setFastCompileMode: function(enabled) {
+    this.fastCompileMode = Boolean(enabled);
+  },
+
   setLspDiagnostics: function(diags) {
-    this.lspDiagnostics = Array.isArray(diags) ? diags : [];
+    var active = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+    var list = Array.isArray(diags) ? diags : [];
+    this.lspDiagnostics = list.map(function(d) {
+      var parsed = normalizeDiagnosticItem(d, TypstVFS.getFile(active)?.content || '', active);
+      return parsed;
+    }).filter(Boolean);
     this.updateBadgeStatus(this.isCompiling);
+    if (this.onDiagnosticsChangeCallback) this.onDiagnosticsChangeCallback();
   },
 
   getAllDiagnostics: function() {
-    if (this.diagnostics.length > 0) return this.diagnostics;
-    return this.lspDiagnostics;
+    var active = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+    var combined = [];
+    var seen = new Set();
+
+    var pushUnique = function(d) {
+      if (!d || !d.message) return;
+      var k = (d.file || active) + ':' + d.line + ':' + d.character + ':' + d.message;
+      if (!seen.has(k)) {
+        seen.add(k);
+        combined.push(d);
+      }
+    };
+
+    for (var i = 0; i < this.diagnostics.length; i++) pushUnique(this.diagnostics[i]);
+
+    var slotKeys = Object.keys(this.slotErrors);
+    for (var s = 0; s < slotKeys.length; s++) {
+      var sErr = this.slotErrors[slotKeys[s]];
+      if (sErr) pushUnique(sErr);
+    }
+
+    if (this.diagnostics.length === 0) {
+      for (var j = 0; j < this.lspDiagnostics.length; j++) pushUnique(this.lspDiagnostics[j]);
+    }
+
+    return combined;
   },
 
   getPageSvgs: function() {
@@ -132,7 +415,6 @@ var TypstWasmBridge = {
     return this.fullSvg ? [this.fullSvg] : [];
   },
 
-  // Extracts top-level #import, #let, #set, #show statements; filters unused package imports for math snippets
   extractPreambleLines: function(rawSource, snippetCode, mode) {
     var statements = [];
     var i = 0;
@@ -230,12 +512,13 @@ var TypstWasmBridge = {
     });
   },
 
-  getSnippetRenderState: function(snippetCode, rawSource, kind, slotKey, fnName) {
+  getSnippetRenderState: function(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset) {
     var mode = kind || 'inline-math';
+    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
     var preamble = this.extractPreambleLines(rawSource, snippetCode, mode);
-    var cacheKey = mode + ':' + preamble + '\n---\n' + snippetCode;
-    var sKey = slotKey || (mode + ':' + (fnName || 'snippet'));
-    var fKey = mode + ':' + (fnName || '');
+    var cacheKey = activeFile + ':' + mode + ':' + preamble + '\n---\n' + snippetCode;
+    var sKey = activeFile + ':' + (slotKey || (mode + ':' + (fnName || 'snippet')));
+    var fKey = activeFile + ':' + mode + ':' + (fnName || '');
 
     if (this.snippetSvgCache[cacheKey]) {
       var goodSvg = this.snippetSvgCache[cacheKey];
@@ -269,6 +552,8 @@ var TypstWasmBridge = {
       mode: mode,
       preamble: preamble,
       snippetCode: snippetCode,
+      activeFile: activeFile,
+      blockStartOffset: typeof blockStartOffset === 'number' ? blockStartOffset : 0,
     });
     this._scheduleSnippetFlush();
 
@@ -306,7 +591,8 @@ var TypstWasmBridge = {
               '#set page(width: auto, height: auto, margin: (x: 1.5pt, y: 1.5pt), fill: none)\n#set text(size: 11pt)\n';
           }
 
-          var fullSnippet = pageSetup + item.preamble + '\n' + item.snippetCode;
+          var headerPrefix = pageSetup + item.preamble + '\n';
+          var fullSnippet = headerPrefix + item.snippetCode;
           try {
             var svgStr = await $typst.svg({ mainContent: fullSnippet });
             delete self.pendingSnippets[item.cacheKey];
@@ -321,21 +607,47 @@ var TypstWasmBridge = {
             }
           } catch (err) {
             delete self.pendingSnippets[item.cacheKey];
-            var errMsg = err?.message ? err.message : String(err || 'Typst compile error');
-            self.snippetErrorCache[item.cacheKey] = errMsg;
-            self.slotErrors[item.sKey] = errMsg;
+            var parsedList = normalizeDiagnosticError(err, fullSnippet, item.activeFile);
+            var parsedErr = parsedList[0] || {
+              severity: 'error',
+              source: 'typst',
+              file: item.activeFile,
+              line: 0,
+              character: 0,
+              offset: item.blockStartOffset,
+              endOffset: item.blockStartOffset,
+              message: 'Render error in #' + (item.fnName || 'snippet'),
+              hint: explainDiagnostic(''),
+            };
+            var headerLen = headerPrefix.length;
+            var docOffset = item.blockStartOffset;
+            if (parsedErr.offset >= headerLen) {
+              docOffset = item.blockStartOffset + (parsedErr.offset - headerLen);
+            }
+            var docEntry = TypstVFS.getFile(item.activeFile);
+            var docText = docEntry ? docEntry.content : '';
+            var docLinesBefore = docText ? docText.slice(0, docOffset).split('\n') : [''];
+            parsedErr.offset = docOffset;
+            parsedErr.endOffset = docOffset;
+            parsedErr.line = Math.max(0, docLinesBefore.length - 1);
+            parsedErr.character = docLinesBefore[docLinesBefore.length - 1].length;
+
+            self.snippetErrorCache[item.cacheKey] = parsedErr;
+            self.slotErrors[item.sKey] = parsedErr;
             anyUpdated = true;
           }
         }
-        if (anyUpdated && self.onUpdateCallback) {
-          self.onUpdateCallback();
+        if (anyUpdated) {
+          self.updateBadgeStatus(self.isCompiling);
+          if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
+          if (self.onUpdateCallback) self.onUpdateCallback();
         }
       });
     }, EditorConfig.timing.snippetBatchMs);
   },
 
-  getSnippetSvg: function(snippetCode, rawSource, kind, slotKey, fnName) {
-    return this.getSnippetRenderState(snippetCode, rawSource, kind, slotKey, fnName).svg;
+  getSnippetSvg: function(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset) {
+    return this.getSnippetRenderState(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset).svg;
   },
 
   extractPagesFromFullSvg: function(svgStr) {
@@ -420,14 +732,17 @@ var TypstWasmBridge = {
     }
   },
 
-  // Queries real Typst compiler for exact offsets where regular Typst naturally breaks pages (excluding explicit #pagebreak)
   detectNaturalPageBreaks: async function(rawSource, astNodes) {
-    if (!astNodes || astNodes.length === 0 || this.pageCount <= 1) {
-      return { naturalBreaks: [], pageStarts: [0] };
+    if (!astNodes || astNodes.length === 0) {
+      return { naturalBreaks: [], pageStarts: [0], anchors: [] };
     }
+    var cacheKey = (TypstVFS.activeFile || '') + ':' + rawSource;
+    if (this._probeCacheKey === cacheKey && this._probeCacheVal) {
+      return this._probeCacheVal;
+    }
+
     var explicitBreaks = [];
-    var probeParts = [];
-    var lastPos = 0;
+    var probeOffsets = [];
 
     for (var i = 0; i < astNodes.length; i++) {
       var n = astNodes[i];
@@ -444,11 +759,49 @@ var TypstWasmBridge = {
       ) {
         continue;
       }
+      if (n.type === 'heading' || n.type === 'list-item') {
+        if (n.markerEnd !== undefined && n.markerEnd <= n.end) {
+          probeOffsets.push(n.markerEnd);
+        }
+        continue;
+      }
+      if (n.type === 'paragraph') {
+        var pStart = n.start;
+        probeOffsets.push(pStart);
+        if (n.end - pStart > 110) {
+          var step = 90;
+          var cursor = pStart + step;
+          while (cursor < n.end - 30) {
+            var sp = rawSource.indexOf(' ', cursor);
+            if (sp === -1 || sp >= n.end - 15) break;
+            var nextPos = sp + 1;
+            var prefixSlice = rawSource.slice(pStart, nextPos);
+            var dollarCount = (prefixSlice.match(/\$/g) || []).length;
+            var openBrk = (prefixSlice.match(/\[/g) || []).length - (prefixSlice.match(/\]/g) || []).length;
+            var openPar = (prefixSlice.match(/\(/g) || []).length - (prefixSlice.match(/\)/g) || []).length;
+            if (dollarCount % 2 === 0 && openBrk <= 0 && openPar <= 0 && /[a-zA-Z0-9]/.test(rawSource[nextPos] || '')) {
+              probeOffsets.push(nextPos);
+            }
+            cursor = sp + step;
+          }
+        }
+        continue;
+      }
+
       var insertAt = n.callStart !== undefined ? n.callStart : n.start;
-      if (insertAt < lastPos) continue;
-      probeParts.push(rawSource.slice(lastPos, insertAt));
-      probeParts.push('#context metadata((o: ' + insertAt + ', p: here().page())) <__pb>');
-      lastPos = insertAt;
+      probeOffsets.push(insertAt);
+    }
+
+    probeOffsets = Array.from(new Set(probeOffsets)).sort(function(a, b) { return a - b; });
+
+    var probeParts = [];
+    var lastPos = 0;
+    for (var pIdx = 0; pIdx < probeOffsets.length; pIdx++) {
+      var off = probeOffsets[pIdx];
+      if (off < lastPos || off > rawSource.length) continue;
+      probeParts.push(rawSource.slice(lastPos, off));
+      probeParts.push('#context metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt())) <__pb>');
+      lastPos = off;
     }
     probeParts.push(rawSource.slice(lastPos));
     var probeDoc = probeParts.join('');
@@ -465,6 +818,7 @@ var TypstWasmBridge = {
       var results = Array.isArray(queried) ? queried : (queried ? [queried] : []);
       var naturalBreaks = [];
       var pageStarts = [0];
+      var anchors = [];
       var lastPage = 1;
 
       for (var r = 0; r < results.length; r++) {
@@ -472,9 +826,13 @@ var TypstWasmBridge = {
         var val = entry && entry.value !== undefined ? entry.value : entry;
         var p = Number(val?.p || val?.page);
         var o = Number(val?.o ?? val?.offset);
+        var xPt = Number(val?.x ?? 0);
+        var yPt = Number(val?.y ?? 0);
         if (!p || isNaN(o)) continue;
+        anchors.push({ o: o, p: p, x: xPt, y: yPt });
         if (p > lastPage) {
-          var isExplicit = explicitBreaks.some(function(eb) { return eb <= o && eb >= (pageStarts[pageStarts.length - 1] || 0); });
+          var prevPageStart = pageStarts[pageStarts.length - 1] || 0;
+          var isExplicit = explicitBreaks.some(function(eb) { return eb <= o && eb >= prevPageStart; });
           if (!isExplicit) {
             naturalBreaks.push(o);
           }
@@ -482,18 +840,91 @@ var TypstWasmBridge = {
           lastPage = p;
         }
       }
-      return { naturalBreaks: naturalBreaks, pageStarts: pageStarts };
+      var resVal = { naturalBreaks: naturalBreaks, pageStarts: pageStarts, anchors: anchors };
+      this._probeCacheKey = cacheKey;
+      this._probeCacheVal = resVal;
+      return resVal;
     } catch (err) {
       console.warn('Typst natural page-break introspection failed:', err);
-      return { naturalBreaks: [], pageStarts: [0] };
+      return { naturalBreaks: [], pageStarts: [0], anchors: [] };
     }
   },
 
-  compileDocumentFull: function(rawSource, astNodes, cb) {
+  _compileVector: async function(compiler, mainPath, diagMode) {
+    if (this.incrementalEnabled && this._incrSupported && typeof compiler.withIncrementalServer === 'function') {
+      try {
+        return await compiler.withIncrementalServer(async function(incrServer) {
+          return await compiler.compile({
+            mainFilePath: mainPath,
+            format: 'vector',
+            diagnostics: diagMode,
+            incrementalServer: incrServer,
+          });
+        });
+      } catch (incrErr) {
+        if (incrErr && (Array.isArray(incrErr) || incrErr.diagnostics)) {
+          throw incrErr;
+        }
+        console.warn('IncrementalServer fallback to standard compile:', incrErr);
+        this._incrSupported = false;
+      }
+    }
+    return await compiler.compile({
+      mainFilePath: mainPath,
+      format: 'vector',
+      diagnostics: diagMode,
+    });
+  },
+
+  _renderVectorToSvg: async function(vectorData, mainPath) {
+    if (vectorData && this._renderSessionSupported && typeof $typst.getRenderer === 'function') {
+      try {
+        var renderer = await $typst.getRenderer();
+        if (renderer && typeof renderer.runWithSession === 'function') {
+          var svgOut = await renderer.runWithSession(async function(session) {
+            if (typeof session.manipulateData === 'function') {
+              await session.manipulateData({ action: 'reset', data: vectorData });
+            } else if (typeof renderer.manipulateData === 'function') {
+              await renderer.manipulateData(session, 'reset', vectorData);
+            }
+            if (typeof renderer.renderSvg === 'function') {
+              return await renderer.renderSvg({ format: 'vector', renderSession: session });
+            }
+            return null;
+          });
+          if (svgOut && svgOut.indexOf('<svg') !== -1) {
+            return svgOut;
+          }
+        }
+      } catch (sessErr) {
+        console.warn('Incremental RenderSession fallback to $typst.svg:', sessErr);
+        this._renderSessionSupported = false;
+      }
+    }
+    if (vectorData) {
+      try {
+        return await $typst.svg({ vectorData: vectorData });
+      } catch (vecSvgErr) {
+        console.warn('vectorData SVG render fallback to mainFilePath:', vecSvgErr);
+      }
+    }
+    return await $typst.svg({ mainFilePath: mainPath });
+  },
+
+  compileDocumentFull: function(rawSource, astNodes, cb, opts) {
     var self = this;
     if (!this.ready) return;
+    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+    var force = Boolean(opts && opts.force);
+
+    if (!force && this._lastCompiledSource === rawSource && this._lastCompiledFile === activeFile) {
+      if (cb) cb(null, this.fullSvg);
+      return;
+    }
 
     clearTimeout(this._compileTimer);
+    clearTimeout(this._fullDiagTimer);
+
     this._compileTimer = setTimeout(function() {
       clearTimeout(self._spinnerTimer);
       self._spinnerTimer = setTimeout(function() {
@@ -504,50 +935,48 @@ var TypstWasmBridge = {
       self._enqueueWasm(async function() {
         try {
           await TypstVFS.syncToTypstWasm($typst);
-          var mainPath = '/' + TypstVFS.normalizePath(TypstVFS.activeFile || EditorConfig.files.defaultMain);
+          var mainPath = '/' + TypstVFS.normalizePath(activeFile);
           var compiler = await $typst.getCompiler();
           if (compiler && typeof compiler.addSource === 'function') {
             await compiler.addSource(mainPath, rawSource);
           }
 
+          var immediateDiagMode = self.fastCompileMode ? 'none' : 'full';
           var tCompile0 = performance.now();
           var compiled = compiler && typeof compiler.compile === 'function'
-            ? await compiler.compile({ mainFilePath: mainPath, format: 'vector', diagnostics: 'full' })
+            ? await self._compileVector(compiler, mainPath, immediateDiagMode)
             : null;
           self.lastCompileMs = +(performance.now() - tCompile0).toFixed(1);
+          self._compileCount++;
+
+          if (self._compileCount % 25 === 0 && compiler && typeof compiler.evictCache === 'function') {
+            try {
+              await compiler.evictCache(30000);
+            } catch (_) {}
+          }
 
           var vectorData = compiled && compiled.result
             ? compiled.result
             : (compiled instanceof Uint8Array ? compiled : null);
-          var rawDiags = compiled && Array.isArray(compiled.diagnostics) ? compiled.diagnostics : [];
 
-          self.diagnostics = rawDiags.map(function(d) {
-            return {
-              severity: String(d.severity || 'error').toLowerCase(),
-              source: 'typst',
-              message: d.message || String(d),
-              range: d.range || null,
-            };
-          });
+          if (!self.fastCompileMode) {
+            var rawDiags = compiled && Array.isArray(compiled.diagnostics) ? compiled.diagnostics : [];
+            self.diagnostics = rawDiags
+              .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
+              .filter(Boolean);
+          }
 
           var svgStr = null;
-          if (vectorData) {
-            try {
-              svgStr = await $typst.svg({ vectorData: vectorData });
-            } catch (vecSvgErr) {
-              console.warn('vectorData SVG render fallback to mainFilePath:', vecSvgErr);
-              svgStr = await $typst.svg({ mainFilePath: mainPath });
-            }
-          } else if (self.diagnostics.length === 0) {
-            var tFallback0 = performance.now();
-            svgStr = await $typst.svg({ mainFilePath: mainPath });
-            self.lastCompileMs = +(performance.now() - tFallback0).toFixed(1);
+          if (vectorData || (!self.fastCompileMode && self.diagnostics.length === 0)) {
+            svgStr = await self._renderVectorToSvg(vectorData, mainPath);
           }
 
           clearTimeout(self._spinnerTimer);
           self.isCompiling = false;
 
           if (svgStr && svgStr.indexOf('<svg') !== -1) {
+            self._lastCompiledSource = rawSource;
+            self._lastCompiledFile = activeFile;
             self.fullSvg = svgStr;
             var extractedPages = self.extractPagesFromFullSvg(svgStr);
             self.pageSvgs = extractedPages;
@@ -560,29 +989,68 @@ var TypstWasmBridge = {
               EditorConfig.page.heightPx = +(self.pageHeightPt / EditorConfig.page.ptPerPx).toFixed(1);
             }
 
-            if (self.pageCount > 1 && astNodes) {
+            if (!self.fastCompileMode && astNodes) {
               var breakInfo = await self.detectNaturalPageBreaks(rawSource, astNodes);
               self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
               self.pageStartOffsets = breakInfo.pageStarts;
-            } else {
-              self.naturalPageBreakOffsets = [];
-              self.pageStartOffsets = [0];
+              self.svgAnchorPoints = breakInfo.anchors || [];
             }
           }
 
           self.updateBadgeStatus(false);
+          if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
           if (cb) cb(null, svgStr);
+
+          if (self.fastCompileMode) {
+            self._scheduleDeferredDiagnosticsAndProbes(rawSource, astNodes, activeFile, cb);
+          }
         } catch (err) {
           clearTimeout(self._spinnerTimer);
           self.isCompiling = false;
-          var msg = err?.message ? err.message : String(err);
-          console.error('Typst WASM compile error:', err);
-          self.diagnostics = [{ severity: 'error', source: 'typst', message: msg }];
+          self.diagnostics = normalizeDiagnosticError(err, rawSource, activeFile);
           self.updateBadgeStatus(false);
+          if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
           if (cb) cb(err, null);
         }
       });
     }, EditorConfig.timing.wasmCompileDebounceMs);
+  },
+
+  _scheduleDeferredDiagnosticsAndProbes: function(rawSource, astNodes, activeFile, cb) {
+    var self = this;
+    clearTimeout(this._fullDiagTimer);
+    this._fullDiagTimer = setTimeout(function() {
+      if ((TypstVFS.activeFile || EditorConfig.files.defaultMain) !== activeFile) return;
+      self._enqueueWasm(async function() {
+        try {
+          var mainPath = '/' + TypstVFS.normalizePath(activeFile);
+          var compiler = await $typst.getCompiler();
+          if (!compiler || typeof compiler.compile !== 'function') return;
+
+          var compiledFull = await self._compileVector(compiler, mainPath, 'full');
+          var rawDiags = compiledFull && Array.isArray(compiledFull.diagnostics) ? compiledFull.diagnostics : [];
+          self.diagnostics = rawDiags
+            .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
+            .filter(Boolean);
+
+          if (astNodes) {
+            var breakInfo = await self.detectNaturalPageBreaks(rawSource, astNodes);
+            self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
+            self.pageStartOffsets = breakInfo.pageStarts;
+            self.svgAnchorPoints = breakInfo.anchors || [];
+          }
+
+          self.updateBadgeStatus(false);
+          if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
+          if (cb) cb(null, self.fullSvg);
+        } catch (err) {
+          self.diagnostics = normalizeDiagnosticError(err, rawSource, activeFile);
+          self.updateBadgeStatus(false);
+          if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
+          if (cb) cb(err, null);
+        }
+      });
+    }, EditorConfig.timing.fastDiagDebounceMs);
   },
 
   compilePdf: async function(rawSource) {
@@ -677,30 +1145,54 @@ var TypstWasmBridge = {
 
   updateBadgeStatus: function(showSpinner) {
     var badge = document.getElementById('compilerBadge');
-    if (!badge) return;
-    if (showSpinner) {
-      badge.innerHTML = this.spinnerSvg;
-      badge.classList.remove('has-err', 'wasm-idle', 'wasm-live');
-      badge.classList.add('wasm-loading');
-      return;
-    }
-    badge.classList.remove('wasm-loading');
     var allDiags = this.getAllDiagnostics();
     var errCount = allDiags.filter(function(d) { return d.severity === 'error'; }).length;
-    if (errCount > 0) {
-      badge.textContent = errCount + ' Error' + (errCount > 1 ? 's' : '');
-      badge.classList.remove('wasm-live', 'wasm-idle');
-      badge.classList.add('has-err');
-    } else if (allDiags.length > 0) {
-      badge.textContent = allDiags.length + ' Warning' + (allDiags.length > 1 ? 's' : '');
-      badge.classList.remove('wasm-live', 'wasm-idle');
-      badge.classList.add('has-err');
-    } else {
-      badge.innerHTML = '';
-      badge.classList.remove('has-err', 'wasm-idle');
-      badge.classList.add('wasm-live');
+    var warnCount = allDiags.filter(function(d) { return d.severity !== 'error'; }).length;
+
+    if (badge) {
+      if (showSpinner) {
+        badge.innerHTML = this.spinnerSvg;
+        badge.classList.remove('has-err', 'wasm-idle', 'wasm-live');
+        badge.classList.add('wasm-loading');
+      } else {
+        badge.classList.remove('wasm-loading');
+        if (errCount > 0) {
+          badge.textContent = errCount + ' Error' + (errCount > 1 ? 's' : '');
+          badge.classList.remove('wasm-live', 'wasm-idle');
+          badge.classList.add('has-err');
+        } else if (warnCount > 0) {
+          badge.textContent = warnCount + ' Warning' + (warnCount > 1 ? 's' : '');
+          badge.classList.remove('wasm-live', 'wasm-idle');
+          badge.classList.add('has-err');
+        } else {
+          badge.innerHTML = '';
+          badge.classList.remove('has-err', 'wasm-idle');
+          badge.classList.add('wasm-live');
+        }
+      }
+    }
+
+    var errTabBadge = document.getElementById('errorsCountTabBadge');
+    if (errTabBadge) {
+      errTabBadge.textContent = allDiags.length > 0 ? String(allDiags.length) : '';
+      errTabBadge.classList.toggle('visible', allDiags.length > 0);
+    }
+
+    var footerErrBtn = document.getElementById('footerErrorsBtn');
+    if (footerErrBtn) {
+      footerErrBtn.textContent = errCount > 0
+        ? (errCount + ' Error' + (errCount > 1 ? 's' : ''))
+        : (warnCount > 0 ? (warnCount + ' Warning' + (warnCount > 1 ? 's' : '')) : '0 Errors');
+      footerErrBtn.classList.toggle('has-errors', allDiags.length > 0);
+    }
+
+    var footerCompile = document.getElementById('footerCompileInfo');
+    if (footerCompile) {
+      footerCompile.textContent = showSpinner
+        ? 'Compiling…'
+        : (this.lastCompileMs > 0 ? (this.lastCompileMs + ' ms' + (this.fastCompileMode ? ' · Fast' : '')) : 'Ready');
     }
   },
 };
 
-export { TypstWasmBridge };
+export { TypstWasmBridge, normalizeDiagnosticItem, normalizeDiagnosticError, explainDiagnostic };

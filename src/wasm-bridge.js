@@ -1219,14 +1219,6 @@ var TypstWasmBridge = {
       errTabBadge.classList.toggle('visible', allDiags.length > 0);
     }
 
-    var footerErrBtn = document.getElementById('footerErrorsBtn');
-    if (footerErrBtn) {
-      footerErrBtn.textContent = errCount > 0
-        ? (errCount + ' Error' + (errCount > 1 ? 's' : ''))
-        : (warnCount > 0 ? (warnCount + ' Warning' + (warnCount > 1 ? 's' : '')) : '0 Errors');
-      footerErrBtn.classList.toggle('has-errors', allDiags.length > 0);
-    }
-
     var footerCompile = document.getElementById('footerCompileInfo');
     if (footerCompile) {
       footerCompile.textContent = showSpinner

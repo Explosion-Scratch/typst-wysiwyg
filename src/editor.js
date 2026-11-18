@@ -192,11 +192,6 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
   }
   this.pageEl.classList.toggle('svg-view-mode', nextMode === 'svg');
 
-  var footerMode = document.getElementById('footerModeLabel');
-  if (footerMode) {
-    footerMode.textContent = nextMode === 'source' ? 'Source' : (nextMode === 'svg' ? 'Preview' : 'Edit');
-  }
-
   this._renderedBlocks = [];
   this._lastSvgPageSvgs = [];
 

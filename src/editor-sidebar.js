@@ -415,9 +415,28 @@ TypstWYSIWYGEditor.prototype.updateFooterStats = function() {
   }
   var wordEl = document.getElementById('footerWordCount');
   if (wordEl) {
-    var trimmed = (this.rawSource || '').trim();
-    var words = trimmed ? trimmed.split(/\s+/).length : 0;
-    wordEl.textContent = words + (words === 1 ? ' word' : ' words');
+    var src = this.rawSource || '';
+    var countWords = function(text) {
+      var trimmed = (text || '').trim();
+      return trimmed ? trimmed.split(/\s+/).length : 0;
+    };
+    var totalWords = countWords(src);
+    var selectedWords = 0;
+    var hasSelection = false;
+    var cursors = this.cursors || [];
+    for (var i = 0; i < cursors.length; i++) {
+      var anchor = Math.max(0, Math.min(src.length, cursors[i].anchor | 0));
+      var head = Math.max(0, Math.min(src.length, cursors[i].head | 0));
+      if (anchor !== head) {
+        hasSelection = true;
+        selectedWords += countWords(src.slice(Math.min(anchor, head), Math.max(anchor, head)));
+      }
+    }
+    if (hasSelection) {
+      wordEl.textContent = selectedWords + ' of ' + totalWords + (totalWords === 1 ? ' word' : ' words');
+    } else {
+      wordEl.textContent = totalWords + (totalWords === 1 ? ' word' : ' words');
+    }
   }
 };
 

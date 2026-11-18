@@ -917,6 +917,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         primary.preferredX = dragModelX;
         self.cursorEngine.renderSelections(self.cursors);
         self.cursorEngine.renderCarets(self.cursors);
+        self.updateFooterStats();
         self.updateDebugInspector();
       }
       return;
@@ -933,6 +934,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         primary.preferredX = dragModelX;
         self.cursorEngine.renderSelections(self.cursors);
         self.cursorEngine.renderCarets(self.cursors);
+        self.updateFooterStats();
         self.updateDebugInspector();
       }
       return;
@@ -947,6 +949,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       } else {
         self.cursorEngine.renderSelections(self.cursors);
         self.cursorEngine.renderCarets(self.cursors);
+        self.updateFooterStats();
         self.updateDebugInspector();
       }
     }

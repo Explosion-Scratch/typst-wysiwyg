@@ -1,8 +1,10 @@
 import { EditorConfig } from './config.js';
+import { snippet as cmSnippet } from '@codemirror/autocomplete';
 import { TypstUniverseRegistry } from './universe.js';
 import { TypstVFS } from './vfs.js';
 import { TypstScopeEvaluator } from './scope.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
+import { renderTypstMarkdownHtml } from './highlight.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
 import { initTinymistLsp, getTinymistLsp } from './tinymist/lsp-transport.js';
 
@@ -127,6 +129,47 @@ const PARAM_VALUE_OPTIONS = {
     { label: '1pt + gray', insert: '1pt + gray', detail: '1pt gray border' },
   ],
 };
+const CM_KIND_MAP = {
+  1: 'text',
+  2: 'method',
+  3: 'function',
+  4: 'constructor',
+  5: 'property',
+  6: 'variable',
+  7: 'class',
+  8: 'interface',
+  9: 'namespace',
+  10: 'property',
+  11: 'constant',
+  12: 'constant',
+  13: 'enum',
+  14: 'keyword',
+  15: 'keyword',     // Snippet
+  16: 'constant',    // Color
+  17: 'namespace',   // File
+  18: 'variable',    // Reference
+  19: 'namespace',   // Folder
+  20: 'constant',
+  21: 'constant',    // Constant / Symbol
+  22: 'class',
+  23: 'keyword',     // Event
+  24: 'keyword',     // Operator
+  25: 'type',        // TypeParameter
+};
+
+const POSITIONAL_CALL_OPTIONS = {
+  align: [
+    { label: 'left', insert: 'left', detail: 'Align left' },
+    { label: 'center', insert: 'center', detail: 'Align horizontally centered' },
+    { label: 'right', insert: 'right', detail: 'Align right' },
+    { label: 'top', insert: 'top', detail: 'Align top' },
+    { label: 'bottom', insert: 'bottom', detail: 'Align bottom' },
+    { label: 'horizon', insert: 'horizon', detail: 'Align vertically centered' },
+    { label: 'start', insert: 'start', detail: 'Start of reading direction' },
+    { label: 'end', insert: 'end', detail: 'End of reading direction' },
+  ],
+};
+
 
 const MARKUP_PRIORITY = new Map([
   ['table', 1], ['figure', 2], ['image', 3], ['rect', 4], ['align', 5],
@@ -182,6 +225,39 @@ function formatDocumentation(doc) {
   if (typeof doc.value === 'string') return doc.value;
   return '';
 }
+function fuzzyScore(query, target) {
+  const q = String(query || '').toLowerCase().replace(/^#/, '');
+  if (!q) return 0;
+  const t = String(target || '').toLowerCase().replace(/^#/, '');
+  if (!t) return -1;
+  if (t === q) return 10000;
+  if (t.startsWith(q)) return 5000 + (100 - Math.min(99, t.length));
+
+  let qi = 0;
+  let score = 0;
+  let consecutive = 0;
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] === q[qi]) {
+      qi++;
+      consecutive++;
+      score += 10 + consecutive * 12;
+      if (ti === 0 || t[ti - 1] === '-' || t[ti - 1] === '_' || t[ti - 1] === '.') {
+        score += 25;
+      }
+    } else {
+      consecutive = 0;
+    }
+  }
+  return qi === q.length ? score - (t.length - q.length) * 0.25 : -1;
+}
+
+function lspSnippetToCmTemplate(raw) {
+  return String(raw || '')
+    .replace(/\$\{0\}/g, '${}')
+    .replace(/\$0\b/g, '${}')
+    .replace(/\$(\d+)\b/g, '${$1}');
+}
+
 
 function isInsideCodeRegion(rawSource, offset) {
   const before = rawSource.slice(0, offset);
@@ -491,23 +567,28 @@ var TypstCompletionEngine = {
     }
 
     var parenDepth = 0;
-    var lastCommaOrParen = -1;
+    var firstUnmatchedParen = -1;
+    var lastCommaAtZero = -1;
     for (var p = beforeAll.length - 1; p >= 0; p--) {
       var ch = beforeAll[p];
       if (ch === ')') parenDepth++;
       else if (ch === '(') {
-        if (parenDepth === 0) { lastCommaOrParen = p; break; }
+        if (parenDepth === 0) { firstUnmatchedParen = p; break; }
         parenDepth--;
-      } else if (ch === ',' && parenDepth === 0) {
-        lastCommaOrParen = p;
+      } else if (ch === ']' || ch === '}') {
         break;
+      } else if (ch === ',' && parenDepth === 0 && lastCommaAtZero === -1) {
+        lastCommaAtZero = p;
       }
     }
+    var lastCommaOrParen = firstUnmatchedParen !== -1
+      ? (lastCommaAtZero > firstUnmatchedParen ? lastCommaAtZero : firstUnmatchedParen)
+      : -1;
     if (lastCommaOrParen !== -1) {
       var inside = beforeAll.slice(lastCommaOrParen + 1);
       var insideTrim = inside.trimStart();
       if (inside.indexOf('\n\n') === -1 && inside.length < 220) {
-        var fnMatch = beforeAll.slice(0, lastCommaOrParen + 1).match(/([a-zA-Z_][a-zA-Z0-9_.-]*)\s*\($/);
+        var fnMatch = beforeAll.slice(0, firstUnmatchedParen + 1).match(/([a-zA-Z_][a-zA-Z0-9_.-]*)\s*\($/);
         var colonPos = inside.lastIndexOf(':');
         if (colonPos !== -1 && /^[a-zA-Z_][a-zA-Z0-9_-]*\s*:\s*[a-zA-Z0-9_"-]*$/.test(insideTrim)) {
           var pvName = inside.slice(0, colonPos).trim();
@@ -563,14 +644,18 @@ var TypstCompletionEngine = {
       };
     }
 
-    var dotAccess = beforeOnLine.match(/([a-zA-Z_][a-zA-Z0-9_-]*\.[a-zA-Z0-9_.-]*)$/);
-    if (dotAccess) {
+    var dotAccess = beforeOnLine.match(/#([a-zA-Z_][a-zA-Z0-9_-]*\.[a-zA-Z0-9_.-]*)$/);
+    var inCodeDot = !dotAccess && isInsideCodeRegion(rawSource, offset)
+      ? beforeOnLine.match(/([a-zA-Z_][a-zA-Z0-9_-]*\.[a-zA-Z0-9_.-]*)$/)
+      : null;
+    var activeDot = dotAccess || inCodeDot;
+    if (activeDot) {
       return {
         mode: 'code',
-        query: isMidToken ? '' : dotAccess[1],
-        triggerCharacter: dotAccess[1].endsWith('.') ? '.' : null,
+        query: isMidToken ? '' : activeDot[1],
+        triggerCharacter: activeDot[1].endsWith('.') ? '.' : null,
         midToken: isMidToken,
-        tokenStart: offset - dotAccess[1].length,
+        tokenStart: offset - activeDot[1].length,
         tokenEnd: offset + trailingWord.length,
       };
     }
@@ -618,34 +703,13 @@ var TypstCompletionEngine = {
 
     const rawList = Array.isArray(rawResult) ? rawResult : (Array.isArray(rawResult?.items) ? rawResult.items : []);
     const isIncomplete = Boolean(!Array.isArray(rawResult) && rawResult?.isIncomplete);
-    const isCodeRegion = isInsideCodeRegion(rawSource, cursorOffset);
-    const compiledScope = TypstBidirectionalTranspiler.compile(rawSource, [cursorOffset]).scope;
-    const locals = collectLocalSymbols(rawSource, cursorOffset, compiledScope);
-
-    const localNames = new Set([
-      ...locals.vars.map((v) => v.name),
-      ...locals.fns.map((f) => f.name),
-    ]);
-
     const itemsByKey = new Map();
+
+    // Preserve Tinymist's own sortText and never shadow server items
     for (let i = 0; i < rawList.length; i++) {
       const it = rawList[i];
       if (!it || !it.label) continue;
-      const baseLabel = String(it.label).replace(/^#/, '');
-      let prioPrefix = '2_';
-      if (localNames.has(baseLabel)) {
-        prioPrefix = '0_';
-      } else if (!isCodeRegion && (activeCtx.mode === 'code' || activeCtx.mode === 'manual')) {
-        const mRank = MARKUP_PRIORITY.get(baseLabel);
-        if (mRank !== undefined) {
-          prioPrefix = '1_' + String(mRank).padStart(3, '0') + '_';
-        }
-      }
-      const enrichedItem = {
-        ...it,
-        sortText: prioPrefix + String(it.sortText || it.label),
-      };
-      itemsByKey.set(baseLabel, enrichedItem);
+      itemsByKey.set(String(it.label).replace(/^#/, '') + ':' + (it.kind || 0), it);
     }
 
     const tokenRange = {
@@ -654,8 +718,11 @@ var TypstCompletionEngine = {
     };
 
     const addSynthetic = (label, kindName, insertText, detail, sortKey, isSnippet) => {
-      if (itemsByKey.has(label)) return;
-      itemsByKey.set(label, {
+      const clean = String(label).replace(/^#/, '');
+      for (const existingKey of itemsByKey.keys()) {
+        if (existingKey.startsWith(clean + ':')) return;
+      }
+      itemsByKey.set(clean + ':syn', {
         label,
         kind: WYSIWYG_TO_LSP_KIND[kindName] || 1,
         detail,
@@ -668,6 +735,14 @@ var TypstCompletionEngine = {
       });
     };
 
+    if (activeCtx.mode === 'call-open' || activeCtx.mode === 'param-name') {
+      const fnLower = (activeCtx.fnName || '').toLowerCase();
+      const posOpts = POSITIONAL_CALL_OPTIONS[fnLower] || [];
+      for (let i = 0; i < posOpts.length; i++) {
+        addSynthetic(posOpts[i].label, 'val', posOpts[i].insert, posOpts[i].detail, 'zz_' + String(i).padStart(3, '0'), false);
+      }
+    }
+
     if (activeCtx.mode === 'param-value' || activeCtx.mode === 'quote-param') {
       const pName = (activeCtx.paramName || '').toLowerCase();
       const paramOpts = PARAM_VALUE_OPTIONS[pName] || [];
@@ -677,19 +752,7 @@ var TypstCompletionEngine = {
           ? (opt.quotedInsert !== undefined ? opt.quotedInsert : opt.insert.replace(/^"|"$/g, ''))
           : opt.insert;
         const labelStr = activeCtx.mode === 'quote-param' ? insertStr : opt.label;
-        addSynthetic(labelStr, 'val', insertStr, opt.detail || '', '0_' + String(i).padStart(3, '0'), false);
-      }
-    }
-
-    if (activeCtx.mode !== 'quote-import' && activeCtx.mode !== 'quote-image' && activeCtx.mode !== 'label-ref') {
-      const needsHash = activeCtx.mode === 'manual' && !isCodeRegion;
-      for (let v = 0; v < locals.vars.length; v++) {
-        const lv = locals.vars[v];
-        addSynthetic(lv.name, 'var', (needsHash ? '#' : '') + lv.name, lv.detail, '0_0_' + lv.name, false);
-      }
-      for (let f = 0; f < locals.fns.length; f++) {
-        const lf = locals.fns[f];
-        addSynthetic(lf.name, 'fn', (needsHash ? '#' : '') + lf.name + '($1)', lf.detail, '0_1_' + lf.name, true);
+        addSynthetic(labelStr, 'val', insertStr, opt.detail || '', 'zz_' + String(i).padStart(3, '0'), false);
       }
     }
 
@@ -741,9 +804,6 @@ var TypstCompletionEngine = {
     if (!manual && activeCtx.mode === 'math' && !activeCtx.query) {
       return null;
     }
-    if (!manual && activeCtx.mode === 'call-open') {
-      return null;
-    }
 
     const key = (fileName || TypstVFS.activeFile) + '@' + cursorOffset + ':' + rawSource.length + ':' + activeCtx.mode + ':' + (activeCtx.query || '');
     if (this._lastCompletionKey !== key) {
@@ -757,25 +817,52 @@ var TypstCompletionEngine = {
   },
 
   _mergeAndRankCompletions: function(lspItems, rawSource, cursorOffset, scope, ctx) {
-    const q = (ctx.query || '').toLowerCase();
+    const q = (ctx.query || '').trim();
     const isCodeRegion = isInsideCodeRegion(rawSource, cursorOffset);
     const locals = collectLocalSymbols(rawSource, cursorOffset, scope);
     const byKey = new Map();
+    const serverLabels = new Set();
 
-    const putCandidate = (cand, preferNew) => {
+    // 1. Add Tinymist server items first (preserving server ranking & metadata)
+    for (let i = 0; i < lspItems.length; i++) {
+      const it = lspItems[i];
+      const cleanLabel = String(it.label || '').replace(/^#/, '');
+      const fScore = q ? fuzzyScore(q, it.filterText || cleanLabel) : 0;
+      if (q && fScore < 0) continue;
+      serverLabels.add(cleanLabel);
+      const k = cleanLabel + ':' + it.kind;
+      byKey.set(k, { ...it, _fuzzyScore: fScore, _fromServer: true });
+    }
+
+    const putFallback = (cand) => {
       const cleanLabel = String(cand.label || '').replace(/^#/, '');
+      if (serverLabels.has(cleanLabel)) return;
+      const fScore = q ? fuzzyScore(q, cleanLabel) : 0;
+      if (q && fScore < 0) return;
       const k = cleanLabel + ':' + cand.kind;
-      const existing = byKey.get(k);
-      if (!existing) {
-        byKey.set(k, cand);
-      } else if (preferNew) {
-        byKey.set(k, {
-          ...cand,
-          priority: Math.min(existing.priority, cand.priority),
-          modeLabel: existing.modeLabel || cand.modeLabel,
-        });
+      if (!byKey.has(k)) {
+        byKey.set(k, { ...cand, _fuzzyScore: fScore, _fromServer: false });
       }
     };
+
+    // 2. Positional call fallbacks (e.g. #align( -> left, center, right, top, bottom))
+    if (ctx.mode === 'call-open' || ctx.mode === 'param-name') {
+      const fnLower = (ctx.fnName || '').toLowerCase();
+      const posOpts = POSITIONAL_CALL_OPTIONS[fnLower] || [];
+      for (let i = 0; i < posOpts.length; i++) {
+        putFallback({
+          modeLabel: (ctx.fnName || 'call') + ' arguments',
+          label: posOpts[i].label,
+          kind: 'val',
+          insert: posOpts[i].insert,
+          cursorBack: 0,
+          detail: posOpts[i].detail || '',
+          sortText: 'zz_' + String(i).padStart(3, '0'),
+          tokenStart: ctx.tokenStart,
+          tokenEnd: ctx.tokenEnd,
+        });
+      }
+    }
 
     if (ctx.mode === 'param-value' || ctx.mode === 'quote-param') {
       const pName = (ctx.paramName || '').toLowerCase();
@@ -786,150 +873,98 @@ var TypstCompletionEngine = {
           ? (opt.quotedInsert !== undefined ? opt.quotedInsert : opt.insert.replace(/^"|"$/g, ''))
           : opt.insert;
         const labelStr = ctx.mode === 'quote-param' ? insertStr : opt.label;
-        if (q && !labelStr.toLowerCase().includes(q) && !insertStr.toLowerCase().includes(q)) continue;
-        putCandidate({
+        putFallback({
           modeLabel: (ctx.paramName || 'parameter') + ' options',
           label: labelStr,
           kind: 'val',
           insert: insertStr,
           cursorBack: 0,
           detail: opt.detail || '',
-          priority: 1,
-          sortText: String(i).padStart(3, '0'),
+          sortText: 'zz_' + String(i).padStart(3, '0'),
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        }, false);
+        });
       }
     }
 
-    if (ctx.mode !== 'quote-import' && ctx.mode !== 'quote-image' && ctx.mode !== 'label-ref') {
+    if (ctx.mode !== 'quote-import' && ctx.mode !== 'quote-image' && ctx.mode !== 'label-ref' && lspItems.length === 0) {
       const needsHash = ctx.mode === 'manual' && !isCodeRegion;
       for (let v = 0; v < locals.vars.length; v++) {
         const lv = locals.vars[v];
-        if (q && !lv.name.toLowerCase().includes(q)) continue;
-        putCandidate({
+        putFallback({
           modeLabel: 'Local Scope',
           label: lv.name,
           kind: 'var',
           insert: (needsHash ? '#' : '') + lv.name,
           cursorBack: 0,
           detail: lv.detail,
-          priority: 0,
           sortText: '0_' + lv.name,
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        }, false);
+        });
       }
       for (let f = 0; f < locals.fns.length; f++) {
         const lf = locals.fns[f];
-        if (q && !lf.name.toLowerCase().includes(q)) continue;
-        putCandidate({
+        putFallback({
           modeLabel: 'Local Scope',
           label: lf.name,
           kind: 'fn',
           insert: (needsHash ? '#' : '') + lf.name + '()',
           cursorBack: 1,
           detail: lf.detail,
-          priority: 0,
           sortText: '1_' + lf.name,
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        }, false);
+        });
       }
-    }
-
-    if (ctx.mode === 'label-ref') {
-      for (let l = 0; l < locals.labels.length; l++) {
-        const lbl = locals.labels[l];
-        if (q && !lbl.toLowerCase().includes(q)) continue;
-        putCandidate({
-          modeLabel: 'Labels',
-          label: lbl,
-          kind: 'ref',
-          insert: lbl,
-          cursorBack: 0,
-          detail: 'Document label',
-          priority: 0,
-          sortText: '0_' + lbl,
-          tokenStart: ctx.tokenStart,
-          tokenEnd: ctx.tokenEnd,
-        }, false);
-      }
-    }
-
-    for (let i = 0; i < lspItems.length; i++) {
-      const it = lspItems[i];
-      const baseLabel = String(it.label).replace(/^#/, '');
-      let prio = 2;
-      if (locals.vars.some((v) => v.name === baseLabel) || locals.fns.some((f) => f.name === baseLabel)) {
-        prio = 0;
-      } else if (!isCodeRegion && (ctx.mode === 'code' || ctx.mode === 'manual')) {
-        const mRank = MARKUP_PRIORITY.get(baseLabel);
-        if (mRank !== undefined) {
-          prio = 1;
-        }
-      }
-      putCandidate({
-        ...it,
-        priority: prio,
-        markupRank: MARKUP_PRIORITY.get(baseLabel) || 999,
-      }, true);
     }
 
     if (ctx.mode === 'quote-import') {
       const pkgs = TypstUniverseRegistry.search(ctx.query || '');
       for (let i = 0; i < Math.min(12, pkgs.length); i++) {
         const pkg = pkgs[i];
-        putCandidate({
+        putFallback({
           modeLabel: 'Typst Universe',
           label: pkg.spec,
           kind: 'pkg',
           insert: pkg.spec,
           cursorBack: 0,
           detail: pkg.description,
-          priority: 3,
-          sortText: pkg.spec,
+          sortText: '0_' + pkg.spec,
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        }, false);
+        });
       }
     }
 
     if (ctx.mode === 'quote-image') {
       const imgs = TypstVFS.getImageFiles();
       for (let i = 0; i < imgs.length; i++) {
-        const fn = imgs[i];
-        if (q && !fn.toLowerCase().includes(q)) continue;
-        putCandidate({
+        putFallback({
           modeLabel: 'Workspace Images',
-          label: fn,
+          label: imgs[i],
           kind: 'file',
-          insert: fn,
+          insert: imgs[i],
           cursorBack: 0,
           detail: 'Workspace image',
-          priority: 1,
-          sortText: fn,
+          sortText: '0_' + imgs[i],
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        }, false);
+        });
       }
     }
 
     const out = Array.from(byKey.values());
     out.sort(function(a, b) {
-      if (a.priority !== b.priority) return a.priority - b.priority;
       if (q) {
-        const aStarts = a.label.toLowerCase().startsWith(q) ? 0 : 1;
-        const bStarts = b.label.toLowerCase().startsWith(q) ? 0 : 1;
-        if (aStarts !== bStarts) return aStarts - bStarts;
+        if (Math.abs(b._fuzzyScore - a._fuzzyScore) > 1) return b._fuzzyScore - a._fuzzyScore;
       }
-      if (a.priority === 1 && a.markupRank !== undefined && b.markupRank !== undefined && a.markupRank !== b.markupRank) {
-        return a.markupRank - b.markupRank;
-      }
-      return String(a.sortText || a.label).localeCompare(String(b.sortText || b.label));
+      if (a._fromServer !== b._fromServer) return a._fromServer ? -1 : 1;
+      const cmp = String(a.sortText || a.label).localeCompare(String(b.sortText || b.label));
+      return cmp !== 0 ? cmp : String(a.label).localeCompare(String(b.label));
     });
 
-    const capped = out.slice(0, 32);
+    const capped = out.slice(0, 40);
     return capped.length ? capped : null;
   },
 
@@ -991,7 +1026,7 @@ var TypstCompletionEngine = {
     const rawList = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
     const isIncomplete = Boolean(!Array.isArray(res) && res?.isIncomplete);
     return {
-      items: this._normalizeLspItems(rawList, rawSource, ctx),
+      items: this._normalizeLspItems(rawList, rawSource, ctx, cursorOffset),
       isIncomplete,
     };
   },
@@ -1018,8 +1053,8 @@ var TypstCompletionEngine = {
     }
   },
 
-  _normalizeLspItems: function(rawItems, rawSource, ctx) {
-    const q = (ctx.query || '').toLowerCase();
+  _normalizeLspItems: function(rawItems, rawSource, ctx, cursorOffset) {
+    const q = (ctx.query || '').trim();
     const out = [];
     const headerTitle = this._lastSignatureHelp?.label
       ? this._lastSignatureHelp.label
@@ -1029,8 +1064,8 @@ var TypstCompletionEngine = {
       const it = rawItems[i];
       if (!it || !it.label) continue;
       const label = String(it.label);
-      const filterTarget = String(it.filterText || label).toLowerCase();
-      if (q && !filterTarget.includes(q) && !label.toLowerCase().includes(q)) {
+      const filterTarget = String(it.filterText || label);
+      if (q && fuzzyScore(q, filterTarget) < 0 && fuzzyScore(q, label) < 0) {
         continue;
       }
 
@@ -1039,9 +1074,14 @@ var TypstCompletionEngine = {
       let rawInsert = typeof it.insertText === 'string' ? it.insertText : label;
 
       if (it.textEdit) {
-        if (it.textEdit.range && !ctx.midToken) {
-          tokenStart = positionToOffset(rawSource, it.textEdit.range.start);
-          tokenEnd = positionToOffset(rawSource, it.textEdit.range.end);
+        const teRange = it.textEdit.range || it.textEdit.replace || it.textEdit.insert;
+        if (teRange && !ctx.midToken) {
+          const candStart = positionToOffset(rawSource, teRange.start);
+          const candEnd = positionToOffset(rawSource, teRange.end);
+          if (candStart <= cursorOffset && candEnd >= cursorOffset && (candEnd - candStart) <= 80) {
+            tokenStart = candStart;
+            tokenEnd = candEnd;
+          }
         }
         if (typeof it.textEdit.newText === 'string') {
           rawInsert = it.textEdit.newText;
@@ -1065,11 +1105,13 @@ var TypstCompletionEngine = {
       out.push({
         modeLabel: headerTitle,
         label,
+        filterText: filterTarget,
         kind: LSP_KIND_MAP[it.kind] || 'fn',
         insert: parsed.text,
         cursorBack: parsed.cursorBack,
         detail: String(it.detail || '').slice(0, 160),
         documentation: formatDocumentation(it.documentation),
+        additionalTextEdits: Array.isArray(it.additionalTextEdits) ? it.additionalTextEdits : null,
         sortText: it.sortText || label,
         tokenStart,
         tokenEnd,
@@ -1085,9 +1127,14 @@ var TypstCompletionEngine = {
     if (!item?.rawLspItem || !lsp || !lsp.isReady() || !lsp.getCapabilities()?.completionProvider?.resolveProvider) {
       return item;
     }
-    const cacheKey = item.label + ':' + (item.detail || '');
+    const dataSig = item.rawLspItem.data ? JSON.stringify(item.rawLspItem.data) : '';
+    const cacheKey = item.label + ':' + (item.rawLspItem.kind || '') + ':' + dataSig;
     if (this._resolvedCache.has(cacheKey)) {
-      return this._resolvedCache.get(cacheKey);
+      const cached = this._resolvedCache.get(cacheKey);
+      item.detail = cached.detail;
+      item.documentation = cached.documentation;
+      item.additionalTextEdits = cached.additionalTextEdits;
+      return item;
     }
     try {
       const resolved = await lsp.requestInternal('completionItem/resolve', item.rawLspItem);
@@ -1095,7 +1142,15 @@ var TypstCompletionEngine = {
         const docStr = formatDocumentation(resolved.documentation);
         item.detail = String(resolved.detail || item.detail || '').slice(0, 200);
         item.documentation = docStr || item.documentation || '';
-        this._resolvedCache.set(cacheKey, item);
+        if (Array.isArray(resolved.additionalTextEdits)) {
+          item.additionalTextEdits = resolved.additionalTextEdits;
+        }
+        item.rawLspItem = { ...item.rawLspItem, ...resolved };
+        this._resolvedCache.set(cacheKey, {
+          detail: item.detail,
+          documentation: item.documentation,
+          additionalTextEdits: item.additionalTextEdits,
+        });
       }
     } catch (err) {
       console.warn('Tinymist completionItem/resolve failed:', err);
@@ -1103,5 +1158,174 @@ var TypstCompletionEngine = {
     return item;
   },
 };
+
+export function createTinymistCmCompletionSource({ getFileName, getBlockStart, getRawSource, getScope }) {
+  return async function tinymistCmCompletionSource(context) {
+    const lsp = getTinymistLsp();
+    if (!lsp || !lsp.isReady()) return null;
+
+    const sliceDoc = context.state.doc.toString();
+    const localOffset = context.pos;
+    const blockStart = getBlockStart ? getBlockStart() : 0;
+    const fullText = getRawSource ? getRawSource() : sliceDoc;
+    const globalOffset = Math.max(0, Math.min(fullText.length, blockStart + localOffset));
+    const fileName = getFileName ? getFileName() : TypstVFS.activeFile;
+    const uri = fileUriFor(fileName);
+
+    const ctx = TypstCompletionEngine.detectContext(fullText, globalOffset);
+    if (ctx && ctx.mode === 'math-quoted') return null;
+
+    const wordBefore = context.matchBefore(/[#@<a-zA-Z0-9_.-]+/);
+    if (!context.explicit && !ctx) return null;
+
+    await lsp.syncDocument(uri, fullText);
+    const pos = offsetToPosition(fullText, globalOffset);
+    const caps = lsp.getCapabilities();
+    const triggerCharacters = caps?.completionProvider?.triggerCharacters || [];
+    const trigChar = ctx?.triggerCharacter || (localOffset > 0 ? sliceDoc[localOffset - 1] : null);
+    const useTrigger = !context.explicit && trigChar && triggerCharacters.includes(trigChar);
+
+    let res;
+    try {
+      res = await lsp.requestInternal('textDocument/completion', {
+        textDocument: { uri },
+        position: pos,
+        context: useTrigger
+          ? { triggerKind: 2, triggerCharacter: trigChar }
+          : { triggerKind: 1 },
+      });
+    } catch (_) {
+      return null;
+    }
+
+    const enriched = TypstCompletionEngine._enrichCmLspCompletion(res, fullText, globalOffset);
+    const rawItems = enriched.items || [];
+    if (rawItems.length === 0) return null;
+
+    const query = ctx ? (ctx.query || '') : (wordBefore ? wordBefore.text.replace(/^#/, '') : '');
+    const defaultFrom = ctx
+      ? Math.max(0, Math.min(sliceDoc.length, ctx.tokenStart - blockStart))
+      : (wordBefore ? wordBefore.from : localOffset);
+
+    const options = [];
+    for (let i = 0; i < rawItems.length; i++) {
+      const it = rawItems[i];
+      if (!it || !it.label) continue;
+      const filterStr = String(it.filterText || it.label);
+      const score = query ? fuzzyScore(query, filterStr) : 0;
+      if (query && score < 0 && fuzzyScore(query, it.label) < 0) continue;
+
+      let itemFrom = defaultFrom;
+      let itemTo = localOffset;
+      let insertRaw = typeof it.insertText === 'string' ? it.insertText : String(it.label);
+
+      const teRange = it.textEdit?.range || it.textEdit?.replace || it.textEdit?.insert;
+      if (teRange) {
+        const gStart = positionToOffset(fullText, teRange.start);
+        const gEnd = positionToOffset(fullText, teRange.end);
+        itemFrom = Math.max(0, Math.min(sliceDoc.length, gStart - blockStart));
+        itemTo = Math.max(itemFrom, Math.min(sliceDoc.length, gEnd - blockStart));
+        if (typeof it.textEdit.newText === 'string') insertRaw = it.textEdit.newText;
+      }
+
+      if (itemFrom > 0 && sliceDoc[itemFrom - 1] === '#' && insertRaw.startsWith('#')) {
+        insertRaw = insertRaw.slice(1);
+      } else if (sliceDoc[itemFrom] === '#' && !insertRaw.startsWith('#')) {
+        itemFrom = Math.min(itemTo, itemFrom + 1);
+      }
+
+      const isSnippet = it.insertTextFormat === 2;
+      const rawCopy = it;
+
+      const applyFn = (view, _completion, _from, _to) => {
+        const applyEditsAndInsert = (resolvedItem) => {
+          const itemToUse = resolvedItem || rawCopy;
+          const addEdits = Array.isArray(itemToUse.additionalTextEdits) ? itemToUse.additionalTextEdits : [];
+          const mappedChanges = [];
+          for (let e = 0; e < addEdits.length; e++) {
+            const ed = addEdits[e];
+            if (!ed?.range) continue;
+            const eFrom = positionToOffset(fullText, ed.range.start) - blockStart;
+            const eTo = positionToOffset(fullText, ed.range.end) - blockStart;
+            if (eFrom >= 0 && eTo <= view.state.doc.length) {
+              mappedChanges.push({ from: eFrom, to: eTo, insert: ed.newText || '' });
+            }
+          }
+          if (mappedChanges.length > 0) {
+            view.dispatch({ changes: mappedChanges });
+          }
+          const deltaShift = mappedChanges.reduce((acc, c) => (c.to <= itemFrom ? acc + (c.insert.length - (c.to - c.from)) : acc), 0);
+          const adjFrom = Math.max(0, itemFrom + deltaShift);
+          const adjTo = Math.max(adjFrom, itemTo + deltaShift);
+          if (isSnippet) {
+            cmSnippet(lspSnippetToCmTemplate(insertRaw))(view, _completion, adjFrom, adjTo);
+          } else {
+            view.dispatch({
+              changes: { from: adjFrom, to: adjTo, insert: insertRaw },
+              selection: { anchor: adjFrom + insertRaw.length },
+            });
+          }
+        };
+
+        if (rawCopy.data && !rawCopy.data.__synthetic && !rawCopy.additionalTextEdits && caps?.completionProvider?.resolveProvider) {
+          lsp.requestInternal('completionItem/resolve', rawCopy).then(applyEditsAndInsert).catch(() => applyEditsAndInsert(rawCopy));
+        } else {
+          applyEditsAndInsert(rawCopy);
+        }
+      };
+
+      const infoFn = () => {
+        const renderDocNode = (docStr, detailStr) => {
+          const text = [detailStr ? '`' + detailStr + '`' : '', docStr].filter(Boolean).join('\n\n');
+          if (!text.trim()) return null;
+          const div = document.createElement('div');
+          div.className = 'cm-lsp-info-md';
+          div.innerHTML = renderTypstMarkdownHtml(text, getScope ? getScope() : null);
+          return div;
+        };
+
+        const inlineDoc = formatDocumentation(rawCopy.documentation);
+        if (inlineDoc || rawCopy.data?.__synthetic || !caps?.completionProvider?.resolveProvider) {
+          return renderDocNode(inlineDoc, rawCopy.detail);
+        }
+
+        return lsp.requestInternal('completionItem/resolve', rawCopy)
+          .then((resolved) => {
+            if (!resolved) return renderDocNode('', rawCopy.detail);
+            if (Array.isArray(resolved.additionalTextEdits)) {
+              rawCopy.additionalTextEdits = resolved.additionalTextEdits;
+            }
+            return renderDocNode(
+              formatDocumentation(resolved.documentation),
+              resolved.detail || rawCopy.detail
+            );
+          })
+          .catch(() => renderDocNode('', rawCopy.detail));
+      };
+
+      options.push({
+        label: String(it.label),
+        type: CM_KIND_MAP[it.kind] || 'function',
+        detail: it.detail ? String(it.detail).slice(0, 64) : undefined,
+        boost: score,
+        _sortText: String(it.sortText || it.label),
+        apply: applyFn,
+        info: infoFn,
+      });
+    }
+
+    options.sort((a, b) => {
+      if (query && Math.abs(b.boost - a.boost) > 1) return b.boost - a.boost;
+      return a._sortText.localeCompare(b._sortText);
+    });
+
+    return {
+      from: defaultFrom,
+      to: localOffset,
+      options: options.slice(0, 60),
+      filter: false,
+    };
+  };
+}
 
 export { TypstCompletionEngine };

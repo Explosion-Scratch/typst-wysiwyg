@@ -856,7 +856,7 @@ body {
 /* Visual Lines & Blocks */
 .vline {
     position: relative;
-    min-height: 1.45em;
+    min-height: var(--typst-line-height, 1.37em);
     margin: 0;
     padding: 0;
 }
@@ -902,16 +902,18 @@ body {
 
 .vline.list-bullet,
 .vline.list-enum {
-    padding-left: 1.35em;
+    padding-left: var(--list-body-indent, 1.35em);
+    margin-bottom: var(--list-spacing, 0px);
     position: relative;
 }
 
 .list-marker-gutter {
     position: absolute;
-    left: 0.2em;
+    left: 0;
     top: 0;
-    width: 1em;
-    text-align: center;
+    width: var(--list-body-indent, 1.35em);
+    padding-left: 0.15em;
+    text-align: left;
     color: var(--text-muted);
     font-weight: 600;
     user-select: none;
@@ -2095,4 +2097,110 @@ body {
     padding: 0 !important;
     font-family: inherit;
     font-size: inherit;
+}
+/* Typst-Rendered Prose SVG Blocks & Exact Line-Wrapped Active Lines */
+.typ-wasm-prose-vline {
+    min-height: 0 !important;
+    margin-bottom: var(--par-spacing, 0.45em);
+}
+.typ-wasm-prose-vline.typ-prose-list-item {
+    margin-bottom: var(--list-spacing, 0px);
+}
+.typ-wasm-prose-render {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    cursor: text;
+}
+.typ-wasm-prose-render svg {
+    display: block;
+    width: 100% !important;
+    height: auto !important;
+    pointer-events: none;
+}
+.typ-exact-line {
+    min-height: 0 !important;
+    white-space: nowrap;
+}
+.typ-exact-line.par-line:not(.typ-exact-last-line) {
+    margin-bottom: 0 !important;
+}
+.typ-exact-line.list-bullet:not(.typ-exact-last-line),
+.typ-exact-line.list-enum:not(.typ-exact-last-line) {
+    margin-bottom: 0 !important;
+}
+.typ-exact-line.typ-exact-justify {
+    text-align: justify;
+    text-align-last: justify;
+}
+
+/* Highlighted active signature parameter in WYSIWYG LSP popup */
+.lsp-sig-active-param {
+    color: #1d4ed8;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+/* Rich Typst Syntax & Tinymist Semantic Token Styling */
+.tok-heading,
+.cm-sem-heading,
+.cm-sem-markup-heading,
+.cm-sem-mod-heading {
+    color: #0f172a;
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+}
+.tok-param,
+.cm-sem-pol,
+.cm-sem-parameter {
+    color: #0369a1;
+}
+.cm-sem-function,
+.cm-sem-fn {
+    color: #2563eb;
+    font-weight: 500;
+}
+.cm-sem-keyword {
+    color: #7c3aed;
+    font-weight: 600;
+}
+.cm-sem-string {
+    color: #059669;
+}
+.cm-sem-number {
+    color: #d97706;
+}
+.cm-sem-math,
+.cm-sem-markup-math {
+    color: #0d9488;
+}
+.cm-sem-comment {
+    color: #94a3b8;
+    font-style: italic;
+}
+.cm-sem-label,
+.cm-sem-ref {
+    color: #0284c7;
+}
+.cm-sem-strong,
+.cm-sem-mod-strong {
+    font-weight: 700;
+}
+.cm-sem-emph,
+.cm-sem-mod-emph {
+    font-style: italic;
+}
+.cm-sem-raw,
+.cm-sem-markup-raw {
+    font-family: var(--font-mono);
+    background: rgba(148, 163, 184, 0.12);
+    border-radius: 3px;
+}
+.cm-lsp-info-md {
+    max-width: 340px;
+    font-size: 11.5px;
+    line-height: 1.45;
+    color: var(--text-main);
 }

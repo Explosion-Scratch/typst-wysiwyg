@@ -1,6 +1,7 @@
 import { EditorConfig, escapeHtml } from './config.js';
 import { TypstBidirectionalCursor } from './cursor.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
+import { TypstScopeEvaluator } from './scope.js';
 import { TypstSyntaxHighlighter } from './highlight.js';
 import { TypstCompletionEngine } from './completion.js';
 import { TypstVFS } from './vfs.js';
@@ -574,22 +575,61 @@ TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
   var textRules = (scope && scope.setRules && scope.setRules.text) || {};
   var alignRules = (scope && scope.setRules && scope.setRules.align) || {};
 
+  var ptPerPx = EditorConfig.page.ptPerPx;
+  var metrics = TypstScopeEvaluator.resolvePageMetrics(
+    scope,
+    TypstWasmBridge.pageWidthPt,
+    TypstWasmBridge.pageHeightPt
+  );
+  var pageWidthPx = +(metrics.widthPt / ptPerPx).toFixed(1);
+  var pageHeightPx = +(metrics.heightPt / ptPerPx).toFixed(1);
+  EditorConfig.page.widthPx = pageWidthPx;
+  EditorConfig.page.heightPx = pageHeightPx;
+  this.pageEl.style.width = pageWidthPx + 'px';
+  this.pageEl.style.setProperty('--page-width', pageWidthPx + 'px');
+  this.pageEl.style.setProperty('--page-min-height', pageHeightPx + 'px');
+  this.pageEl.style.setProperty('--page-margin-top', (metrics.marginTopPt / ptPerPx).toFixed(1) + 'px');
+  this.pageEl.style.setProperty('--page-margin-bottom', (metrics.marginBottomPt / ptPerPx).toFixed(1) + 'px');
+  this.pageEl.style.setProperty('--page-margin-left', (metrics.marginLeftPt / ptPerPx).toFixed(1) + 'px');
+  this.pageEl.style.setProperty('--page-margin-right', (metrics.marginRightPt / ptPerPx).toFixed(1) + 'px');
+
   var isJustify = parRules.justify && (parRules.justify.value === true || parRules.justify.value === 'true');
   this.pageEl.style.textAlign = isJustify ? 'justify' : (alignRules.alignment ? alignRules.alignment.css : '');
 
-  if (parRules.leading && parRules.leading.css) {
+  var typstMetrics = TypstWasmBridge.getLineMetrics(this.rawSource, this.rawSource.length);
+  if (typstMetrics && typstMetrics.lineHeightPt) {
+    var exactLhPx = (typstMetrics.lineHeightPt / ptPerPx).toFixed(2) + 'px';
+    this.pageEl.style.lineHeight = exactLhPx;
+    this.pageEl.style.setProperty('--typst-line-height', exactLhPx);
+  } else if (parRules.leading && parRules.leading.css) {
     var leadVal = parseFloat(parRules.leading.css);
     if (!isNaN(leadVal)) {
-      this.pageEl.style.lineHeight = (1 + leadVal * 0.72).toFixed(2);
+      this.pageEl.style.lineHeight = (0.72 + leadVal).toFixed(2);
+      this.pageEl.style.setProperty('--typst-line-height', this.pageEl.style.lineHeight);
     }
   } else {
-    this.pageEl.style.lineHeight = '';
+    this.pageEl.style.lineHeight = '1.37';
+    this.pageEl.style.setProperty('--typst-line-height', '1.37');
   }
 
-  if (parRules.spacing && parRules.spacing.css) {
+  if (typstMetrics && typstMetrics.parSpacingPt !== null && typstMetrics.parSpacingPt !== undefined) {
+    this.pageEl.style.setProperty('--par-spacing', (typstMetrics.parSpacingPt / ptPerPx).toFixed(2) + 'px');
+  } else if (parRules.spacing && parRules.spacing.css) {
     this.pageEl.style.setProperty('--par-spacing', parRules.spacing.css);
   } else {
     this.pageEl.style.removeProperty('--par-spacing');
+  }
+
+  if (typstMetrics && typstMetrics.listSpacingPt !== null && typstMetrics.listSpacingPt !== undefined) {
+    this.pageEl.style.setProperty('--list-spacing', (typstMetrics.listSpacingPt / ptPerPx).toFixed(2) + 'px');
+  } else {
+    this.pageEl.style.removeProperty('--list-spacing');
+  }
+
+  if (typstMetrics && typstMetrics.bulletIndentPt) {
+    this.pageEl.style.setProperty('--list-body-indent', (typstMetrics.bulletIndentPt / ptPerPx).toFixed(2) + 'px');
+  } else {
+    this.pageEl.style.removeProperty('--list-body-indent');
   }
 
   if (textRules.size && textRules.size.css) {
@@ -605,7 +645,7 @@ TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
 };
 
 TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
-  var oldMarkers = this.contentEl.querySelectorAll('.auto-page-break-divider');
+  var oldMarkers = this.contentEl.querySelectorAll('.auto-page-break-divider:not([data-auto-break-offset])');
   for (var m = 0; m < oldMarkers.length; m++) {
     if (oldMarkers[m].parentNode) oldMarkers[m].parentNode.removeChild(oldMarkers[m]);
   }
@@ -615,9 +655,15 @@ TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
     return;
   }
 
-  var pageNum = 2;
   for (var b = 0; b < naturalBreaks.length; b++) {
     var breakOffset = naturalBreaks[b];
+    var pageNum = b + 2;
+
+    // Already rendered inline by renderTopLevelBlocks split-SVG path
+    if (this.contentEl.querySelector('.auto-page-break-divider[data-auto-break-offset="' + breakOffset + '"]')) {
+      continue;
+    }
+
     var marker = document.createElement('div');
     marker.className = 'auto-page-break-divider';
     marker.setAttribute('data-auto-page', String(pageNum));
@@ -633,13 +679,40 @@ TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
       var lEnd = parseInt(vl.getAttribute('data-line-end'), 10);
       if (isNaN(lStart) || isNaN(lEnd)) continue;
 
+      if (breakOffset === lStart) {
+        vl.parentNode.insertBefore(marker, vl);
+        var pb0 = vl.closest ? vl.closest('.wysiwyg-block') : null;
+        if (pb0) pb0._pbDirty = true;
+        inserted = true;
+        break;
+      }
+
+      if (breakOffset > lStart && breakOffset < lEnd && vl.classList.contains('typ-wasm-prose-vline')) {
+        vl.parentNode.insertBefore(marker, vl.nextSibling);
+        var pbProse = vl.closest ? vl.closest('.wysiwyg-block') : null;
+        if (pbProse) pbProse._pbDirty = true;
+        inserted = true;
+        break;
+      }
       if (breakOffset > lStart && breakOffset < lEnd && vl.classList.contains('par-line')) {
+        // Only split direct .t-run children (or split right before a span starting at breakOffset)
         var runs = vl.querySelectorAll('.t-run[data-seg-start]');
         for (var r = 0; r < runs.length; r++) {
           var runEl = runs[r];
           var rS = parseInt(runEl.getAttribute('data-seg-start'), 10);
           var rE = parseInt(runEl.getAttribute('data-seg-end'), 10);
-          if (breakOffset > rS && breakOffset < rE && runEl.firstChild && runEl.firstChild.nodeType === 3) {
+          var topChild = runEl;
+          while (topChild.parentNode && topChild.parentNode !== vl) {
+            topChild = topChild.parentNode;
+          }
+          if (breakOffset === rS && topChild.parentNode === vl) {
+            vl.insertBefore(marker, topChild);
+            var pb1 = vl.closest ? vl.closest('.wysiwyg-block') : null;
+            if (pb1) pb1._pbDirty = true;
+            inserted = true;
+            break;
+          }
+          if (breakOffset > rS && breakOffset < rE && runEl.firstChild && runEl.firstChild.nodeType === 3 && runEl.parentNode === vl) {
             var fullText = runEl.firstChild.nodeValue || '';
             var splitIdx = breakOffset - rS;
             var leftEl = document.createElement('span');
@@ -659,10 +732,17 @@ TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
             var parentBlock = vl.closest ? vl.closest('.wysiwyg-block') : null;
             if (parentBlock) parentBlock._pbDirty = true;
 
-            runEl.parentNode.insertBefore(leftEl, runEl);
-            runEl.parentNode.insertBefore(marker, runEl);
-            runEl.parentNode.insertBefore(rightEl, runEl);
-            runEl.parentNode.removeChild(runEl);
+            vl.insertBefore(leftEl, runEl);
+            vl.insertBefore(marker, runEl);
+            vl.insertBefore(rightEl, runEl);
+            vl.removeChild(runEl);
+            inserted = true;
+            break;
+          }
+          if (breakOffset === rE && topChild.parentNode === vl) {
+            vl.insertBefore(marker, topChild.nextSibling);
+            var pb2 = vl.closest ? vl.closest('.wysiwyg-block') : null;
+            if (pb2) pb2._pbDirty = true;
             inserted = true;
             break;
           }
@@ -691,8 +771,6 @@ TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
         }
       }
     }
-
-    pageNum++;
   }
 };
 
@@ -786,6 +864,111 @@ TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffs
     runOff = lEnd + 1;
   }
   out += '</div>';
+  return out;
+};
+
+TypstWYSIWYGEditor.prototype.isBlockActivelyFocused = function(start, end) {
+  for (var i = 0; i < this.cursors.length; i++) {
+    var c = this.cursors[i];
+    var minC = Math.min(c.anchor, c.head);
+    var maxC = Math.max(c.anchor, c.head);
+    if (maxC >= start && minC <= end) return true;
+  }
+  return false;
+};
+
+TypstWYSIWYGEditor.prototype._areDelimitersBalancedAt = function(slice) {
+  var dCount = (slice.match(/\$/g) || []).length;
+  var ob = (slice.match(/\[/g) || []).length - (slice.match(/\]/g) || []).length;
+  var op = (slice.match(/\(/g) || []).length - (slice.match(/\)/g) || []).length;
+  var qCount = (slice.match(/"/g) || []).length;
+  var starCount = (slice.match(/\*/g) || []).length;
+  var underCount = (slice.match(/_/g) || []).length;
+  return dCount % 2 === 0 && ob === 0 && op === 0 && qCount % 2 === 0 && starCount % 2 === 0 && underCount % 2 === 0;
+};
+
+TypstWYSIWYGEditor.prototype.isPlainProseNode = function(n) {
+  if (!n || (n.type !== 'paragraph' && n.type !== 'list-item')) return false;
+  var inlines = n.inlines || [];
+  for (var i = 0; i < inlines.length; i++) {
+    var t = inlines[i].type;
+    if (t !== 'text' && t !== 'soft-nl' && t !== 'hard-nl') {
+      return false;
+    }
+  }
+  return true;
+};
+
+TypstWYSIWYGEditor.prototype.renderExactLineWrappedParagraph = function(n, scope, lineData, enumCounter) {
+  var isListItem = n.type === 'list-item';
+  var bodyStart = isListItem ? n.markerEnd : n.start;
+  var lineBreaks = lineData && Array.isArray(lineData.breaks) ? lineData.breaks : lineData;
+  var docLineMetrics = TypstWasmBridge.getLineMetrics(this.rawSource, bodyStart);
+  var lineHeightPt = (lineData && lineData.lineHeightPt) || (docLineMetrics && docLineMetrics.lineHeightPt) || null;
+
+  var lines = [];
+  var prev = bodyStart;
+  var validBreaks = (lineBreaks || []).filter(function(o) { return o > bodyStart && o < n.end; });
+  for (var i = 0; i < validBreaks.length; i++) {
+    lines.push({ start: prev, end: validBreaks[i] });
+    prev = validBreaks[i];
+  }
+  lines.push({ start: prev, end: n.end });
+
+  var lhStyle = lineHeightPt
+    ? ' style="line-height:' + (lineHeightPt / EditorConfig.page.ptPerPx).toFixed(2) + 'px;"'
+    : '';
+
+  if (lines.length <= 1) {
+    return this.renderBlockNodes([n], scope, null, enumCounter || 1).html;
+  }
+
+  var parRules = (scope && scope.setRules && scope.setRules.par) || {};
+  var isJustify = parRules.justify && (parRules.justify.value === true || parRules.justify.value === 'true');
+  var activeHeads = this.cursors.map(function(c) { return c.head; });
+  var indentEm = isListItem && n.indentSpaces ? (n.indentSpaces * 0.55).toFixed(2) : 0;
+  var markerGlyph = isListItem ? (n.listKind === 'bullet' ? '•' : ((enumCounter || 1) + '.')) : '';
+  var out = '';
+
+  for (var l = 0; l < lines.length; l++) {
+    var seg = lines[l];
+    var isFirstLine = l === 0;
+    var isLastLine = l === lines.length - 1;
+    var contentEnd = seg.end;
+    var trailingSpaceHtml = '';
+
+    if (!isLastLine && contentEnd > seg.start && /\s/.test(this.rawSource[contentEnd - 1])) {
+      var wsEnd = contentEnd;
+      while (contentEnd > seg.start && /\s/.test(this.rawSource[contentEnd - 1])) {
+        contentEnd--;
+      }
+      trailingSpaceHtml =
+        '<span class="t-softbreak" data-seg-start="' + contentEnd + '" data-seg-end="' + wsEnd + '" data-seg-kind="run"> </span>';
+    }
+
+    var inlines = TypstBidirectionalTranspiler.parseInlines(this.rawSource, seg.start, contentEnd, scope, [], activeHeads);
+    var inner = this.renderInlineNodes(inlines, scope);
+    if (!inner && !trailingSpaceHtml) {
+      inner = '<span class="t-run" data-seg-start="' + seg.start + '" data-seg-end="' + seg.end + '" data-seg-kind="run"></span>';
+    }
+
+    var baseCls = isListItem ? ('list-' + n.listKind) : 'par-line';
+    var justifyCls = (isJustify && !isLastLine) ? ' typ-exact-justify' : '';
+    var lastCls = isLastLine ? ' typ-exact-last-line' : '';
+    var gutterHtml = (isListItem && isFirstLine)
+      ? '<span class="list-marker-gutter" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="bracket-open">' + markerGlyph + '</span>'
+      : '';
+    var lineStartAttr = (isListItem && isFirstLine) ? n.markerStart : seg.start;
+    var styleStr = '';
+    if (lineHeightPt) styleStr += 'line-height:' + (lineHeightPt / EditorConfig.page.ptPerPx).toFixed(2) + 'px;';
+    if (isListItem && indentEm) styleStr += 'margin-left:' + indentEm + 'em;';
+    var styleAttr = styleStr ? (' style="' + styleStr + '"') : '';
+
+    out +=
+      '<div class="vline ' + baseCls + ' typ-exact-line' + justifyCls + lastCls + '"' + styleAttr + ' data-line-start="' + lineStartAttr + '" data-line-end="' + seg.end + '">' +
+        gutterHtml + inner + trailingSpaceHtml +
+      '</div>';
+  }
   return out;
 };
 
@@ -974,6 +1157,130 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
               renderedBlockSvg +
             '</div>' +
           '</div>';
+      }
+    } else if (
+      EditorConfig.rendering.batchProseWithTypst &&
+      TypstWasmBridge.ready &&
+      this.isPlainProseNode(n)
+    ) {
+      var isList = n.type === 'list-item';
+      var pStart = isList ? n.markerStart : n.start;
+      var bodyStart = isList ? n.markerEnd : n.start;
+      var pEnd = n.end;
+      var blockActive = this.isBlockActivelyFocused(n.start, pEnd);
+      var listPrefix = isList ? (n.listKind === 'enum' ? '+ ' : '- ') : '';
+      var extraPrelude = (isList && n.listKind === 'enum') ? ('#set enum(start: ' + enumCounter + ')\n') : '';
+      var cachedBreaks = TypstWasmBridge.getCachedLineBreaks(this.rawSource, bodyStart, pEnd, scope, listPrefix);
+      var docLM = TypstWasmBridge.getLineMetrics(this.rawSource, bodyStart);
+
+      if (!blockActive) {
+        if (!cachedBreaks) {
+          // Pre-warm exact breaks silently in the background so clicking into this line causes zero rewrap
+          TypstWasmBridge.getParagraphLineBreaks(this.rawSource, bodyStart, pEnd, scope, listPrefix, true);
+        }
+
+        var lineCount = cachedBreaks && cachedBreaks.breaks ? (cachedBreaks.breaks.length + 1) : 1;
+        var lhPt = (cachedBreaks && cachedBreaks.lineHeightPt) || (docLM && docLM.lineHeightPt) || null;
+        var boxMinHAttr = (lhPt && cachedBreaks)
+          ? ' style="min-height:' + ((lineCount * lhPt) / EditorConfig.page.ptPerPx).toFixed(2) + 'px;"'
+          : '';
+        var listCls = isList ? ' typ-prose-list-item' : '';
+        var naturalBreaks = TypstWasmBridge.naturalPageBreakOffsets || [];
+        var innerBreaks = naturalBreaks.filter(function(b) { return b > pStart && b < pEnd; });
+
+        if (!isList && innerBreaks.length > 0) {
+          var partStart = pStart;
+          var splitHtml = '';
+          var parRules = (scope && scope.setRules && scope.setRules.par) || {};
+          var isJust = parRules.justify && (parRules.justify.value === true || parRules.justify.value === 'true');
+          var canSplitSvg = true;
+
+          for (var ib = 0; ib < innerBreaks.length; ib++) {
+            if (!this._areDelimitersBalancedAt(this.rawSource.slice(partStart, innerBreaks[ib]))) {
+              canSplitSvg = false;
+              break;
+            }
+            partStart = innerBreaks[ib];
+          }
+
+          if (canSplitSvg) {
+            partStart = pStart;
+            for (var sb = 0; sb <= innerBreaks.length; sb++) {
+              var partEnd = sb < innerBreaks.length ? innerBreaks[sb] : pEnd;
+              var rawPart = this.rawSource.slice(partStart, partEnd);
+              if (sb < innerBreaks.length) {
+                rawPart = rawPart.replace(/\s+$/, '') + (isJust ? '#linebreak(justify: true)' : '');
+              } else {
+                rawPart = rawPart.replace(/^\s+/, '');
+              }
+              var partState = TypstWasmBridge.getProseBlockState(
+                rawPart,
+                this.rawSource,
+                'prose-split:' + partStart + ':' + partEnd,
+                partStart,
+                scope,
+                ''
+              );
+              if (partState.svg && partState.svg.indexOf('<svg') !== -1) {
+                splitHtml +=
+                  '<div class="vline typ-wasm-prose-vline" data-line-start="' + partStart + '" data-line-end="' + partEnd + '">' +
+                    '<div class="typ-wasm-prose-render" data-seg-start="' + partStart + '" data-seg-end="' + partEnd + '" data-seg-kind="pill" data-focus-offset="' + partStart + '">' +
+                      partState.svg +
+                    '</div>' +
+                  '</div>';
+              } else {
+                canSplitSvg = false;
+                break;
+              }
+              if (sb < innerBreaks.length) {
+                var pgNum = 2 + naturalBreaks.indexOf(innerBreaks[sb]);
+                splitHtml +=
+                  '<div class="auto-page-break-divider" data-auto-page="' + pgNum + '" data-auto-break-offset="' + innerBreaks[sb] + '">' +
+                    '<span>Page ' + pgNum + '</span>' +
+                  '</div>';
+              }
+              partStart = partEnd;
+            }
+          }
+
+          if (canSplitSvg) {
+            html = splitHtml;
+          } else {
+            var fbRes = this.renderBlockNodes([n], scope, null, enumCounter);
+            html = fbRes.html;
+            enumCounter = fbRes.enumCounter;
+          }
+        } else {
+          var proseCode = this.rawSource.slice(pStart, pEnd);
+          var proseState = TypstWasmBridge.getProseBlockState(
+            proseCode,
+            this.rawSource,
+            'prose:' + pStart,
+            pStart,
+            scope,
+            extraPrelude
+          );
+          if (proseState.svg && proseState.svg.indexOf('<svg') !== -1) {
+            var focusTarget = isList ? n.markerEnd : pStart;
+            html =
+              '<div class="vline typ-wasm-prose-vline' + listCls + '" data-line-start="' + pStart + '" data-line-end="' + pEnd + '">' +
+                '<div class="typ-wasm-prose-render"' + boxMinHAttr + ' data-seg-start="' + pStart + '" data-seg-end="' + pEnd + '" data-seg-kind="pill" data-focus-offset="' + focusTarget + '">' +
+                  proseState.svg +
+                '</div>' +
+              '</div>';
+            if (isList && n.listKind === 'enum') enumCounter++;
+          } else {
+            var uncachedRes = this.renderBlockNodes([n], scope, null, enumCounter);
+            html = uncachedRes.html;
+            enumCounter = uncachedRes.enumCounter;
+          }
+        }
+      } else {
+        var exactBreaks = TypstWasmBridge.getParagraphLineBreaks(this.rawSource, bodyStart, pEnd, scope, listPrefix, false);
+        html = exactBreaks
+          ? this.renderExactLineWrappedParagraph(n, scope, exactBreaks, enumCounter)
+          : this.renderBlockNodes([n], scope, null, enumCounter).html;
+        if (isList && n.listKind === 'enum') enumCounter++;
       }
     } else {
       var singleRes = this.renderBlockNodes([n], scope, null, enumCounter);

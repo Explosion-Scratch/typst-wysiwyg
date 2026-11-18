@@ -8,7 +8,7 @@ import { escapeHtml } from './config.js';
  * 9. TYPST SYNTAX HIGHLIGHTER & EXPRESSION-SAFE UNIT SCRUBBER
  *************************************************************************/
 var TypstSyntaxHighlighter = {
-  tokenRegex: /(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)\b)|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)|(-?\d+(?:\.\d+)?)|(\$[^$\n]*\$?)|([#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)|(\s+)|([^\s#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)/g,
+  tokenRegex: /^(\s*={1,6}\s+[^\n]*)|(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)\b)|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|([a-zA-Z_][a-zA-Z0-9_-]*(?=\s*:))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)|(-?\d+(?:\.\d+)?)|(\$[^$\n]*\$?)|([#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)|(\s+)|([^\s#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)/gm,
 
   // Checks whether a unit token in rawCode is part of a binary expression like `2pt + col`
   isCompoundUnitExpression: function(rawCode, matchIndex, matchLen) {
@@ -74,7 +74,7 @@ var TypstSyntaxHighlighter = {
       return '<span class="t-run" data-seg-start="' + absStart + '" data-seg-end="' + absStart + '" data-seg-kind="' + kind + '"></span>';
     }
     var out = '';
-    var re = new RegExp(this.tokenRegex.source, 'g');
+    var re = new RegExp(this.tokenRegex.source, 'gm');
     var m;
     while ((m = re.exec(rawCode)) !== null) {
       var tok = m[0];
@@ -85,9 +85,10 @@ var TypstSyntaxHighlighter = {
       var swatchHtml = '';
 
       if (m[1]) {
-        cls = 'tok-comment';
+        cls = 'tok-heading';
       } else if (m[2]) {
-        // rgb(...) or luma(...) call: place swatch directly inside parens before color argument
+        cls = 'tok-comment';
+      } else if (m[3]) {
         var cleanFn = tok.replace(/^#/, '');
         var hexInside = cleanFn.match(/^rgb\(\s*["'](#[0-9a-fA-F]{3,8})["']\s*\)$/);
         var colObj = TypstScopeEvaluator.evalExpr(cleanFn, scope);
@@ -127,34 +128,36 @@ var TypstSyntaxHighlighter = {
           continue;
         }
         cls = 'tok-fn';
-      } else if (m[3]) {
+      } else if (m[4]) {
         cls = 'tok-str';
         if (/^["']#[0-9a-fA-F]{3,8}["']$/.test(tok)) {
           var hexVal = tok.slice(1, -1);
           var parsedCol = TypstScopeEvaluator.parseHexColor(hexVal);
           swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(parsedCol.css) + '" data-color-start="' + (tStart + 1) + '" data-color-end="' + (tEnd - 1) + '" data-color-mode="hex" data-color-hex="' + escapeHtml(hexVal) + '" title="Pick color (' + escapeHtml(hexVal) + ')"></span>';
         }
-      } else if (m[4]) {
-        cls = 'tok-kw';
       } else if (m[5]) {
+        cls = 'tok-kw';
+      } else if (m[6]) {
         cls = 'tok-fn';
-      } else if (m[6] !== undefined && m[7] !== undefined) {
+      } else if (m[7]) {
+        cls = 'tok-param';
+      } else if (m[8] !== undefined && m[9] !== undefined) {
         var isCompound = this.isCompoundUnitExpression(rawCode, m.index, tok.length);
         cls = 'tok-num unit-scrub';
         extraAttrs =
           ' data-unit-start="' + tStart + '"' +
           ' data-unit-end="' + tEnd + '"' +
-          ' data-unit-val="' + escapeHtml(m[6]) + '"' +
-          ' data-unit-suffix="' + escapeHtml(m[7]) + '"' +
+          ' data-unit-val="' + escapeHtml(m[8]) + '"' +
+          ' data-unit-suffix="' + escapeHtml(m[9]) + '"' +
           (isCompound ? ' data-unit-compound="true"' : '') +
           ' title="Drag up/down to scrub (' + escapeHtml(tok) + '), hold Shift for 0.1 steps"';
-      } else if (m[8]) {
-        cls = 'tok-num';
-      } else if (m[9]) {
-        cls = 'tok-math';
       } else if (m[10]) {
-        cls = 'tok-sym';
+        cls = 'tok-num';
+      } else if (m[11]) {
+        cls = 'tok-math';
       } else if (m[12]) {
+        cls = 'tok-sym';
+      } else if (m[14]) {
         var cleanIdent = tok.replace(/^#/, '');
         if (Object.prototype.hasOwnProperty.call(TypstScopeEvaluator.namedColors, cleanIdent)) {
           var namedHex = TypstScopeEvaluator.namedColors[cleanIdent];
@@ -182,7 +185,8 @@ function renderTypstMarkdownHtml(mdText, scope) {
       return '<code class="tm-md-inline-code">' + code + '</code>';
     });
     html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
-    html = html.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    html = html.replace(/(^|[^*\w])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+    html = html.replace(/(^|[^\w])_([^_\n]+)_/g, '$1<em>$2</em>');
     html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
     return html;
   };

@@ -1,4 +1,4 @@
-import { EditorState, Compartment } from '@codemirror/state';
+import { EditorState, Compartment, StateEffect, StateField } from '@codemirror/state';
 import {
   EditorView,
   keymap,
@@ -24,6 +24,7 @@ import {
   indentOnInput,
 } from '@codemirror/language';
 import {
+  autocompletion,
   completionKeymap,
   startCompletion,
 } from '@codemirror/autocomplete';
@@ -33,8 +34,9 @@ import { tags } from '@lezer/highlight';
 import { TypstScopeEvaluator } from './scope.js';
 import { TypstSyntaxHighlighter, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
-import { fileUriFor } from './tinymist/client.js';
-import { initTinymistLsp } from './tinymist/lsp-transport.js';
+import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
+import { initTinymistLsp, getTinymistLsp } from './tinymist/lsp-transport.js';
+import { TypstCompletionEngine, createTinymistCmCompletionSource } from './completion.js';
 
 const TYPST_KEYWORDS = new Set([
   'let', 'set', 'show', 'import', 'include', 'context', 'if', 'else',
@@ -44,21 +46,22 @@ const TYPST_KEYWORDS = new Set([
 
 const typstStreamLanguage = StreamLanguage.define({
   startState() {
-    return { blockCommentDepth: 0, inMath: false };
+    return { blockCommentDepth: 0 };
   },
   token(stream, state) {
     if (state.blockCommentDepth > 0) {
       while (!stream.eol()) {
-        if (stream.match('/*')) {
-          state.blockCommentDepth++;
-        } else if (stream.match('*/')) {
+        if (stream.match('/*')) state.blockCommentDepth++;
+        else if (stream.match('*/')) {
           state.blockCommentDepth--;
           if (state.blockCommentDepth === 0) break;
-        } else {
-          stream.next();
-        }
+        } else stream.next();
       }
       return 'comment';
+    }
+
+    if (stream.sol() && stream.match(/^\s*={1,6}\s+.*$/)) {
+      return 'heading';
     }
 
     if (stream.eatSpace()) return null;
@@ -71,14 +74,11 @@ const typstStreamLanguage = StreamLanguage.define({
     if (stream.match('/*')) {
       state.blockCommentDepth = 1;
       while (!stream.eol()) {
-        if (stream.match('/*')) {
-          state.blockCommentDepth++;
-        } else if (stream.match('*/')) {
+        if (stream.match('/*')) state.blockCommentDepth++;
+        else if (stream.match('*/')) {
           state.blockCommentDepth--;
           if (state.blockCommentDepth === 0) break;
-        } else {
-          stream.next();
-        }
+        } else stream.next();
       }
       return 'comment';
     }
@@ -87,11 +87,8 @@ const typstStreamLanguage = StreamLanguage.define({
       stream.next();
       while (!stream.eol()) {
         const ch = stream.next();
-        if (ch === '\\') {
-          stream.next();
-        } else if (ch === '"') {
-          break;
-        }
+        if (ch === '\\') stream.next();
+        else if (ch === '"') break;
       }
       return 'string';
     }
@@ -106,12 +103,36 @@ const typstStreamLanguage = StreamLanguage.define({
       return 'atom';
     }
 
-    if (stream.match(/^<[a-zA-Z_][a-zA-Z0-9_:-]*>/)) {
-      return 'labelName';
+    if (stream.peek() === '*') {
+      stream.next();
+      while (!stream.eol()) {
+        const ch = stream.next();
+        if (ch === '\\') stream.next();
+        else if (ch === '*') break;
+      }
+      return 'strong';
     }
-    if (stream.match(/^@[a-zA-Z_][a-zA-Z0-9_:-]*/)) {
-      return 'labelName';
+
+    if (stream.peek() === '_') {
+      stream.next();
+      while (!stream.eol()) {
+        const ch = stream.next();
+        if (ch === '\\') stream.next();
+        else if (ch === '_') break;
+      }
+      return 'emphasis';
     }
+
+    if (stream.peek() === '`') {
+      stream.next();
+      while (!stream.eol()) {
+        if (stream.next() === '`') break;
+      }
+      return 'monospace';
+    }
+
+    if (stream.match(/^<[a-zA-Z_][a-zA-Z0-9_:-]*>/)) return 'labelName';
+    if (stream.match(/^@[a-zA-Z_][a-zA-Z0-9_:-]*/)) return 'labelName';
 
     if (stream.match(/^-?\d+(?:\.\d+)?(?:pt|mm|cm|in|em|%|deg|rad|fr)?\b/)) {
       return 'number';
@@ -122,6 +143,10 @@ const typstStreamLanguage = StreamLanguage.define({
       if (TYPST_KEYWORDS.has(word)) return 'keyword';
       if (stream.peek() === '(' || stream.peek() === '[') return 'function';
       return 'variableName';
+    }
+
+    if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*:)/)) {
+      return 'propertyName';
     }
 
     if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_-]*/)) {
@@ -141,8 +166,13 @@ const typstStreamLanguage = StreamLanguage.define({
 });
 
 const typstHighlightStyle = HighlightStyle.define([
+  { tag: tags.heading, color: '#0f172a', fontWeight: '700', textDecoration: 'underline', textUnderlineOffset: '3px' },
+  { tag: tags.strong, fontWeight: '700' },
+  { tag: tags.emphasis, fontStyle: 'italic' },
+  { tag: tags.monospace, color: '#0f766e', backgroundColor: '#f1f5f9' },
   { tag: tags.keyword, color: '#7c3aed', fontWeight: '600' },
-  { tag: tags.function(tags.variableName), color: '#2563eb' },
+  { tag: tags.function(tags.variableName), color: '#2563eb', fontWeight: '500' },
+  { tag: tags.propertyName, color: '#0369a1' },
   { tag: tags.string, color: '#059669' },
   { tag: tags.number, color: '#d97706' },
   { tag: tags.atom, color: '#0d9488' },
@@ -440,6 +470,115 @@ function ensureTooltipHighlighter(getScope) {
   });
   activeTooltipObserver.observe(document.body, { childList: true, subtree: true });
 }
+const setSemanticDecosEffect = StateEffect.define();
+
+const semanticDecosField = StateField.define({
+  create() {
+    return Decoration.none;
+  },
+  update(decos, tr) {
+    for (const e of tr.effects) {
+      if (e.is(setSemanticDecosEffect)) return e.value;
+    }
+    return tr.docChanged ? decos.map(tr.changes) : decos;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource }) {
+  return [
+    semanticDecosField,
+    ViewPlugin.fromClass(
+      class {
+        constructor(view) {
+          this._timer = null;
+          this._seq = 0;
+          this._destroyed = false;
+          this.scheduleFetch(view, 40);
+        }
+
+        update(update) {
+          if (update.docChanged) {
+            this.scheduleFetch(update.view, 140);
+          }
+        }
+
+        destroy() {
+          this._destroyed = true;
+          clearTimeout(this._timer);
+        }
+
+        scheduleFetch(view, delay) {
+          clearTimeout(this._timer);
+          this._timer = setTimeout(() => this.fetchTokens(view), delay);
+        }
+
+        async fetchTokens(view) {
+          if (this._destroyed) return;
+          const lsp = getTinymistLsp();
+          if (!lsp || !lsp.isReady()) return;
+          const legend = lsp.getSemanticLegend && lsp.getSemanticLegend();
+          if (!legend || !Array.isArray(legend.tokenTypes)) return;
+
+          const seq = ++this._seq;
+          const fullText = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
+          const uri = fileUriFor(TypstVFS.activeFile);
+          try {
+            await lsp.syncDocument(uri, fullText);
+            const res = await lsp.requestInternal('textDocument/semanticTokens/full', {
+              textDocument: { uri },
+            });
+            if (this._destroyed || seq !== this._seq || !res || !Array.isArray(res.data)) return;
+
+            const data = res.data;
+            const blockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
+            const docLen = view.state.doc.length;
+            const marks = [];
+            let line = 0;
+            let char = 0;
+
+            for (let i = 0; i + 4 < data.length; i += 5) {
+              const dLine = data[i];
+              const dStart = data[i + 1];
+              const len = data[i + 2];
+              const typeIdx = data[i + 3];
+              const modMask = data[i + 4];
+              if (dLine > 0) {
+                line += dLine;
+                char = dStart;
+              } else {
+                char += dStart;
+              }
+
+              const gFrom = positionToOffset(fullText, { line, character: char });
+              const lFrom = gFrom - blockStart;
+              const lTo = lFrom + len;
+              if (lFrom < 0 || lTo > docLen || lTo <= lFrom) continue;
+
+              const tName = legend.tokenTypes[typeIdx] || '';
+              const safeType = tName.replace(/[^a-zA-Z0-9_-]/g, '-');
+              const modClasses = [];
+              if (Array.isArray(legend.tokenModifiers)) {
+                for (let m = 0; m < legend.tokenModifiers.length; m++) {
+                  if (modMask & (1 << m)) {
+                    modClasses.push('cm-sem-mod-' + legend.tokenModifiers[m].replace(/[^a-zA-Z0-9_-]/g, '-'));
+                  }
+                }
+              }
+              const cls = ('cm-sem-' + safeType + ' ' + modClasses.join(' ')).trim();
+              marks.push(Decoration.mark({ class: cls }).range(lFrom, lTo));
+            }
+
+            if (!this._destroyed && seq === this._seq) {
+              view.dispatch({ effects: setSemanticDecosEffect.of(Decoration.set(marks, true)) });
+            }
+          } catch (_) {}
+        }
+      },
+    ),
+  ];
+}
+
 
 export function createTypstCodeEditor(opts) {
   const {
@@ -551,6 +690,19 @@ export function createTypstCodeEditor(opts) {
     highlightSelectionMatches(),
     colorSwatchPlugin,
     lspCompartment.of(lsp.client.plugin(pluginUri, 'typst')),
+    autocompletion({
+      override: [
+        createTinymistCmCompletionSource({
+          getFileName: () => TypstVFS.activeFile,
+          getBlockStart: () => (isFullSource ? 0 : getBlockStart()),
+          getRawSource: () => (isFullSource && view ? view.state.doc.toString() : getRawSource()),
+          getScope,
+        }),
+      ],
+      activateOnTyping: true,
+      icons: true,
+    }),
+    createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource }),
     keymap.of([
       ...extraKeymaps,
       ...completionKeymap,

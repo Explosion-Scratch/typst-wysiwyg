@@ -46,14 +46,32 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function(manual, allowAutoOpen) {
   var activeItem = items[this.lspActiveIndex];
   var scope = this.lastCompile ? this.lastCompile.scope : null;
 
+  var formatSigHtml = function(sigHint) {
+    if (!sigHint || !sigHint.label) return escapeHtml(items[0].modeLabel || 'Tinymist LSP');
+    var lbl = sigHint.label;
+    var pIdx = sigHint.activeParameter || 0;
+    var activeParam = sigHint.parameters && sigHint.parameters[pIdx];
+    if (!activeParam || !activeParam.label) return escapeHtml(lbl);
+    if (Array.isArray(activeParam.label) && activeParam.label.length === 2) {
+      var s = activeParam.label[0], e = activeParam.label[1];
+      return escapeHtml(lbl.slice(0, s)) + '<span class="lsp-sig-active-param">' + escapeHtml(lbl.slice(s, e)) + '</span>' + escapeHtml(lbl.slice(e));
+    }
+    if (typeof activeParam.label === 'string') {
+      var idx = lbl.indexOf(activeParam.label);
+      if (idx !== -1) {
+        return escapeHtml(lbl.slice(0, idx)) + '<span class="lsp-sig-active-param">' + escapeHtml(activeParam.label) + '</span>' + escapeHtml(lbl.slice(idx + activeParam.label.length));
+      }
+    }
+    return escapeHtml(lbl);
+  };
+
   var renderPopupContents = function() {
     var pos = self.cursorEngine.sourceToVisualPosition(head);
     popup.style.left = Math.min(window.innerWidth - EditorConfig.overlays.lspPopupMarginX, Math.max(12, pos.clientX)) + 'px';
     popup.style.top = Math.min(window.innerHeight - EditorConfig.overlays.lspPopupMarginY, pos.clientY + EditorConfig.overlays.lspPopupOffsetY) + 'px';
 
     var sigHint = TypstCompletionEngine.getActiveSignatureHint();
-    var headerTitle = sigHint && sigHint.label ? sigHint.label : (items[0].modeLabel || 'Tinymist LSP');
-    var html = '<div class="lsp-header"><span>' + escapeHtml(headerTitle) + '</span><span>Tab / ↵</span></div>';
+    var html = '<div class="lsp-header"><span>' + formatSigHtml(sigHint) + '</span><span>Tab / ↵</span></div>';
     for (var i = 0; i < items.length; i++) {
       var it = items[i];
       html +=
@@ -66,8 +84,9 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function(manual, allowAutoOpen) {
         '</div>';
     }
     var curActive = items[self.lspActiveIndex];
-    if (curActive && curActive.documentation) {
-      html += '<div class="lsp-doc-pane">' + renderTypstMarkdownHtml(curActive.documentation, scope) + '</div>';
+    if (curActive && (curActive.documentation || curActive.detail)) {
+      var docBody = curActive.documentation || ('`' + curActive.detail + '`');
+      html += '<div class="lsp-doc-pane">' + renderTypstMarkdownHtml(docBody, scope) + '</div>';
     }
     popup.innerHTML = html;
     popup.classList.add('open');
@@ -91,10 +110,52 @@ TypstWYSIWYGEditor.prototype.acceptLspCompletion = function(idx) {
   var item = this.lspItems[idx !== undefined ? idx : this.lspActiveIndex];
   if (!item) return false;
   this.pushUndo();
-  var before = this.rawSource.slice(0, item.tokenStart);
-  var after = this.rawSource.slice(item.tokenEnd);
-  this.rawSource = before + item.insert + after;
-  var newHead = item.tokenStart + item.insert.length - (item.cursorBack || 0);
+
+  var liveHead = this.cursors[0] ? this.cursors[0].head : 0;
+  var replaceStart = item.tokenStart;
+  var replaceEnd = item.tokenEnd;
+  if (
+    typeof replaceStart !== 'number' ||
+    typeof replaceEnd !== 'number' ||
+    replaceStart > liveHead ||
+    replaceEnd < liveHead ||
+    (liveHead - replaceStart) > 80
+  ) {
+    var liveCtx = TypstCompletionEngine.detectContext(this.rawSource, liveHead);
+    replaceStart = liveCtx ? liveCtx.tokenStart : liveHead;
+    replaceEnd = liveCtx ? liveCtx.tokenEnd : liveHead;
+  }
+
+  var edits = [];
+  if (Array.isArray(item.additionalTextEdits) && item.additionalTextEdits.length > 0) {
+    var lines = this.rawSource.split('\n');
+    var toOff = function(p) {
+      var ln = Math.max(0, Math.min(p.line || 0, lines.length - 1));
+      var ch = Math.max(0, Math.min(p.character || 0, lines[ln].length));
+      var off = 0;
+      for (var k = 0; k < ln; k++) off += lines[k].length + 1;
+      return off + ch;
+    };
+    for (var i = 0; i < item.additionalTextEdits.length; i++) {
+      var ed = item.additionalTextEdits[i];
+      if (!ed || !ed.range) continue;
+      edits.push({ start: toOff(ed.range.start), end: toOff(ed.range.end), text: ed.newText || '' });
+    }
+  }
+  edits.push({ start: replaceStart, end: replaceEnd, text: item.insert, isPrimary: true });
+  edits.sort(function(a, b) { return b.start - a.start; });
+
+  var newHead = replaceStart + item.insert.length - (item.cursorBack || 0);
+  var shiftBeforePrimary = 0;
+  for (var e = 0; e < edits.length; e++) {
+    var cur = edits[e];
+    if (!cur.isPrimary && cur.end <= replaceStart) {
+      shiftBeforePrimary += cur.text.length - (cur.end - cur.start);
+    }
+    this.rawSource = this.rawSource.slice(0, cur.start) + cur.text + this.rawSource.slice(cur.end);
+  }
+  newHead += shiftBeforePrimary;
+
   this.cursors = [{ anchor: newHead, head: newHead, preferredX: null }];
   this.lspItems = [];
   var popup = document.getElementById('lspPopup');

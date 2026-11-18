@@ -223,14 +223,21 @@ export function initTinymistLsp(opts = {}) {
   function handleServerRequest(method, params, respond) {
     if (method === 'workspace/configuration') {
       const items = params?.items || [];
-      respond(
-        items.map((item) => {
-          if (item?.section && Object.prototype.hasOwnProperty.call(TINYMIST_CONFIG, item.section)) {
-            return TINYMIST_CONFIG[item.section];
+      const lookupSection = (section) => {
+        if (!section || section === 'tinymist') return TINYMIST_CONFIG;
+        const normalized = section.startsWith('tinymist.') ? section.slice(9) : section;
+        const parts = normalized.split('.');
+        let cur = TINYMIST_CONFIG;
+        for (let i = 0; i < parts.length; i++) {
+          if (cur && typeof cur === 'object' && Object.prototype.hasOwnProperty.call(cur, parts[i])) {
+            cur = cur[parts[i]];
+          } else {
+            return null;
           }
-          return TINYMIST_CONFIG;
-        }),
-      );
+        }
+        return cur;
+      };
+      respond(items.map((item) => lookupSection(item?.section)));
       return;
     }
     if (method === 'window/showMessageRequest') {
@@ -448,7 +455,71 @@ export function initTinymistLsp(opts = {}) {
 
       if (msg.method === 'initialize') {
         initReqId = msg.id;
-        postToWorker(msg);
+        const params = msg.params ? { ...msg.params } : {};
+        params.workspaceFolders = params.workspaceFolders || [
+          { uri: 'file:///', name: 'workspace' },
+        ];
+        const td = params.capabilities?.textDocument || {};
+        params.capabilities = {
+          ...(params.capabilities || {}),
+          workspace: {
+            ...(params.capabilities?.workspace || {}),
+            configuration: true,
+            workspaceFolders: true,
+          },
+          textDocument: {
+            ...td,
+            hover: {
+              dynamicRegistration: false,
+              contentFormat: ['markdown', 'plaintext'],
+            },
+            signatureHelp: {
+              dynamicRegistration: false,
+              signatureInformation: {
+                documentationFormat: ['markdown', 'plaintext'],
+                parameterInformation: { labelOffsetSupport: true },
+                activeParameterSupport: true,
+              },
+              contextSupport: true,
+            },
+            semanticTokens: {
+              dynamicRegistration: false,
+              requests: { full: true, range: false },
+              tokenTypes: [
+                'comment', 'string', 'keyword', 'operator', 'number',
+                'function', 'variable', 'parameter', 'type', 'namespace',
+                'punct', 'escape', 'pol', 'heading', 'strong', 'emph',
+                'raw', 'math', 'link', 'label', 'ref', 'decorator',
+              ],
+              tokenModifiers: [
+                'declaration', 'definition', 'readonly', 'static',
+                'strong', 'emph', 'heading', 'math',
+              ],
+              formats: ['relative'],
+            },
+            completion: {
+              dynamicRegistration: false,
+              contextSupport: true,
+              completionItem: {
+                snippetSupport: true,
+                commitCharactersSupport: true,
+                documentationFormat: ['markdown', 'plaintext'],
+                deprecatedSupport: true,
+                preselectSupport: true,
+                labelDetailsSupport: true,
+                insertReplaceSupport: true,
+                resolveSupport: {
+                  properties: ['documentation', 'detail', 'additionalTextEdits'],
+                },
+                insertTextModeSupport: { valueSet: [1, 2] },
+              },
+              completionItemKind: {
+                valueSet: Array.from({ length: 25 }, (_, i) => i + 1),
+              },
+            },
+          },
+        };
+        postToWorker({ ...msg, params });
         return;
       }
 
@@ -610,6 +681,16 @@ export function initTinymistLsp(opts = {}) {
     isReady: () => Boolean(alive && initialized),
     getCapabilities: () => serverCapabilities,
     getServerInfo: () => serverInfo,
+    getSemanticLegend: () => serverCapabilities?.semanticTokensProvider?.legend || null,
+    getVersionSkew: () => {
+      const reportedVer = serverInfo?.version || workerVersion;
+      if (!compilerVersion || !reportedVer) return null;
+      const tinymistMinor = String(reportedVer).split('.').slice(0, 2).join('.');
+      const typstMinor = String(compilerVersion).split('.').slice(0, 2).join('.');
+      return tinymistMinor !== typstMinor
+        ? { tinymist: reportedVer, typst: compilerVersion }
+        : null;
+    },
     getWorkerVersion: () => workerVersion,
     getVersion: (uri) => docState.get(uri)?.version || 0,
     getLastError: () => lastError,

@@ -240,6 +240,91 @@ var TypstScopeEvaluator = {
     }
   },
 
+  parseLengthToPt: function(valObjOrStr, refPt) {
+    if (!valObjOrStr) return null;
+    var raw = typeof valObjOrStr === 'string'
+      ? valObjOrStr
+      : (valObjOrStr.css || valObjOrStr.value || '');
+    var m = String(raw).trim().match(/^(-?\d+(?:\.\d+)?)(pt|mm|cm|in|px|em|%)$/);
+    if (!m) return null;
+    var n = parseFloat(m[1]);
+    var u = m[2];
+    if (u === 'pt') return n;
+    if (u === 'mm') return n * (72 / 25.4);
+    if (u === 'cm') return n * (72 / 2.54);
+    if (u === 'in') return n * 72;
+    if (u === 'px') return n * 0.75;
+    if (u === 'em') return n * 11;
+    if (u === '%' && refPt) return (n / 100) * refPt;
+    return null;
+  },
+
+  resolvePageMetrics: function(scope, defaultWidthPt, defaultHeightPt) {
+    var wPt = defaultWidthPt || 595.28;
+    var hPt = defaultHeightPt || 841.89;
+    var pageRules = (scope && scope.setRules && scope.setRules.page) || {};
+
+    if (pageRules.paper && pageRules.paper.value) {
+      var paper = String(pageRules.paper.value).toLowerCase();
+      if (paper === 'us-letter') { wPt = 612; hPt = 792; }
+      else if (paper === 'a5') { wPt = 419.53; hPt = 595.28; }
+      else if (paper === 'legal') { wPt = 612; hPt = 1008; }
+      else if (paper === 'a4') { wPt = 595.28; hPt = 841.89; }
+    }
+    if (pageRules.width) {
+      var cw = this.parseLengthToPt(pageRules.width, wPt);
+      if (cw && cw > 50) wPt = cw;
+    }
+    if (pageRules.height) {
+      var ch = this.parseLengthToPt(pageRules.height, hPt);
+      if (ch && ch > 50) hPt = ch;
+    }
+
+    // Typst's `margin: auto` formula: (2.5 / 21) * min(width, height)
+    var autoMarginPt = (2.5 / 21) * Math.min(wPt, hPt);
+    var mTop = autoMarginPt;
+    var mBottom = autoMarginPt;
+    var mLeft = autoMarginPt;
+    var mRight = autoMarginPt;
+
+    if (pageRules.margin) {
+      var mRaw = String(pageRules.margin.value || pageRules.margin.css || '').trim();
+      if (mRaw.startsWith('(') && mRaw.endsWith(')')) {
+        var inner = mRaw.slice(1, -1);
+        var parts = inner.split(',');
+        for (var i = 0; i < parts.length; i++) {
+          var kv = parts[i].split(':');
+          if (kv.length !== 2) continue;
+          var k = kv[0].trim();
+          var vPt = this.parseLengthToPt(kv[1].trim(), (k === 'x' || k === 'left' || k === 'right') ? wPt : hPt);
+          if (vPt === null) continue;
+          if (k === 'x') { mLeft = vPt; mRight = vPt; }
+          else if (k === 'y') { mTop = vPt; mBottom = vPt; }
+          else if (k === 'top') mTop = vPt;
+          else if (k === 'bottom') mBottom = vPt;
+          else if (k === 'left') mLeft = vPt;
+          else if (k === 'right') mRight = vPt;
+          else if (k === 'rest') { mTop = vPt; mBottom = vPt; mLeft = vPt; mRight = vPt; }
+        }
+      } else {
+        var uniformPt = this.parseLengthToPt(pageRules.margin, Math.min(wPt, hPt));
+        if (uniformPt !== null) {
+          mTop = mBottom = mLeft = mRight = uniformPt;
+        }
+      }
+    }
+
+    return {
+      widthPt: wPt,
+      heightPt: hPt,
+      marginTopPt: mTop,
+      marginBottomPt: mBottom,
+      marginLeftPt: mLeft,
+      marginRightPt: mRight,
+      contentWidthPt: Math.max(80, wPt - mLeft - mRight),
+    };
+  },
+
   parseArgsAndCells: function(argsStr, argsStartOffset, scope) {
     var result = { _pos: [], _cells: [], _quotedStrings: [], _nestedCalls: [], _namedList: [] };
     if (!argsStr || !argsStr.trim()) return result;

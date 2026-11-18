@@ -6,7 +6,25 @@ export const TINYMIST_CONFIG = {
   triggerParameterHints: true,
   triggerSuggestAndParameterHints: true,
   supportHtmlInMarkdown: false,
-  lint: { enabled: true },
+  postfix: true,
+  postfixUfcs: true,
+  postfixUfcsLeft: true,
+  postfixUfcsRight: true,
+  postfixSnippets: true,
+  semanticTokens: 'enable',
+  formatterMode: 'typstyle',
+  exportPdf: 'never',
+  compileStatus: 'enable',
+  lint: { enabled: true, when: 'onType' },
+  completion: {
+    triggerOnSnippetPlaceholders: true,
+    symbol: 'step',
+    postfix: true,
+    postfixUfcs: true,
+    postfixUfcsLeft: true,
+    postfixUfcsRight: true,
+    postfixSnippets: true,
+  },
 };
 
 export function fileUriFor(path) {

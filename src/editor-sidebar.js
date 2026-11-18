@@ -42,12 +42,77 @@ TypstWYSIWYGEditor.prototype.confirmImagePasteUpload = function() {
   }
 };
 
+TypstWYSIWYGEditor.prototype.promptNewFileModal = function() {
+  var modal = document.getElementById('newFileModal');
+  var input = document.getElementById('newFileNameInput');
+  if (!modal || !input) return;
+  input.value = EditorConfig.files.defaultNewSectionPrefix + Object.keys(TypstVFS.files).length + EditorConfig.files.defaultNewSectionExt;
+  modal.classList.add('open');
+  setTimeout(function() {
+    input.focus();
+    input.select();
+  }, EditorConfig.overlays.modalFocusDelayMs);
+};
+
+TypstWYSIWYGEditor.prototype.createNewWorkspaceFile = function(rawName) {
+  var clean = TypstVFS.normalizePath(rawName);
+  if (!clean) return;
+  if (clean.indexOf('.') === -1) {
+    clean += EditorConfig.files.defaultNewSectionExt;
+  }
+  if (!TypstVFS.files[clean]) {
+    var content = /\.typ$/i.test(clean) ? EditorDefaults.snippets.newSectionContent : '';
+    TypstVFS.putFile(clean, content, 'text');
+  }
+  this.switchToFile(clean);
+  TypstCompletionEngine.syncAllWorkspaceFiles().catch(function() {});
+  showToast('Created ' + clean);
+};
+
+TypstWYSIWYGEditor.prototype.switchToFile = function(fileName) {
+  var fObj = TypstVFS.getFile(fileName);
+  if (!fObj || fObj.kind !== 'text') return;
+  this.syncToVFS();
+  this.destroyActiveInlineCm();
+  TypstVFS.activeFile = fObj.name;
+  var labelEl = document.getElementById('activeFileNameLabel');
+  if (labelEl) labelEl.textContent = '/ ' + fObj.name;
+  this.rawSource = fObj.content;
+  this.cursors = [{ anchor: 0, head: 0, preferredX: null }];
+  this.undoStack = [];
+  this.redoStack = [];
+  this._renderedBlocks = [];
+  this._lastSvgPageSvgs = [];
+  this._lastThumbsSig = null;
+  TypstWasmBridge.resetForFileSwitch();
+  if (this.viewMode === 'source' && this._sourceCm) {
+    this._sourceCm.setValue(this.rawSource, 0, 0);
+  }
+  this.render(false);
+  this.updateSidebarPanes();
+};
+
+TypstWYSIWYGEditor.prototype.openSidebarTab = function(tabName) {
+  this.toggleSidebar(true);
+  var tabs = document.querySelectorAll('.sidebar-tab');
+  var panes = document.querySelectorAll('.sidebar-pane');
+  for (var i = 0; i < tabs.length; i++) {
+    tabs[i].classList.toggle('active', tabs[i].getAttribute('data-side-tab') === tabName);
+  }
+  for (var j = 0; j < panes.length; j++) {
+    panes[j].classList.toggle('active', panes[j].id === 'sidePane-' + tabName);
+  }
+  this.updateSidebarPanes();
+};
+
 TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
   var sb = document.getElementById('leftSidebar');
+  var backdrop = document.getElementById('sidebarBackdrop');
   if (!sb) return;
   var isOpen = forceOpen !== undefined ? forceOpen : !sb.classList.contains('open');
   sb.classList.toggle('open', isOpen);
   sb.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+  if (backdrop) backdrop.classList.toggle('open', isOpen);
   if (this.workspaceEl) {
     this.workspaceEl.classList.toggle('sidebar-open', isOpen);
   }
@@ -166,14 +231,29 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
     this.updateThumbSelectionUi();
   }
 
-  // 2. Document Outline (prefers Tinymist documentSymbol, falls back to AST outline)
+  // 2. Document Outline + Quick File Switch / New .typ File
   var outlinePane = document.getElementById('sidePane-outline');
   if (outlinePane && this.lastCompile) {
+    var fKeys = Object.keys(TypstVFS.files).filter(function(k) { return TypstVFS.files[k].kind === 'text'; });
+    var filesHeaderHtml =
+      '<div class="side-section-header">' +
+        '<span>Documents</span>' +
+        '<button type="button" class="side-btn" id="btnOutlineNewFile" title="New Typst File">+ New .typ</button>' +
+      '</div>' +
+      '<div class="outline-files-strip">';
+    for (var fk = 0; fk < fKeys.length; fk++) {
+      var fnKey = fKeys[fk];
+      filesHeaderHtml +=
+        '<button type="button" class="outline-file-pill' + (fnKey === TypstVFS.activeFile ? ' active' : '') + '" data-vfs-switch="' + escapeHtml(fnKey) + '">' +
+          escapeHtml(fnKey) +
+        '</button>';
+    }
+    filesHeaderHtml += '</div><div class="side-section-header" style="margin-top:6px;"><span>Structure</span></div>';
     var items = this.lastCompile.outline || [];
+    var oHtml = filesHeaderHtml;
     if (items.length === 0) {
-      outlinePane.innerHTML = '<div style="font-size:11.5px;color:var(--text-faint);padding:6px;">No headings, figures, tables, or equations yet.</div>';
+      oHtml += '<div class="side-empty">No headings or blocks</div>';
     } else {
-      var oHtml = '';
       for (var i = 0; i < items.length; i++) {
         var it = items[i];
         var cls = it.kind === 'heading'
@@ -186,11 +266,35 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
             '<span class="outline-title">' + escapeHtml(it.title) + '</span>' +
           '</div>';
       }
-      outlinePane.innerHTML = oHtml;
+    }
+    outlinePane.innerHTML = oHtml;
+  }
+
+  // 3. Errors & Warnings Panel
+  var errHost = document.getElementById('errorsListHost');
+  if (errHost) {
+    var allDiags = TypstWasmBridge.getAllDiagnostics();
+    if (allDiags.length === 0) {
+      errHost.innerHTML = '<div class="side-empty-ok">✓ No errors or warnings</div>';
+    } else {
+      errHost.innerHTML = allDiags.map(function(d) {
+        var sev = d.severity === 'warning' ? 'warning' : 'error';
+        var locStr = (d.file || TypstVFS.activeFile) + ' · Ln ' + ((d.line || 0) + 1) + ', Col ' + ((d.character || 0) + 1);
+        return (
+          '<div class="err-panel-card ' + sev + '" data-err-jump-offset="' + (d.offset || 0) + '" data-err-jump-file="' + escapeHtml(d.file || TypstVFS.activeFile) + '">' +
+            '<div class="err-panel-meta">' +
+              '<span class="err-sev-pill ' + sev + '">' + sev.toUpperCase() + '</span>' +
+              '<span class="err-loc">' + escapeHtml(locStr) + '</span>' +
+            '</div>' +
+            '<div class="err-panel-msg">' + escapeHtml(d.message) + '</div>' +
+            (d.hint ? '<div class="err-panel-hint">' + escapeHtml(d.hint) + '</div>' : '') +
+          '</div>'
+        );
+      }).join('');
     }
   }
 
-  // 3. Workspace File Tree Tab
+  // 4. Workspace File Tree Tab
   var fileListEl = document.getElementById('fileTreeList');
   if (fileListEl) {
     var fNames = Object.keys(TypstVFS.files);
@@ -211,7 +315,7 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
     fileListEl.innerHTML = fHtml;
   }
 
-  // 4. Real Typst Universe Registry Search Tab
+  // 5. Universe Packages
   this.renderUniversePackageList();
 };
 
@@ -221,12 +325,12 @@ TypstWYSIWYGEditor.prototype.renderUniversePackageList = function() {
   var searchInput = document.getElementById('pkgSearchInput');
   var query = searchInput ? searchInput.value.trim() : '';
   if (!query) {
-    pkgListEl.innerHTML = '<div style="font-size:11px;color:var(--text-faint);padding:6px 4px;">Type above to search @preview/ packages in Typst Universe.</div>';
+    pkgListEl.innerHTML = '<div class="side-empty">Search @preview/ packages</div>';
     return;
   }
   var results = TypstUniverseRegistry.search(query);
   if (results.length === 0) {
-    pkgListEl.innerHTML = '<div style="font-size:11px;color:var(--text-faint);padding:6px 4px;">No matching packages for "' + escapeHtml(query) + '".</div>';
+    pkgListEl.innerHTML = '<div class="side-empty">No matches</div>';
     return;
   }
   var pHtml = '';
@@ -256,23 +360,32 @@ TypstWYSIWYGEditor.prototype.updateResponsiveScale = function() {
   var scale = this.zoomFactor !== null ? this.zoomFactor : fitScale;
   this.cursorEngine.scale = scale;
 
-  if (scale !== 1) {
-    this.pageEl.style.transform = 'scale(' + scale + ')';
-    this.scaleStageEl.style.width = Math.round(pageBaseW * scale) + 'px';
-    this.scaleStageEl.style.height = Math.round(this.pageEl.offsetHeight * scale) + 'px';
-  } else {
-    this.pageEl.style.transform = 'none';
-    this.scaleStageEl.style.width = pageBaseW + 'px';
-    this.scaleStageEl.style.height = 'auto';
-  }
+  this.scaleStageEl.style.width = Math.round(pageBaseW * scale) + 'px';
+  this.pageEl.style.transform = scale !== 1 ? ('scale(' + scale + ')') : 'none';
+  this.syncScaleStageHeight();
 
   var zoomBadge = document.getElementById('zoomBadge');
   if (zoomBadge) zoomBadge.textContent = Math.round(scale * 100) + '%';
 
-  if (!this.svgViewMode) {
+  if (this.viewMode === 'wysiwyg') {
     this.cursorEngine.buildVisualLines();
-    this.cursorEngine.renderSelections(this.cursors);
-    this.cursorEngine.renderCarets(this.cursors);
+    this.cursorEngine.renderSelections(this._activeInlineCm ? [] : this.cursors);
+    this.cursorEngine.renderCarets(this._activeInlineCm ? [] : this.cursors);
+  }
+};
+
+TypstWYSIWYGEditor.prototype.updateFooterStats = function() {
+  var pageEl = document.getElementById('footerPageInfo');
+  if (pageEl) {
+    var total = Math.max(1, TypstWasmBridge.pageCount || 1);
+    var cur = Math.min(total, this.getActivePageIndex() + 1);
+    pageEl.textContent = 'Page ' + cur + ' of ' + total;
+  }
+  var wordEl = document.getElementById('footerWordCount');
+  if (wordEl) {
+    var trimmed = (this.rawSource || '').trim();
+    var words = trimmed ? trimmed.split(/\s+/).length : 0;
+    wordEl.textContent = words + (words === 1 ? ' word' : ' words');
   }
 };
 
@@ -324,12 +437,24 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
   var isJustify = Boolean(parRules.justify && (parRules.justify.value === true || parRules.justify.value === 'true'));
   var isDoubleSpace = Boolean(scope && scope.vars && scope.vars['double-space'] && scope.vars['double-space'].value === true);
 
+  var isH1 = /^\s*=\s+/.test(lineStr);
+  var isH2 = /^\s*==\s+/.test(lineStr);
+  var isH3 = /^\s*===\s+/.test(lineStr);
+
+  var blockSel = document.getElementById('blockStyleSelect');
+  if (blockSel) {
+    blockSel.value = isH1 ? 'heading1' : (isH2 ? 'heading' : (isH3 ? 'heading3' : 'normal-text'));
+  }
+
+  var fastBtn = document.getElementById('btnFastCompile');
+  if (fastBtn) fastBtn.classList.toggle('active', Boolean(TypstWasmBridge.fastCompileMode));
+
   var activeMap = {
     'bullet-list': /^\s*-\s+/.test(lineStr),
     'enum-list': /^\s*\+\s+/.test(lineStr),
-    'heading1': /^\s*=\s+/.test(lineStr),
-    'heading': /^\s*==\s+/.test(lineStr),
-    'heading3': /^\s*===\s+/.test(lineStr),
+    'heading1': isH1,
+    'heading': isH2,
+    'heading3': isH3,
     'justify': isJustify,
     'double-space': isDoubleSpace,
     'bold': this.isCursorInsideDelim('*', head),
@@ -338,9 +463,16 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
     'underline': this.isCursorInsideFuncCall('underline', head),
     'strike': this.isCursorInsideFuncCall('strike', head),
     'highlight': this.isCursorInsideFuncCall('highlight', head),
+    'highlight-color': this.isCursorInsideFuncCall('highlight', head),
+    'superscript': this.isCursorInsideFuncCall('super', head),
+    'subscript': this.isCursorInsideFuncCall('sub', head),
+    'smallcaps': this.isCursorInsideFuncCall('smallcaps', head),
     'center': this.isCursorInsideAlign('center', head),
     'align-right': this.isCursorInsideAlign('right', head),
-    'toggle-svg-view': this.svgViewMode,
+    'mode-wysiwyg': this.viewMode === 'wysiwyg',
+    'mode-source': this.viewMode === 'source',
+    'mode-svg': this.viewMode === 'svg',
+    'toggle-fast-compile': TypstWasmBridge.fastCompileMode,
   };
 
   var actionBtns = document.querySelectorAll('[data-action]');
@@ -449,6 +581,17 @@ TypstWYSIWYGEditor.prototype.toggleLinePrefix = function(targetPrefix, alternate
   this.cursors = [{ anchor: newAnchor, head: newHead, preferredX: null }];
   this.render();
 };
+TypstWYSIWYGEditor.prototype._applyLeadingSpacing = function(emVal) {
+  this.pushUndo();
+  if (/#set\s+par\([^)]*leading\s*:/.test(this.rawSource)) {
+    this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*leading\s*:\s*)[^,)]+/, '$1' + emVal);
+  } else if (/#set\s+par\(/.test(this.rawSource)) {
+    this.rawSource = this.rawSource.replace(/#set\s+par\(/, '#set par(leading: ' + emVal + ', ');
+  } else {
+    this.rawSource = '#set par(leading: ' + emVal + ')\n' + this.rawSource;
+  }
+  this.render();
+};
 
 TypstWYSIWYGEditor.prototype._toggleSimpleInlineFunc = function(fnName, defaultText) {
   var c = this.cursors[0];
@@ -470,7 +613,7 @@ TypstWYSIWYGEditor.prototype._toggleSimpleInlineFunc = function(fnName, defaultT
   this.render();
 };
 
-TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
+TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   var self = this;
   var c = this.cursors[0];
   var from = Math.min(c.anchor, c.head);
@@ -518,6 +661,14 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   }
 
   if (action === 'trigger-lsp') {
+    if (this.viewMode === 'source' && this._sourceCm) {
+      this._sourceCm.triggerCompletion();
+      return;
+    }
+    if (this._activeInlineCm) {
+      this._activeInlineCm.instance.triggerCompletion();
+      return;
+    }
     TypstCompletionEngine.triggerManualCompletion(this.rawSource, c.head, TypstVFS.activeFile);
     this.updateLspPopup(true);
     return;
@@ -528,14 +679,37 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     return;
   }
 
-  if (action === 'toggle-svg-view') {
-    this.toggleSvgViewMode();
+  if (action === 'show-errors') {
+    this.openSidebarTab('errors');
     return;
   }
 
-  if (action === 'zoom-in' || action === 'zoom-out' || action === 'zoom-fit') {
+  if (action === 'mode-wysiwyg') {
+    this.setViewMode('wysiwyg');
+    return;
+  }
+  if (action === 'mode-source') {
+    this.setViewMode('source');
+    return;
+  }
+  if (action === 'mode-svg' || action === 'toggle-svg-view') {
+    this.setViewMode(action === 'toggle-svg-view' && this.viewMode === 'svg' ? 'wysiwyg' : 'svg');
+    return;
+  }
+
+  if (action === 'toggle-fast-compile') {
+    TypstWasmBridge.setFastCompileMode(!TypstWasmBridge.fastCompileMode);
+    this.updateToolbarActiveStates();
+    TypstWasmBridge.updateBadgeStatus(false);
+    showToast(TypstWasmBridge.fastCompileMode ? 'Fast compile enabled' : 'Full compile enabled');
+    return;
+  }
+
+  if (action === 'zoom-in' || action === 'zoom-out' || action === 'zoom-fit' || action === 'zoom-100') {
     if (action === 'zoom-fit') {
       this.zoomFactor = null;
+    } else if (action === 'zoom-100') {
+      this.zoomFactor = 1.0;
     } else {
       var curScale = this.cursorEngine.scale || 1;
       var delta = action === 'zoom-in' ? EditorConfig.page.zoomStep : -EditorConfig.page.zoomStep;
@@ -548,8 +722,18 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     return;
   }
 
-  if (action === 'page-a4' || action === 'page-letter') {
-    var paperName = action === 'page-a4' ? '"a4"' : '"us-letter"';
+  if (action === 'find-replace') {
+    if (this.viewMode !== 'source') {
+      this.setViewMode('source');
+    }
+    if (this._sourceCm) {
+      this._sourceCm.openFind();
+    }
+    return;
+  }
+
+  if (action === 'page-a4' || action === 'page-letter' || action === 'page-a5') {
+    var paperName = action === 'page-a4' ? '"a4"' : (action === 'page-letter' ? '"us-letter"' : '"a5"');
     this.pushUndo();
     if (/#set\s+page\([^)]*paper\s*:\s*"[^"]+"/.test(this.rawSource)) {
       this.rawSource = this.rawSource.replace(/(#set\s+page\([^)]*paper\s*:\s*)"[^"]+"/, '$1' + paperName);
@@ -559,7 +743,52 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
       this.rawSource = '#set page(paper: ' + paperName + ')\n' + this.rawSource;
     }
     this.render();
-    showToast('Set paper size to ' + paperName.replace(/"/g, '').toUpperCase());
+    showToast('Paper: ' + paperName.replace(/"/g, '').toUpperCase());
+    return;
+  }
+
+  if (action === 'page-margins-normal' || action === 'page-margins-narrow' || action === 'page-margins-wide') {
+    var marginVal = action === 'page-margins-narrow' ? '0.5in' : (action === 'page-margins-wide' ? '1.25in' : '1in');
+    this.pushUndo();
+    if (/#set\s+page\([^)]*margin\s*:/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/(#set\s+page\([^)]*margin\s*:\s*)[^,)]+/, '$1' + marginVal);
+    } else if (/#set\s+page\(/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/#set\s+page\(/, '#set page(margin: ' + marginVal + ', ');
+    } else {
+      this.rawSource = '#set page(margin: ' + marginVal + ')\n' + this.rawSource;
+    }
+    this.render();
+    showToast('Margins: ' + marginVal);
+    return;
+  }
+
+  if (action === 'set-font-size' && extraVal) {
+    this.pushUndo();
+    var textWrap = '#text(size: ' + extraVal + ')[' + (selText || 'text') + ']';
+    this.rawSource = this.rawSource.slice(0, from) + textWrap + this.rawSource.slice(to);
+    var fsStart = from + ('#text(size: ' + extraVal + ')[').length;
+    this.cursors = [{ anchor: fsStart, head: fsStart + (selText || 'text').length, preferredX: null }];
+    this.render();
+    return;
+  }
+
+  if (action === 'text-color' || action === 'highlight-color') {
+    var colorPicker = document.getElementById('colorPickerInput');
+    if (colorPicker) {
+      colorPicker.value = action === 'text-color' ? '#1d4ed8' : '#fef08a';
+      colorPicker.onchange = function() {
+        var hex = colorPicker.value;
+        var fn = action === 'text-color' ? 'text' : 'highlight';
+        var inner = selText || 'text';
+        var snippet = '#' + fn + '(fill: rgb("' + hex + '"))[' + inner + ']';
+        self.pushUndo();
+        self.rawSource = self.rawSource.slice(0, from) + snippet + self.rawSource.slice(to);
+        var sOff = from + snippet.indexOf('[') + 1;
+        self.cursors = [{ anchor: sOff, head: sOff + inner.length, preferredX: null }];
+        self.render();
+      };
+      colorPicker.click();
+    }
     return;
   }
 
@@ -605,8 +834,43 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     this._toggleSimpleInlineFunc('highlight', EditorDefaults.snippets.highlight);
     return;
   }
+  if (action === 'superscript') {
+    this._toggleSimpleInlineFunc('super', EditorDefaults.snippets.superscript);
+    return;
+  }
+  if (action === 'subscript') {
+    this._toggleSimpleInlineFunc('sub', EditorDefaults.snippets.subscript);
+    return;
+  }
+  if (action === 'smallcaps') {
+    this._toggleSimpleInlineFunc('smallcaps', EditorDefaults.snippets.smallcaps);
+    return;
+  }
   if (action === 'footnote') {
     this._toggleSimpleInlineFunc('footnote', EditorDefaults.snippets.footnote);
+    return;
+  }
+  if (action === 'link') {
+    this.pushUndo();
+    var linkCode = '#link("https://")[' + (selText || 'link text') + ']';
+    this.rawSource = this.rawSource.slice(0, from) + linkCode + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 15, head: from + 15, preferredX: null }];
+    this.render();
+    return;
+  }
+  if (action === 'clear-formatting') {
+    if (from === to) {
+      this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
+      return;
+    }
+    this.pushUndo();
+    var stripped = selText
+      .replace(/^(\s*)(?:={1,3}\s+|[-+]\s+)/gm, '$1')
+      .replace(/#(?:underline|strike|highlight|super|sub|smallcaps|text)(?:\([^)]*\))?\[([^\]]*)\]/g, '$1')
+      .replace(/[*_`]/g, '');
+    this.rawSource = this.rawSource.slice(0, from) + stripped + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from, head: from + stripped.length, preferredX: null }];
+    this.render();
     return;
   }
 
@@ -628,6 +892,10 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     this.render();
     return;
   }
+  if (action === 'normal-text') {
+    this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
+    return;
+  }
   if (action === 'heading1' || action === 'heading' || action === 'heading3') {
     var hTarget = action === 'heading1' ? '= ' : (action === 'heading' ? '== ' : '=== ');
     this.toggleLinePrefix(hTarget, EditorConfig.formatting.headingPrefixes);
@@ -639,6 +907,20 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   }
   if (action === 'enum-list') {
     this.toggleLinePrefix('+ ', EditorConfig.formatting.listPrefixes);
+    return;
+  }
+  if (action === 'indent' || action === 'outdent') {
+    var ls = this.rawSource.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
+    var le = this.rawSource.indexOf('\n', to);
+    if (le === -1) le = this.rawSource.length;
+    var seg = this.rawSource.slice(ls, le);
+    var updated = action === 'indent'
+      ? seg.replace(/^/gm, '  ')
+      : seg.replace(/^  /gm, '');
+    this.pushUndo();
+    this.rawSource = this.rawSource.slice(0, ls) + updated + this.rawSource.slice(le);
+    this.cursors = [{ anchor: ls, head: ls + updated.length, preferredX: null }];
+    this.render();
     return;
   }
   if (action === 'justify') {
@@ -655,6 +937,18 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     this.render();
     return;
   }
+  if (action === 'spacing-single') {
+    this._applyLeadingSpacing('0.65em');
+    return;
+  }
+  if (action === 'spacing-115') {
+    this._applyLeadingSpacing('0.8em');
+    return;
+  }
+  if (action === 'spacing-15') {
+    this._applyLeadingSpacing('1.05em');
+    return;
+  }
   if (action === 'double-space') {
     this.pushUndo();
     if (/#let\s+double-space\s*=\s*false/.test(this.rawSource)) {
@@ -662,7 +956,8 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     } else if (/#let\s+double-space\s*=\s*true/.test(this.rawSource)) {
       this.rawSource = this.rawSource.replace(/(#let\s+double-space\s*=\s*)true/, '$1false');
     } else {
-      this.rawSource = '#let double-space = true\n#set par(leading: if double-space { 1.35em } else { 0.65em })\n' + this.rawSource;
+      this._applyLeadingSpacing('1.35em');
+      return;
     }
     this.render();
     return;
@@ -760,13 +1055,12 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     return;
   }
   if (action === 'new-file') {
-    document.getElementById('btnSideNewFile').click();
-    this.toggleSidebar(true);
+    this.promptNewFileModal();
     return;
   }
   if (action === 'open-file') {
     document.getElementById('btnSideUploadFile').click();
-    this.toggleSidebar(true);
+    this.openSidebarTab('files');
     return;
   }
   if (action === 'upload-image') {
@@ -781,17 +1075,11 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   }
   if (action === 'open-folder') {
     TypstVFS.openNativeDirectory(function(loadedFile) {
-      var fEntry = TypstVFS.getFile(loadedFile);
-      if (fEntry) {
-        self.rawSource = fEntry.content;
-        document.getElementById('activeFileNameLabel').textContent = '/ ' + loadedFile;
-        self.cursors = [{ anchor: 0, head: 0, preferredX: null }];
-        self.toggleSidebar(true);
-        self.render();
-        TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(syncErr) {
-          console.warn('Tinymist workspace sync failed:', syncErr);
-        });
-      }
+      self.switchToFile(loadedFile);
+      self.openSidebarTab('files');
+      TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(syncErr) {
+        console.warn('Tinymist workspace sync failed:', syncErr);
+      });
     });
     return;
   }
@@ -799,7 +1087,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
     this.syncToVFS();
     var wroteNative = await TypstVFS.saveToNativeHandle(TypstVFS.activeFile, this.rawSource);
     if (wroteNative) {
-      showToast('Saved ' + TypstVFS.activeFile + ' to local folder');
+      showToast('Saved ' + TypstVFS.activeFile);
     } else {
       var typBlob = new Blob([this.rawSource], { type: 'text/plain;charset=utf-8' });
       this.downloadBlob(typBlob, TypstVFS.activeFile || EditorConfig.files.defaultMain);
@@ -809,14 +1097,12 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   }
   if (action === 'save-pdf-tab') {
     try {
-      showToast('Compiling PDF with Typst WASM…');
+      showToast('Compiling PDF…');
       var pdfBytes = await TypstWasmBridge.compilePdf(this.rawSource);
       var pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
       var pdfUrl = URL.createObjectURL(pdfBlob);
       window.open(pdfUrl, '_blank');
-      showToast('Opened compiled Typst PDF in new tab');
     } catch (err) {
-      console.error('PDF compile error:', err);
       showToast('PDF compile error: ' + (err.message || err));
     }
     return;
@@ -824,26 +1110,24 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
 
   if (action === 'export-svg') {
     if (!TypstWasmBridge.fullSvg) {
-      showToast('Typst WASM compiler is still preparing SVG…');
+      showToast('Preparing SVG…');
       return;
     }
     this.downloadBlob(new Blob([TypstWasmBridge.fullSvg], { type: 'image/svg+xml;charset=utf-8' }), exportBase + '.svg');
-    showToast('Exported real Typst SVG vector');
     return;
   }
 
   if (action === 'export-png') {
     if (!TypstWasmBridge.fullSvg) {
-      showToast('Typst WASM compiler is still preparing SVG…');
+      showToast('Preparing PNG…');
       return;
     }
     var svgData = TypstWasmBridge.fullSvg;
     var img = new Image();
     var svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
     var svgUrl = URL.createObjectURL(svgBlob);
-    img.onerror = function(err) {
+    img.onerror = function() {
       URL.revokeObjectURL(svgUrl);
-      console.error('PNG export failed:', err);
       showToast('PNG export failed');
     };
     img.onload = function() {
@@ -861,7 +1145,6 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
       URL.revokeObjectURL(svgUrl);
       canvas.toBlob(function(pngBlob) {
         if (pngBlob) self.downloadBlob(pngBlob, exportBase + '.png');
-        showToast('Exported 2× PNG from Typst SVG');
       }, 'image/png');
     };
     img.src = svgUrl;
@@ -871,7 +1154,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
   if (action === 'export-html') {
     var pages = TypstWasmBridge.getPageSvgs();
     if (pages.length === 0) {
-      showToast('Typst WASM compiler is still preparing output…');
+      showToast('Preparing HTML…');
       return;
     }
     var pagesMarkup = pages
@@ -882,19 +1165,45 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
       '<style>body{margin:0;padding:24px;background:#f7f7f5;display:flex;flex-direction:column;align-items:center;gap:20px;}.typst-svg-page{background:#fff;box-shadow:0 2px 12px rgba(0,0,0,0.08);max-width:100%;}.typst-svg-page svg{display:block;max-width:100%;height:auto;}</style>' +
       '</head><body>' + pagesMarkup + '</body></html>';
     this.downloadBlob(new Blob([compiledHtml], { type: 'text/html;charset=utf-8' }), exportBase + '.html');
-    showToast('Exported compiled Typst HTML');
     return;
   }
 
+  // Print the real compiled PDF (no SVG DOM printing)
   if (action === 'print') {
-    var printMount = document.getElementById('typstPrintMount');
-    if (printMount) {
-      var svgs = TypstWasmBridge.getPageSvgs();
-      printMount.innerHTML = svgs.map(function(s) {
-        return '<div class="print-svg-page">' + s + '</div>';
-      }).join('');
+    try {
+      showToast('Preparing PDF for print…');
+      var printPdfBytes = await TypstWasmBridge.compilePdf(this.rawSource);
+      var printBlob = new Blob([printPdfBytes], { type: 'application/pdf' });
+      var printUrl = URL.createObjectURL(printBlob);
+
+      var iframe = document.createElement('iframe');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '1px';
+      iframe.style.height = '1px';
+      iframe.style.opacity = '0';
+      iframe.style.border = '0';
+      iframe.src = printUrl;
+      iframe.onload = function() {
+        setTimeout(function() {
+          try {
+            iframe.contentWindow.focus();
+            iframe.contentWindow.print();
+          } catch (_) {
+            window.open(printUrl, '_blank');
+          }
+          setTimeout(function() {
+            if (iframe.parentNode) iframe.parentNode.removeChild(iframe);
+            URL.revokeObjectURL(printUrl);
+          }, EditorConfig.overlays.urlRevokeDelayMs * 10);
+        }, 120);
+      };
+      document.body.appendChild(iframe);
+    } catch (printErr) {
+      console.error('PDF print error:', printErr);
+      showToast('Print error: ' + (printErr.message || printErr));
     }
-    window.print();
     return;
   }
 
@@ -908,8 +1217,6 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action) {
 
 TypstWYSIWYGEditor.prototype.updateDebugInspector = function() {
   if (!this.lastCompile) return;
-  var perfBadge = document.getElementById('perfBadge');
-  if (perfBadge) perfBadge.textContent = this.lastCompile.elapsedMs + ' ms';
 
   var dbgDrawer = document.getElementById('debugDrawer');
   if (!dbgDrawer || !dbgDrawer.classList.contains('open')) return;
@@ -937,8 +1244,8 @@ TypstWYSIWYGEditor.prototype.updateDebugInspector = function() {
 
     if (diags.length === 0) {
       diagPane.innerHTML =
-        '<div style="color:#10b981;font-weight:600;">✓ 0 Compiler Errors / Warnings</div>' +
-        '<div style="color:#94a3b8;margin-top:6px;">Typst WASM compiled ' + TypstWasmBridge.pageCount + ' page(s) in ' + TypstWasmBridge.lastCompileMs + ' ms.</div>' +
+        '<div style="color:#10b981;font-weight:600;">✓ 0 Diagnostics</div>' +
+        '<div style="color:#94a3b8;margin-top:6px;">Compiled ' + TypstWasmBridge.pageCount + ' page(s) in ' + TypstWasmBridge.lastCompileMs + ' ms.</div>' +
         lspStatusLine;
     } else {
       diagPane.innerHTML =

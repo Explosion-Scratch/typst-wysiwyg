@@ -16,7 +16,7 @@ var TypstUniverseRegistry = {
     if (this.loading) return;
     this.loading = true;
     var statusEl = document.getElementById('pkgRegistryStatus');
-    if (statusEl) statusEl.textContent = 'Syncing packages.typst.org/preview/index.json…';
+    if (statusEl) statusEl.textContent = 'Syncing…';
 
     try {
       var resp = await fetch(EditorConfig.cdn.universeIndexUrl);
@@ -40,13 +40,13 @@ var TypstUniverseRegistry = {
       this.loaded = true;
       this.loading = false;
       if (statusEl) {
-        statusEl.textContent = this.packages.length + ' packages live from packages.typst.org';
+        statusEl.textContent = this.packages.length + ' packages';
       }
       if (onDone) onDone();
     } catch (err) {
       this.loading = false;
       if (statusEl) {
-        statusEl.textContent = 'Universe registry offline (' + (err.message || 'CORS/network') + ')';
+        statusEl.textContent = 'Offline';
       }
       if (onDone) onDone();
     }

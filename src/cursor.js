@@ -412,11 +412,242 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
   return bestOffset;
 };
 
+function splitGlyphsIntoClusters(boxes, scale) {
+  if (!boxes || boxes.length === 0) return [];
+  boxes.sort(function(a, b) { return a.midY - b.midY; });
+
+  var rowTol = EditorConfig.hitTest.rowGroupTolerancePx * scale;
+  var bands = [];
+  for (var b = 0; b < boxes.length; b++) {
+    var bx = boxes[b];
+    var band = bands.length ? bands[bands.length - 1] : null;
+    if (band && Math.abs(band.midY - bx.midY) <= rowTol) {
+      band.items.push(bx);
+      band.top = Math.min(band.top, bx.top);
+      band.bottom = Math.max(band.bottom, bx.bottom);
+      band.midY = (band.top + band.bottom) / 2;
+    } else {
+      bands.push({ items: [bx], top: bx.top, bottom: bx.bottom, midY: bx.midY });
+    }
+  }
+
+  var clusters = [];
+  for (var r = 0; r < bands.length; r++) {
+    var items = bands[r].items;
+    items.sort(function(a, b) { return a.left - b.left; });
+
+    var hSum = 0;
+    for (var h = 0; h < items.length; h++) {
+      hSum += Math.max(6 * scale, items[h].bottom - items[h].top);
+    }
+    var avgH = hSum / items.length;
+    var gapThreshold = Math.max(18 * scale, avgH * 1.35);
+
+    var cur = [items[0]];
+    var curLeft = items[0].left;
+    var curRight = items[0].right;
+    var curTop = items[0].top;
+    var curBottom = items[0].bottom;
+
+    var flushCluster = function() {
+      clusters.push({
+        bandIndex: r,
+        items: cur,
+        left: curLeft,
+        right: curRight,
+        top: curTop,
+        bottom: curBottom,
+        midX: (curLeft + curRight) / 2,
+        midY: (curTop + curBottom) / 2
+      });
+    };
+
+    for (var k = 1; k < items.length; k++) {
+      var it = items[k];
+      if (it.left - curRight > gapThreshold) {
+        flushCluster();
+        cur = [it];
+        curLeft = it.left;
+        curRight = it.right;
+        curTop = it.top;
+        curBottom = it.bottom;
+      } else {
+        cur.push(it);
+        curRight = Math.max(curRight, it.right);
+        curTop = Math.min(curTop, it.top);
+        curBottom = Math.max(curBottom, it.bottom);
+      }
+    }
+    flushCluster();
+  }
+
+  return clusters;
+}
+
+function extractDiagramTextTargets(slice, sliceOffset) {
+  var targets = [];
+  var len = slice.length;
+  var i = 0;
+  var inQuote = null;
+
+  while (i < len) {
+    var ch = slice[i];
+    if (inQuote) {
+      if (ch === '\\') { i += 2; continue; }
+      if (ch === inQuote) inQuote = null;
+      i++;
+      continue;
+    }
+    if (ch === '/' && slice[i + 1] === '/') {
+      var nl = slice.indexOf('\n', i + 2);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      i++;
+      continue;
+    }
+
+    if (/[a-zA-Z_]/.test(ch) && (i === 0 || !/[a-zA-Z0-9_-]/.test(slice[i - 1]))) {
+      var idMatch = slice.slice(i).match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*\(/);
+      if (idMatch) {
+        var openParen = i + idMatch[0].length - 1;
+        var depthP = 0, depthB = 0, depthC = 0, q = null;
+        var closeParen = -1;
+        for (var p = openParen; p < len; p++) {
+          var c = slice[p];
+          if (q) {
+            if (c === '\\') { p++; continue; }
+            if (c === q) q = null;
+          } else if (c === '"' || c === "'") q = c;
+          else if (c === '(') depthP++;
+          else if (c === ')') { depthP--; if (depthP === 0) { closeParen = p; break; } }
+          else if (c === '[') depthB++;
+          else if (c === ']') depthB = Math.max(0, depthB - 1);
+          else if (c === '{') depthC++;
+          else if (c === '}') depthC = Math.max(0, depthC - 1);
+        }
+
+        if (closeParen !== -1) {
+          var args = [];
+          var argStart = openParen + 1;
+          depthP = 0; depthB = 0; depthC = 0; q = null;
+          for (var a = openParen + 1; a < closeParen; a++) {
+            var ac = slice[a];
+            if (q) {
+              if (ac === '\\') { a++; continue; }
+              if (ac === q) q = null;
+            } else if (ac === '"' || ac === "'") q = ac;
+            else if (ac === '(') depthP++;
+            else if (ac === ')') depthP = Math.max(0, depthP - 1);
+            else if (ac === '[') depthB++;
+            else if (ac === ']') depthB = Math.max(0, depthB - 1);
+            else if (ac === '{') depthC++;
+            else if (ac === '}') depthC = Math.max(0, depthC - 1);
+            else if (ac === ',' && depthP === 0 && depthB === 0 && depthC === 0) {
+              args.push({ raw: slice.slice(argStart, a), start: argStart, end: a });
+              argStart = a + 1;
+            }
+          }
+          if (argStart < closeParen) {
+            args.push({ raw: slice.slice(argStart, closeParen), start: argStart, end: closeParen });
+          }
+
+          if (args.length >= 2) {
+            var coordMatch = args[0].raw.trim().match(/^\(\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\)$/);
+            if (coordMatch) {
+              var gx = parseFloat(coordMatch[1]);
+              var gy = parseFloat(coordMatch[2]);
+              var bodyStart = -1;
+              var bodyEnd = -1;
+
+              for (var k = 1; k < args.length; k++) {
+                var trimmedArg = args[k].raw.trim();
+                var leadWs = args[k].raw.indexOf(trimmedArg);
+                var absArgStart = args[k].start + leadWs;
+                var absArgEnd = absArgStart + trimmedArg.length;
+
+                if (trimmedArg.startsWith('[') && trimmedArg.endsWith(']')) {
+                  bodyStart = sliceOffset + absArgStart + 1;
+                  bodyEnd = sliceOffset + absArgEnd - 1;
+                  break;
+                }
+                var namedBracket = trimmedArg.match(/^(?:label|body|caption)\s*:\s*\[([\s\S]*)\]$/);
+                if (namedBracket) {
+                  var ob = trimmedArg.indexOf('[');
+                  bodyStart = sliceOffset + absArgStart + ob + 1;
+                  bodyEnd = sliceOffset + absArgEnd - 1;
+                  break;
+                }
+                if (/^"[^"]*"$/.test(trimmedArg)) {
+                  bodyStart = sliceOffset + absArgStart + 1;
+                  bodyEnd = sliceOffset + absArgEnd - 1;
+                  break;
+                }
+              }
+
+              if (bodyStart !== -1 && bodyEnd >= bodyStart) {
+                targets.push({ gx: gx, gy: gy, bodyStart: bodyStart, bodyEnd: bodyEnd });
+              }
+            }
+          }
+          i = openParen + 1;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+
+  return targets;
+}
+
+function matchClusterToDiagramTarget(clusters, chosenCluster, targets, hxFrac) {
+  if (!chosenCluster || !targets || targets.length < 2 || clusters.length < 2) return null;
+
+  var minCx = Infinity, maxCx = -Infinity, minCy = Infinity, maxCy = -Infinity;
+  for (var i = 0; i < clusters.length; i++) {
+    if (clusters[i].midX < minCx) minCx = clusters[i].midX;
+    if (clusters[i].midX > maxCx) maxCx = clusters[i].midX;
+    if (clusters[i].midY < minCy) minCy = clusters[i].midY;
+    if (clusters[i].midY > maxCy) maxCy = clusters[i].midY;
+  }
+
+  var minGx = Infinity, maxGx = -Infinity, minGy = Infinity, maxGy = -Infinity;
+  for (var j = 0; j < targets.length; j++) {
+    if (targets[j].gx < minGx) minGx = targets[j].gx;
+    if (targets[j].gx > maxGx) maxGx = targets[j].gx;
+    if (targets[j].gy < minGy) minGy = targets[j].gy;
+    if (targets[j].gy > maxGy) maxGy = targets[j].gy;
+  }
+
+  var cNormX = maxCx > minCx ? (chosenCluster.midX - minCx) / (maxCx - minCx) : 0.5;
+  var cNormY = maxCy > minCy ? (chosenCluster.midY - minCy) / (maxCy - minCy) : 0.5;
+
+  var bestTarget = targets[0];
+  var bestScore = Infinity;
+  for (var t = 0; t < targets.length; t++) {
+    var tg = targets[t];
+    var tNormX = maxGx > minGx ? (tg.gx - minGx) / (maxGx - minGx) : 0.5;
+    var tNormY = maxGy > minGy ? (tg.gy - minGy) / (maxGy - minGy) : 0.5;
+    var distSq = (cNormX - tNormX) * (cNormX - tNormX) + (cNormY - tNormY) * (cNormY - tNormY);
+    if (distSq < bestScore) {
+      bestScore = distSq;
+      bestTarget = tg;
+    }
+  }
+
+  return Math.round(bestTarget.bodyStart + hxFrac * (bestTarget.bodyEnd - bestTarget.bodyStart));
+}
+
 TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl, segStart, segEnd, clientX, clientY, rawSource, pageIdx) {
   var s = parseInt(segStart, 10) || 0;
   var e = parseInt(segEnd, 10) || s;
   if (e <= s || !svgEl) return s;
 
+  var scale = this.scale || 1;
   var svgRect = svgEl.getBoundingClientRect();
   var textGlyphs = svgEl.querySelectorAll('g.typst-text use, g.typst-text path, text');
   var glyphNodes = textGlyphs.length > 0
@@ -444,46 +675,54 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     });
   }
 
-  boxes.sort(function(a, b) { return a.midY - b.midY; });
-  var rowTol = EditorConfig.hitTest.rowGroupTolerancePx * (this.scale || 1);
-  var rows = [];
-  for (var b = 0; b < boxes.length; b++) {
-    var bx = boxes[b];
-    var row = rows.length ? rows[rows.length - 1] : null;
-    if (row && Math.abs(row.midY - bx.midY) <= rowTol) {
-      row.items.push(bx);
-      row.left = Math.min(row.left, bx.left);
-      row.right = Math.max(row.right, bx.right);
-      row.top = Math.min(row.top, bx.top);
-      row.bottom = Math.max(row.bottom, bx.bottom);
-      row.midY = (row.top + row.bottom) / 2;
-    } else {
-      rows.push({
-        items: [bx],
-        left: bx.left,
-        right: bx.right,
-        top: bx.top,
-        bottom: bx.bottom,
-        midY: bx.midY
-      });
+  var clusters = splitGlyphsIntoClusters(boxes, scale);
+  var chosenCluster = null;
+  var bestBandIdx = 0;
+  var maxBandIdx = 0;
+
+  if (clusters.length > 0) {
+    var bestDist = Infinity;
+    for (var c = 0; c < clusters.length; c++) {
+      var cl = clusters[c];
+      if (cl.bandIndex > maxBandIdx) maxBandIdx = cl.bandIndex;
+      var dx = clientX < cl.left ? cl.left - clientX : (clientX > cl.right ? clientX - cl.right : 0);
+      var dy = clientY < cl.top ? cl.top - clientY : (clientY > cl.bottom ? clientY - cl.bottom : 0);
+      var d = Math.hypot(dx, dy * 1.4);
+      if (d < bestDist) {
+        bestDist = d;
+        chosenCluster = cl;
+        bestBandIdx = cl.bandIndex;
+      }
     }
   }
 
-  var chosenRow = null;
-  var bestRowIdx = 0;
-  if (rows.length > 0) {
-    var bestRowDist = Infinity;
-    for (var r = 0; r < rows.length; r++) {
-      var rw = rows[r];
-      var dy = clientY < rw.top ? rw.top - clientY : (clientY > rw.bottom ? clientY - rw.bottom : 0);
-      if (dy < bestRowDist) {
-        bestRowDist = dy;
-        bestRowIdx = r;
+  var computeClusterFrac = function(cluster, isPseudo) {
+    if (!cluster || !cluster.items.length) return 0;
+    var rowItems = cluster.items;
+    if (isPseudo && rowItems.length > 1) {
+      var gutterCutoff = svgRect.left + 26 * scale;
+      var withoutGutter = rowItems.filter(function(it) { return it.right > gutterCutoff; });
+      if (withoutGutter.length > 0) rowItems = withoutGutter;
+    }
+    var rowLeft = rowItems[0].left;
+    var rowRight = rowItems[rowItems.length - 1].right;
+    var rowWidth = Math.max(1, rowRight - rowLeft);
+    var spatialFrac = Math.max(0, Math.min(1, (clientX - rowLeft) / rowWidth));
+
+    var closestIdx = 0;
+    var closestDx = Infinity;
+    for (var gi = 0; gi < rowItems.length; gi++) {
+      var gMid = (rowItems[gi].left + rowItems[gi].right) / 2;
+      var gDx = Math.abs(clientX - gMid);
+      if (gDx < closestDx) {
+        closestDx = gDx;
+        closestIdx = gi;
       }
     }
-    chosenRow = rows[bestRowIdx];
-    chosenRow.items.sort(function(a, b) { return a.left - b.left; });
-  }
+    if (clientX > rowRight) closestIdx = rowItems.length;
+    var glyphFrac = Math.max(0, Math.min(1, closestIdx / rowItems.length));
+    return rowItems.length >= 4 ? (glyphFrac * 0.55 + spatialFrac * 0.45) : spatialFrac;
+  };
 
   if (typeof pageIdx === 'number' && TypstWasmBridge.svgAnchorPoints && TypstWasmBridge.svgAnchorPoints.length > 0 && svgRect.width > 0 && svgRect.height > 0) {
     var vb = (svgEl.getAttribute('viewBox') || '').trim().split(/\s+/);
@@ -517,16 +756,31 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
         return Math.max(s, Math.min(e, Math.round(loOff + sameLineFrac * (hiOff - loOff))));
       }
 
-      var ySpan = nextA ? Math.max(12, nextA.y - prevA.y) : Math.max(12, vbH - prevA.y - 72);
-      var rowFrac = Math.max(0, Math.min(1, (clickYPt - prevA.y) / ySpan));
-      var xFrac;
-      if (chosenRow && chosenRow.right > chosenRow.left) {
-        xFrac = Math.max(0, Math.min(1, (clientX - chosenRow.left) / (chosenRow.right - chosenRow.left)));
-      } else {
-        xFrac = Math.max(0, Math.min(1, (clickXPt - 54) / Math.max(100, vbW - 108)));
+      var sliceBetween = (rawSource || '').slice(loOff, hiOff);
+      var diagTargetsBetween = extractDiagramTextTargets(sliceBetween, loOff);
+      if (diagTargetsBetween.length >= 2 && chosenCluster && svgRect.height > 0) {
+        var minBandY = svgRect.top + (prevA.y / vbH) * svgRect.height - 8;
+        var maxBandY = nextA ? (svgRect.top + (nextA.y / vbH) * svgRect.height + 8) : svgRect.bottom;
+        var subClusters = clusters.filter(function(cl) {
+          return cl.midY >= minBandY && cl.midY <= maxBandY;
+        });
+        var matchedDiag = matchClusterToDiagramTarget(
+          subClusters,
+          chosenCluster,
+          diagTargetsBetween,
+          computeClusterFrac(chosenCluster, false)
+        );
+        if (matchedDiag !== null) {
+          return Math.max(s, Math.min(e, matchedDiag));
+        }
       }
 
-      var sliceBetween = (rawSource || '').slice(loOff, hiOff);
+      var ySpan = nextA ? Math.max(12, nextA.y - prevA.y) : Math.max(12, vbH - prevA.y - 72);
+      var rowFrac = Math.max(0, Math.min(1, (clickYPt - prevA.y) / ySpan));
+      var xFrac = chosenCluster
+        ? computeClusterFrac(chosenCluster, false)
+        : Math.max(0, Math.min(1, (clickXPt - 54) / Math.max(100, vbW - 108)));
+
       var linesBetween = sliceBetween.split('\n');
       if (linesBetween.length > 1) {
         var targetLineIdx = Math.min(linesBetween.length - 1, Math.round(rowFrac * (linesBetween.length - 1)));
@@ -539,35 +793,19 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     }
   }
 
-  if (!chosenRow) return null;
+  if (!chosenCluster) return null;
 
   var slice = (rawSource || '').slice(s, e);
   var isPseudocode = /^#pseudocode(?:-list)?\b/.test(slice.trimStart());
-  var rowItems = chosenRow.items;
-  if (isPseudocode && rowItems.length > 1) {
-    var gutterCutoff = svgRect.left + 26 * (this.scale || 1);
-    var withoutGutter = rowItems.filter(function(it) { return it.right > gutterCutoff; });
-    if (withoutGutter.length > 0) rowItems = withoutGutter;
-  }
+  var hxFrac = computeClusterFrac(chosenCluster, isPseudocode);
 
-  var rowLeft = rowItems[0].left;
-  var rowRight = rowItems[rowItems.length - 1].right;
-  var rowWidth = Math.max(1, rowRight - rowLeft);
-  var spatialFrac = Math.max(0, Math.min(1, (clientX - rowLeft) / rowWidth));
-
-  var closestIdx = 0;
-  var closestDx = Infinity;
-  for (var gi = 0; gi < rowItems.length; gi++) {
-    var gMid = (rowItems[gi].left + rowItems[gi].right) / 2;
-    var gDx = Math.abs(clientX - gMid);
-    if (gDx < closestDx) {
-      closestDx = gDx;
-      closestIdx = gi;
+  var diagTargets = extractDiagramTextTargets(slice, s);
+  if (diagTargets.length >= 2) {
+    var diagOff = matchClusterToDiagramTarget(clusters, chosenCluster, diagTargets, hxFrac);
+    if (diagOff !== null) {
+      return Math.max(s, Math.min(e, diagOff));
     }
   }
-  if (clientX > rowItems[rowItems.length - 1].right) closestIdx = rowItems.length;
-  var glyphFrac = rowItems.length > 0 ? Math.max(0, Math.min(1, closestIdx / rowItems.length)) : spatialFrac;
-  var hxFrac = rowItems.length >= 4 ? (glyphFrac * 0.65 + spatialFrac * 0.35) : spatialFrac;
 
   var srcLines = slice.split('\n');
   if (srcLines.length > 1) {
@@ -591,7 +829,7 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
       : (nonEmptyIndices.length > 0 ? nonEmptyIndices : srcLines.map(function(_, idx) { return idx; }));
     var mappedPoolPos = Math.min(
       targetPool.length - 1,
-      Math.max(0, Math.round((bestRowIdx / Math.max(1, rows.length - 1)) * (targetPool.length - 1)))
+      Math.max(0, Math.round((bestBandIdx / Math.max(1, maxBandIdx)) * (targetPool.length - 1)))
     );
     var lineIdx = targetPool[mappedPoolPos];
     var lineStart = s;
@@ -599,6 +837,14 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
       lineStart += srcLines[l].length + 1;
     }
     var lineStr = srcLines[lineIdx];
+
+    var wrapperMatch = lineStr.match(/^(\s*(?:[a-zA-Z_][a-zA-Z0-9_-]*\s*(?::\s*|\([^)]*\)\s*))?\[)([^\[\]]*)(\]\s*,?\s*)$/);
+    if (wrapperMatch) {
+      var innerStart = lineStart + wrapperMatch[1].length;
+      var innerLen = wrapperMatch[2].length;
+      return Math.max(s, Math.min(e, innerStart + Math.round(hxFrac * innerLen)));
+    }
+
     var leadMatch = lineStr.match(/^(\s*(?:[-+]\s+)?)/);
     var leadCols = leadMatch ? leadMatch[1].length : 0;
     var trimmedLen = Math.max(0, lineStr.length - leadCols);

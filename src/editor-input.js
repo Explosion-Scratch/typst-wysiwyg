@@ -2,6 +2,7 @@
 // Extracted from new.html lines 5474-6428.
 
 import { EditorConfig, escapeHtml, showToast } from './config.js';
+import { renderTypstMarkdownHtml } from './highlight.js';
 import { TypstCompletionEngine } from './completion.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
@@ -30,7 +31,8 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function(manual, allowAutoOpen) {
     head,
     this.lastCompile ? this.lastCompile.scope : null,
     TypstVFS.activeFile,
-    Boolean(manual)
+    Boolean(manual),
+    Boolean(allowAutoOpen)
   );
   if (!items || items.length === 0) {
     popup.classList.remove('open');
@@ -42,40 +44,47 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function(manual, allowAutoOpen) {
   if (this.lspActiveIndex >= items.length) this.lspActiveIndex = 0;
 
   var activeItem = items[this.lspActiveIndex];
+  var scope = this.lastCompile ? this.lastCompile.scope : null;
+
+  var renderPopupContents = function() {
+    var pos = self.cursorEngine.sourceToVisualPosition(head);
+    popup.style.left = Math.min(window.innerWidth - EditorConfig.overlays.lspPopupMarginX, Math.max(12, pos.clientX)) + 'px';
+    popup.style.top = Math.min(window.innerHeight - EditorConfig.overlays.lspPopupMarginY, pos.clientY + EditorConfig.overlays.lspPopupOffsetY) + 'px';
+
+    var sigHint = TypstCompletionEngine.getActiveSignatureHint();
+    var headerTitle = sigHint && sigHint.label ? sigHint.label : (items[0].modeLabel || 'Tinymist LSP');
+    var html = '<div class="lsp-header"><span>' + escapeHtml(headerTitle) + '</span><span>Tab / ↵</span></div>';
+    for (var i = 0; i < items.length; i++) {
+      var it = items[i];
+      html +=
+        '<div class="lsp-item' + (i === self.lspActiveIndex ? ' active' : '') + '" data-lsp-idx="' + i + '">' +
+          '<div class="lsp-left">' +
+            '<span class="lsp-kind">' + escapeHtml(it.kind) + '</span>' +
+            '<span>' + escapeHtml(it.label) + '</span>' +
+          '</div>' +
+          '<span class="lsp-detail">' + escapeHtml(it.detail || '') + '</span>' +
+        '</div>';
+    }
+    var curActive = items[self.lspActiveIndex];
+    if (curActive && curActive.documentation) {
+      html += '<div class="lsp-doc-pane">' + renderTypstMarkdownHtml(curActive.documentation, scope) + '</div>';
+    }
+    popup.innerHTML = html;
+    popup.classList.add('open');
+  };
+
+  renderPopupContents();
+
   if (activeItem && !activeItem._resolvedRequested) {
     activeItem._resolvedRequested = true;
     TypstCompletionEngine.resolveCompletionItem(activeItem).then(function() {
-      if (self.lspItems && self.lspItems[self.lspActiveIndex] === activeItem) {
-        var detailEl = popup.querySelector('.lsp-item.active .lsp-detail');
-        if (detailEl && activeItem.detail) {
-          detailEl.textContent = activeItem.detail;
-        }
+      if (self.lspItems && self.lspItems[self.lspActiveIndex] === activeItem && popup.classList.contains('open')) {
+        renderPopupContents();
       }
     }).catch(function(err) {
       console.warn('LSP resolve update failed:', err);
     });
   }
-
-  var pos = this.cursorEngine.sourceToVisualPosition(head);
-  popup.style.left = Math.min(window.innerWidth - EditorConfig.overlays.lspPopupMarginX, Math.max(12, pos.clientX)) + 'px';
-  popup.style.top = Math.min(window.innerHeight - EditorConfig.overlays.lspPopupMarginY, pos.clientY + EditorConfig.overlays.lspPopupOffsetY) + 'px';
-
-  var sigHint = TypstCompletionEngine.getActiveSignatureHint();
-  var headerTitle = sigHint && sigHint.label ? sigHint.label : (items[0].modeLabel || 'Tinymist LSP');
-  var html = '<div class="lsp-header"><span>' + escapeHtml(headerTitle) + '</span><span>Tab / ↵</span></div>';
-  for (var i = 0; i < items.length; i++) {
-    var it = items[i];
-    html +=
-      '<div class="lsp-item' + (i === this.lspActiveIndex ? ' active' : '') + '" data-lsp-idx="' + i + '">' +
-        '<div class="lsp-left">' +
-          '<span class="lsp-kind">' + escapeHtml(it.kind) + '</span>' +
-          '<span>' + escapeHtml(it.label) + '</span>' +
-        '</div>' +
-        '<span class="lsp-detail">' + escapeHtml(it.detail || '') + '</span>' +
-      '</div>';
-  }
-  popup.innerHTML = html;
-  popup.classList.add('open');
 };
 
 TypstWYSIWYGEditor.prototype.acceptLspCompletion = function(idx) {
@@ -406,6 +415,7 @@ TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
   }
 
   this.cursors = sorted.reverse();
+  this._justTyped = true;
   this.render();
 };
 
@@ -788,8 +798,10 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (tdEl) {
       var tdStart = parseInt(tdEl.getAttribute('data-cell-start'), 10);
       var tdEnd = parseInt(tdEl.getAttribute('data-cell-end'), 10);
-      if (clickedOffset < tdStart || clickedOffset > tdEnd) {
+      if (clickedOffset < tdStart) {
         clickedOffset = tdStart;
+      } else if (clickedOffset > tdEnd) {
+        clickedOffset = tdEnd;
       }
       self.isTableCellDragging = {
         tableIdx: parseInt(tdEl.getAttribute('data-table-idx'), 10),
@@ -809,11 +821,11 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       self.cursors = [{ anchor: clickedOffset, head: clickedOffset, preferredX: modelX }];
     }
 
-    self.isMouseSelecting = true;
     self.mouseDownClientX = e.clientX;
     self.mouseDownClientY = e.clientY;
     self.hasExceededDragThreshold = false;
     self.render(true);
+    self.isMouseSelecting = !self._activeInlineCm;
     if (!self._activeInlineCm) self.hiddenInput.focus();
   });
 
@@ -1005,6 +1017,12 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
 
     // 3. Global Document & Formatting Shortcuts
     if (isMod) {
+      if (e.altKey && /^Digit[0-6]$/.test(e.code)) {
+        e.preventDefault();
+        var hLevel = parseInt(e.code.slice(5), 10);
+        self.applyHeadingLevel(hLevel);
+        return;
+      }
       var k = e.key.toLowerCase();
       if (k === 's') {
         e.preventDefault();

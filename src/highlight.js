@@ -172,4 +172,95 @@ var TypstSyntaxHighlighter = {
   }
 };
 
-export { TypstSyntaxHighlighter };
+function renderTypstMarkdownHtml(mdText, scope) {
+  var raw = String(mdText || '').trim();
+  if (!raw) return '';
+
+  var formatInline = function(text) {
+    var html = escapeHtml(text);
+    html = html.replace(/`([^`\n]+)`/g, function(_m, code) {
+      return '<code class="tm-md-inline-code">' + code + '</code>';
+    });
+    html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+    html = html.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+    return html;
+  };
+
+  var formatProse = function(prose) {
+    var lines = prose.split('\n');
+    var blocks = [];
+    var para = [];
+    var listItems = [];
+
+    var flushPara = function() {
+      if (para.length) {
+        blocks.push('<p class="tm-md-p">' + formatInline(para.join(' ')) + '</p>');
+        para = [];
+      }
+    };
+    var flushList = function() {
+      if (listItems.length) {
+        blocks.push('<ul class="tm-md-list">' + listItems.join('') + '</ul>');
+        listItems = [];
+      }
+    };
+
+    for (var i = 0; i < lines.length; i++) {
+      var ln = lines[i];
+      var trim = ln.trim();
+      if (!trim) {
+        flushPara();
+        flushList();
+        continue;
+      }
+      if (/^-{3,}$/.test(trim)) {
+        flushPara();
+        flushList();
+        blocks.push('<hr class="tm-md-hr" />');
+        continue;
+      }
+      var hMatch = trim.match(/^(#{1,4})\s+(.+)$/);
+      if (hMatch) {
+        flushPara();
+        flushList();
+        blocks.push('<div class="tm-md-h">' + formatInline(hMatch[2]) + '</div>');
+        continue;
+      }
+      var liMatch = trim.match(/^[-*]\s+(.+)$/);
+      if (liMatch) {
+        flushPara();
+        listItems.push('<li>' + formatInline(liMatch[1]) + '</li>');
+        continue;
+      }
+      flushList();
+      para.push(trim);
+    }
+    flushPara();
+    flushList();
+    return blocks.join('');
+  };
+
+  var out = '';
+  var fenceRe = /```([a-zA-Z0-9_-]*)\r?\n([\s\S]*?)```/g;
+  var lastIdx = 0;
+  var m;
+  while ((m = fenceRe.exec(raw)) !== null) {
+    if (m.index > lastIdx) {
+      out += formatProse(raw.slice(lastIdx, m.index));
+    }
+    var lang = (m[1] || '').toLowerCase();
+    var codeBody = m[2].replace(/\n+$/, '');
+    var highlighted = (lang === '' || lang === 'typ' || lang === 'typst' || lang === 'typc')
+      ? TypstSyntaxHighlighter.renderSyntaxSpan(codeBody, 0, 'chip-inner', scope)
+      : escapeHtml(codeBody);
+    out += '<pre class="tm-md-code"><code>' + highlighted + '</code></pre>';
+    lastIdx = m.index + m[0].length;
+  }
+  if (lastIdx < raw.length) {
+    out += formatProse(raw.slice(lastIdx));
+  }
+  return out;
+}
+
+export { TypstSyntaxHighlighter, renderTypstMarkdownHtml };

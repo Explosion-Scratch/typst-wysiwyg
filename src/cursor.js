@@ -334,7 +334,7 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
   var bestOffset = targetLine.start;
   var bestDist = Infinity;
   var vWeight = EditorConfig.hitTest.verticalWeight;
-  var tol = EditorConfig.hitTest.pillBoxTolerancePx;
+  var tol = EditorConfig.hitTest.pillBoxTolerancePx * scale;
   var eps = EditorConfig.hitTest.tieBreakEpsilon;
   var liveLineTop = pageRect.top + targetLine.top * scale;
   var liveLineBottom = pageRect.top + targetLine.bottom * scale;
@@ -345,7 +345,10 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
     var dy = 0;
     if (rowCheckY < rTop - tol) dy = rTop - rowCheckY;
     else if (rowCheckY > rBottom + tol) dy = rowCheckY - rBottom;
-    var dist = dx + dy * vWeight;
+    // Characters outside the clicked visual row receive a large penalty so clicks
+    // past the end of a short wrapped line stay on that line instead of jumping.
+    var rowPenalty = dy > 0 ? (10000 + dy * vWeight) : 0;
+    var dist = dx + rowPenalty;
     if (
       dist < bestDist - eps ||
       (Math.abs(dist - bestDist) <= eps && (isChipInner || candOff >= bestOffset))
@@ -372,12 +375,12 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
           this._sharedRange.setStart(seg.textNode, k);
           this._sharedRange.setEnd(seg.textNode, k + 1);
           var cRects = this._sharedRange.getClientRects();
-          if (cRects.length > 0) {
-            var r = cRects[0];
+          for (var crIdx = 0; crIdx < cRects.length; crIdx++) {
+            var r = cRects[crIdx];
+            if (r.height <= 0) continue;
             considerCandidate(seg.start + k, r.left, r.top, r.bottom, isChip);
             if (txt[k] !== '\n') {
-              var rEnd = cRects[cRects.length - 1];
-              considerCandidate(seg.start + k + 1, rEnd.right, rEnd.top, rEnd.bottom, isChip);
+              considerCandidate(seg.start + k + 1, r.right, r.top, r.bottom, isChip);
             }
           }
         }
@@ -397,7 +400,8 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
     } else {
       var elRect = seg.el.getBoundingClientRect();
       if (seg.kind === 'bracket-close') {
-        considerCandidate(clientX > elRect.right + tol ? seg.end : seg.start, elRect.left, elRect.top, elRect.bottom, false);
+        var useRight = clientX > elRect.right + tol;
+        considerCandidate(useRight ? seg.end : seg.start, useRight ? elRect.right : elRect.left, elRect.top, elRect.bottom, false);
       } else {
         considerCandidate(seg.start, elRect.left, elRect.top, elRect.bottom, false);
         considerCandidate(seg.end, elRect.right, elRect.top, elRect.bottom, false);
@@ -414,59 +418,21 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
   if (e <= s || !svgEl) return s;
 
   var svgRect = svgEl.getBoundingClientRect();
+  var textGlyphs = svgEl.querySelectorAll('g.typst-text use, g.typst-text path, text');
+  var glyphNodes = textGlyphs.length > 0
+    ? textGlyphs
+    : svgEl.querySelectorAll('use, path.typst-shape');
 
-  if (typeof pageIdx === 'number' && TypstWasmBridge.svgAnchorPoints && TypstWasmBridge.svgAnchorPoints.length > 0 && svgRect.width > 0 && svgRect.height > 0) {
-    var vb = (svgEl.getAttribute('viewBox') || '').trim().split(/\s+/);
-    var vbW = vb.length === 4 ? parseFloat(vb[2]) : TypstWasmBridge.pageWidthPt;
-    var vbH = vb.length === 4 ? parseFloat(vb[3]) : TypstWasmBridge.pageHeightPt;
-    var clickXPt = ((clientX - svgRect.left) / svgRect.width) * vbW;
-    var clickYPt = ((clientY - svgRect.top) / svgRect.height) * vbH;
-
-    var pageNum = pageIdx + 1;
-    var pageAnchors = TypstWasmBridge.svgAnchorPoints.filter(function(a) { return a.p === pageNum; });
-    if (pageAnchors.length > 0) {
-      pageAnchors.sort(function(a, b) { return a.o - b.o; });
-
-      var prevA = pageAnchors[0];
-      var nextA = null;
-      for (var ai = 0; ai < pageAnchors.length; ai++) {
-        var a = pageAnchors[ai];
-        if (a.y <= clickYPt + 6) {
-          prevA = a;
-        } else {
-          nextA = a;
-          break;
-        }
-      }
-
-      var loOff = prevA.o;
-      var hiOff = nextA ? nextA.o : e;
-      var ySpan = nextA ? Math.max(12, nextA.y - prevA.y) : Math.max(12, vbH - prevA.y - 72);
-      var rowFrac = Math.max(0, Math.min(1, (clickYPt - prevA.y) / ySpan));
-      var xFrac = Math.max(0, Math.min(1, (clickXPt - 54) / Math.max(100, vbW - 108)));
-
-      var sliceBetween = (rawSource || '').slice(loOff, hiOff);
-      var linesBetween = sliceBetween.split('\n');
-      if (linesBetween.length > 1) {
-        var targetLineIdx = Math.min(linesBetween.length - 1, Math.round(rowFrac * (linesBetween.length - 1)));
-        var offAcc = loOff;
-        for (var li = 0; li < targetLineIdx; li++) offAcc += linesBetween[li].length + 1;
-        return Math.max(s, Math.min(e, offAcc + Math.round(xFrac * linesBetween[targetLineIdx].length)));
-      }
-      var approxOff = Math.round(loOff + (rowFrac * 0.7 + xFrac * 0.3) * (hiOff - loOff));
-      return Math.max(s, Math.min(e, approxOff));
-    }
-  }
-
-  var glyphNodes = svgEl.querySelectorAll('g.typst-text use, g.typst-text path, path.typst-shape, use, text');
   var boxes = [];
-  for (var i = 0; i < glyphNodes.length && boxes.length < 1800; i++) {
+  for (var i = 0; i < glyphNodes.length && boxes.length < 2500; i++) {
     var gn = glyphNodes[i];
     if (gn.closest && gn.closest('defs')) continue;
     var br = gn.getBoundingClientRect();
     if (br.width <= 0.2 && br.height <= 0.2) continue;
-    if (svgRect.width > 0 && svgRect.height > 0 && br.width > svgRect.width * 0.85 && br.height > svgRect.height * 0.85) {
-      continue;
+    if (svgRect.width > 0 && svgRect.height > 0) {
+      if (br.width > svgRect.width * 0.7 && br.height < 6) continue;
+      if (br.height > svgRect.height * 0.7 && br.width < 6) continue;
+      if (br.width > svgRect.width * 0.75 && br.height > svgRect.height * 0.75) continue;
     }
     boxes.push({
       left: br.left,
@@ -477,7 +443,6 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
       midY: (br.top + br.bottom) / 2
     });
   }
-  if (boxes.length === 0) return null;
 
   boxes.sort(function(a, b) { return a.midY - b.midY; });
   var rowTol = EditorConfig.hitTest.rowGroupTolerancePx * (this.scale || 1);
@@ -504,29 +469,126 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     }
   }
 
+  var chosenRow = null;
   var bestRowIdx = 0;
-  var bestRowDist = Infinity;
-  for (var r = 0; r < rows.length; r++) {
-    var rw = rows[r];
-    var dy = clientY < rw.top ? rw.top - clientY : (clientY > rw.bottom ? clientY - rw.bottom : 0);
-    if (dy < bestRowDist) {
-      bestRowDist = dy;
-      bestRowIdx = r;
+  if (rows.length > 0) {
+    var bestRowDist = Infinity;
+    for (var r = 0; r < rows.length; r++) {
+      var rw = rows[r];
+      var dy = clientY < rw.top ? rw.top - clientY : (clientY > rw.bottom ? clientY - rw.bottom : 0);
+      if (dy < bestRowDist) {
+        bestRowDist = dy;
+        bestRowIdx = r;
+      }
+    }
+    chosenRow = rows[bestRowIdx];
+    chosenRow.items.sort(function(a, b) { return a.left - b.left; });
+  }
+
+  if (typeof pageIdx === 'number' && TypstWasmBridge.svgAnchorPoints && TypstWasmBridge.svgAnchorPoints.length > 0 && svgRect.width > 0 && svgRect.height > 0) {
+    var vb = (svgEl.getAttribute('viewBox') || '').trim().split(/\s+/);
+    var vbW = vb.length === 4 ? parseFloat(vb[2]) : TypstWasmBridge.pageWidthPt;
+    var vbH = vb.length === 4 ? parseFloat(vb[3]) : TypstWasmBridge.pageHeightPt;
+    var clickXPt = ((clientX - svgRect.left) / svgRect.width) * vbW;
+    var clickYPt = ((clientY - svgRect.top) / svgRect.height) * vbH;
+
+    var pageNum = pageIdx + 1;
+    var pageAnchors = TypstWasmBridge.svgAnchorPoints.filter(function(a) { return a.p === pageNum; });
+    if (pageAnchors.length > 0) {
+      pageAnchors.sort(function(a, b) { return a.o - b.o; });
+
+      var prevIdx = 0;
+      for (var ai = 0; ai < pageAnchors.length; ai++) {
+        var a = pageAnchors[ai];
+        if (a.y < clickYPt - 6 || (Math.abs(a.y - clickYPt) <= 6 && a.x <= clickXPt + 4)) {
+          prevIdx = ai;
+        } else {
+          break;
+        }
+      }
+
+      var prevA = pageAnchors[prevIdx];
+      var nextA = prevIdx + 1 < pageAnchors.length ? pageAnchors[prevIdx + 1] : null;
+      var loOff = prevA.o;
+      var hiOff = nextA ? nextA.o : e;
+
+      if (nextA && Math.abs(nextA.y - prevA.y) <= 8 && nextA.x > prevA.x + 2) {
+        var sameLineFrac = Math.max(0, Math.min(1, (clickXPt - prevA.x) / (nextA.x - prevA.x)));
+        return Math.max(s, Math.min(e, Math.round(loOff + sameLineFrac * (hiOff - loOff))));
+      }
+
+      var ySpan = nextA ? Math.max(12, nextA.y - prevA.y) : Math.max(12, vbH - prevA.y - 72);
+      var rowFrac = Math.max(0, Math.min(1, (clickYPt - prevA.y) / ySpan));
+      var xFrac;
+      if (chosenRow && chosenRow.right > chosenRow.left) {
+        xFrac = Math.max(0, Math.min(1, (clientX - chosenRow.left) / (chosenRow.right - chosenRow.left)));
+      } else {
+        xFrac = Math.max(0, Math.min(1, (clickXPt - 54) / Math.max(100, vbW - 108)));
+      }
+
+      var sliceBetween = (rawSource || '').slice(loOff, hiOff);
+      var linesBetween = sliceBetween.split('\n');
+      if (linesBetween.length > 1) {
+        var targetLineIdx = Math.min(linesBetween.length - 1, Math.round(rowFrac * (linesBetween.length - 1)));
+        var offAcc = loOff;
+        for (var li = 0; li < targetLineIdx; li++) offAcc += linesBetween[li].length + 1;
+        return Math.max(s, Math.min(e, offAcc + Math.round(xFrac * linesBetween[targetLineIdx].length)));
+      }
+      var approxOff = Math.round(loOff + (rowFrac * 0.55 + xFrac * 0.45) * (hiOff - loOff));
+      return Math.max(s, Math.min(e, approxOff));
     }
   }
 
-  var chosenRow = rows[bestRowIdx];
-  var rowWidth = Math.max(1, chosenRow.right - chosenRow.left);
-  var hxFrac = Math.max(0, Math.min(1, (clientX - chosenRow.left) / rowWidth));
+  if (!chosenRow) return null;
 
   var slice = (rawSource || '').slice(s, e);
+  var isPseudocode = /^#pseudocode(?:-list)?\b/.test(slice.trimStart());
+  var rowItems = chosenRow.items;
+  if (isPseudocode && rowItems.length > 1) {
+    var gutterCutoff = svgRect.left + 26 * (this.scale || 1);
+    var withoutGutter = rowItems.filter(function(it) { return it.right > gutterCutoff; });
+    if (withoutGutter.length > 0) rowItems = withoutGutter;
+  }
+
+  var rowLeft = rowItems[0].left;
+  var rowRight = rowItems[rowItems.length - 1].right;
+  var rowWidth = Math.max(1, rowRight - rowLeft);
+  var spatialFrac = Math.max(0, Math.min(1, (clientX - rowLeft) / rowWidth));
+
+  var closestIdx = 0;
+  var closestDx = Infinity;
+  for (var gi = 0; gi < rowItems.length; gi++) {
+    var gMid = (rowItems[gi].left + rowItems[gi].right) / 2;
+    var gDx = Math.abs(clientX - gMid);
+    if (gDx < closestDx) {
+      closestDx = gDx;
+      closestIdx = gi;
+    }
+  }
+  if (clientX > rowItems[rowItems.length - 1].right) closestIdx = rowItems.length;
+  var glyphFrac = rowItems.length > 0 ? Math.max(0, Math.min(1, closestIdx / rowItems.length)) : spatialFrac;
+  var hxFrac = rowItems.length >= 4 ? (glyphFrac * 0.65 + spatialFrac * 0.35) : spatialFrac;
+
   var srcLines = slice.split('\n');
   if (srcLines.length > 1) {
+    var contentIndices = [];
     var nonEmptyIndices = [];
     for (var idx = 0; idx < srcLines.length; idx++) {
-      if (srcLines[idx].trim().length > 0) nonEmptyIndices.push(idx);
+      var trimmedLn = srcLines[idx].trim();
+      if (!trimmedLn) continue;
+      nonEmptyIndices.push(idx);
+      var isWrapper = (
+        /^#(?:layout|pseudocode-list|pseudocode|figure|grid|columns)\s*(?:\([^)]*\))?\s*[\[{]?\s*$/.test(trimmedLn) ||
+        /^let\s+(?:m\s*=\s*measure|factor\s*=)/.test(trimmedLn) ||
+        /^scale\s*\([^)]*\)\s*$/.test(trimmedLn) ||
+        /^[\[\]{}(),;]+$/.test(trimmedLn) ||
+        /^(?:let\s+body\s*=\s*diagram\s*\(|edge-stroke:|node-stroke:|node-corner-radius:|edge-corner-radius:|mark-scale:|spacing:)/.test(trimmedLn)
+      );
+      if (!isWrapper) contentIndices.push(idx);
     }
-    var targetPool = nonEmptyIndices.length > 0 ? nonEmptyIndices : srcLines.map(function(_, idx) { return idx; });
+    var targetPool = contentIndices.length > 0
+      ? contentIndices
+      : (nonEmptyIndices.length > 0 ? nonEmptyIndices : srcLines.map(function(_, idx) { return idx; }));
     var mappedPoolPos = Math.min(
       targetPool.length - 1,
       Math.max(0, Math.round((bestRowIdx / Math.max(1, rows.length - 1)) * (targetPool.length - 1)))
@@ -537,9 +599,10 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
       lineStart += srcLines[l].length + 1;
     }
     var lineStr = srcLines[lineIdx];
-    var leadSpaces = (lineStr.match(/^\s*/) || [''])[0].length;
-    var trimmedLen = Math.max(0, lineStr.length - leadSpaces);
-    var charOff = leadSpaces + Math.round(hxFrac * trimmedLen);
+    var leadMatch = lineStr.match(/^(\s*(?:[-+]\s+)?)/);
+    var leadCols = leadMatch ? leadMatch[1].length : 0;
+    var trimmedLen = Math.max(0, lineStr.length - leadCols);
+    var charOff = leadCols + Math.round(hxFrac * trimmedLen);
     return Math.max(s, Math.min(e, lineStart + charOff));
   }
 

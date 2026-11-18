@@ -156,9 +156,6 @@
                             <button class="menu-item" data-action="show-errors">
                                 <span>Errors Panel</span>
                             </button>
-                            <button class="menu-item" data-action="toggle-fast-compile">
-                                <span>Fast Compile Mode</span>
-                            </button>
                             <div class="menu-divider"></div>
                             <button class="menu-item" data-action="zoom-in">
                                 <span>Zoom In</span>
@@ -296,16 +293,16 @@
                                 <span class="submenu-caret">▸</span>
                                 <div class="dropdown-submenu">
                                     <button class="menu-item" data-action="normal-text">
-                                        <span>Normal Text</span>
+                                        <span>Normal Text</span><span class="menu-kbd">⌘⌥0</span>
                                     </button>
                                     <button class="menu-item" data-action="heading1">
-                                        <span>Heading 1</span>
+                                        <span>Heading 1</span><span class="menu-kbd">⌘⌥1</span>
                                     </button>
                                     <button class="menu-item" data-action="heading">
-                                        <span>Heading 2</span>
+                                        <span>Heading 2</span><span class="menu-kbd">⌘⌥2</span>
                                     </button>
                                     <button class="menu-item" data-action="heading3">
-                                        <span>Heading 3</span>
+                                        <span>Heading 3</span><span class="menu-kbd">⌘⌥3</span>
                                     </button>
                                 </div>
                             </div>
@@ -536,12 +533,6 @@
                                 <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
                             </svg>
                         </button>
-                        <button class="tb-btn tb-text-icon" data-action="superscript" title="Superscript">
-                            x<sup>2</sup>
-                        </button>
-                        <button class="tb-btn tb-text-icon" data-action="subscript" title="Subscript">
-                            x<sub>2</sub>
-                        </button>
                         <button class="tb-btn" data-action="clear-formatting" title="Clear Formatting">
                             <svg viewBox="0 0 24 24">
                                 <path d="M4 7h12" />
@@ -658,42 +649,10 @@
                                 <polyline points="21 15 16 10 5 21" />
                             </svg>
                         </button>
-                        <button class="tb-btn" data-action="rect" title="Callout Box (#rect)">
-                            <svg viewBox="0 0 24 24">
-                                <rect x="3" y="5" width="18" height="14" rx="3" />
-                            </svg>
-                        </button>
-                        <button class="tb-btn" data-action="quote" title="Block Quote (#quote)">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M3 21c3 0 7-1 7-8V5c0-1.25-.756-2.017-2-2H4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2 1 0 1 0 1 1v1c0 1-1 2-2 2s-1 .008-1 1.031V20c0 1 0 1 1 1z" />
-                                <path d="M15 21c3 0 7-1 7-8V5c0-1.25-.757-2.017-2-2h-4c-1.25 0-2 .75-2 1.972V11c0 1.25.75 2 2 2h.75c0 2.25.25 4-2.75 4v3c0 1 0 1 1 1z" />
-                            </svg>
-                        </button>
-                        <button class="tb-btn" data-action="line" title="Horizontal Line">
-                            <svg viewBox="0 0 24 24">
-                                <line x1="3" y1="12" x2="21" y2="12" />
-                            </svg>
-                        </button>
-                        <button class="tb-btn" data-action="pagebreak" title="Page Break">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M4 4h16v6H4z" />
-                                <line x1="2" y1="12" x2="22" y2="12" stroke-dasharray="2 2" />
-                                <path d="M4 14h16v6H4z" />
-                            </svg>
-                        </button>
                     </div>
                 </div>
 
                 <div class="formatbar-right">
-                    <button
-                        class="tb-btn tb-pill-btn active"
-                        id="btnFastCompile"
-                        data-action="toggle-fast-compile"
-                        title="Fast Incremental Compile"
-                    >
-                        <span>Fast</span>
-                    </button>
-                    <span class="tb-sep"></span>
                     <button class="tb-btn tb-compact" data-action="zoom-out" title="Zoom Out">−</button>
                     <span
                         id="zoomBadge"
@@ -709,8 +668,6 @@
 
         <!-- Main Workspace, Toggleable Sidebar & Hidden Debug Drawer -->
         <div class="main-area">
-            <div class="sidebar-backdrop" id="sidebarBackdrop"></div>
-
             <aside class="left-sidebar" id="leftSidebar" aria-hidden="true">
                 <div class="sidebar-tabs">
                     <button class="sidebar-tab active" data-side-tab="thumbs">

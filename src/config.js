@@ -81,7 +81,7 @@ var EditorConfig = {
     maxUndoHistory: 120
   },
   formatting: {
-    headingPrefixes: ['=== ', '== ', '= '],
+    headingPrefixes: ['====== ', '===== ', '==== ', '=== ', '== ', '= '],
     listPrefixes: ['+ ', '- ']
   }
 };

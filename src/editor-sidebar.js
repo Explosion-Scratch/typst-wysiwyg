@@ -86,6 +86,7 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName) {
   this._lastThumbsSig = null;
   TypstWasmBridge.resetForFileSwitch();
   if (this.viewMode === 'source' && this._sourceCm) {
+    this._sourceCm.setFileUri(fObj.name);
     this._sourceCm.setValue(this.rawSource, 0, 0);
   }
   this.render(false);
@@ -107,12 +108,10 @@ TypstWYSIWYGEditor.prototype.openSidebarTab = function(tabName) {
 
 TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
   var sb = document.getElementById('leftSidebar');
-  var backdrop = document.getElementById('sidebarBackdrop');
   if (!sb) return;
   var isOpen = forceOpen !== undefined ? forceOpen : !sb.classList.contains('open');
   sb.classList.toggle('open', isOpen);
   sb.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
-  if (backdrop) backdrop.classList.toggle('open', isOpen);
   if (this.workspaceEl) {
     this.workspaceEl.classList.toggle('sidebar-open', isOpen);
   }
@@ -440,18 +439,23 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
   var isH1 = /^\s*=\s+/.test(lineStr);
   var isH2 = /^\s*==\s+/.test(lineStr);
   var isH3 = /^\s*===\s+/.test(lineStr);
+  var isH4 = /^\s*====\s+/.test(lineStr);
+  var isH5 = /^\s*=====\s+/.test(lineStr);
+  var isH6 = /^\s*======\s+/.test(lineStr);
+  var isAnyHeading = isH1 || isH2 || isH3 || isH4 || isH5 || isH6;
 
   var blockSel = document.getElementById('blockStyleSelect');
   if (blockSel) {
     blockSel.value = isH1 ? 'heading1' : (isH2 ? 'heading' : (isH3 ? 'heading3' : 'normal-text'));
   }
 
-  var fastBtn = document.getElementById('btnFastCompile');
-  if (fastBtn) fastBtn.classList.toggle('active', Boolean(TypstWasmBridge.fastCompileMode));
+  var isCenter = Boolean(this.isCursorInsideAlign('center', head));
+  var isRight = Boolean(this.isCursorInsideAlign('right', head));
 
   var activeMap = {
     'bullet-list': /^\s*-\s+/.test(lineStr),
     'enum-list': /^\s*\+\s+/.test(lineStr),
+    'normal-text': !isAnyHeading,
     'heading1': isH1,
     'heading': isH2,
     'heading3': isH3,
@@ -467,12 +471,12 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
     'superscript': this.isCursorInsideFuncCall('super', head),
     'subscript': this.isCursorInsideFuncCall('sub', head),
     'smallcaps': this.isCursorInsideFuncCall('smallcaps', head),
-    'center': this.isCursorInsideAlign('center', head),
-    'align-right': this.isCursorInsideAlign('right', head),
+    'align-left': !isCenter && !isRight && !isJustify,
+    'center': isCenter,
+    'align-right': isRight,
     'mode-wysiwyg': this.viewMode === 'wysiwyg',
     'mode-source': this.viewMode === 'source',
     'mode-svg': this.viewMode === 'svg',
-    'toggle-fast-compile': TypstWasmBridge.fastCompileMode,
   };
 
   var actionBtns = document.querySelectorAll('[data-action]');
@@ -581,6 +585,28 @@ TypstWYSIWYGEditor.prototype.toggleLinePrefix = function(targetPrefix, alternate
   this.cursors = [{ anchor: newAnchor, head: newHead, preferredX: null }];
   this.render();
 };
+TypstWYSIWYGEditor.prototype.applyHeadingLevel = function(level) {
+  var lvl = Math.max(0, Math.min(6, parseInt(level, 10) || 0));
+  if (lvl === 0) {
+    this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
+  } else {
+    this.toggleLinePrefix('='.repeat(lvl) + ' ', EditorConfig.formatting.headingPrefixes);
+  }
+  if (this.viewMode === 'source' && this._sourceCm) {
+    var cur = this.cursors[0] || { anchor: 0, head: 0 };
+    this._sourceCm.setValue(this.rawSource, cur.anchor, cur.head);
+  } else if (this._activeInlineCm) {
+    var blkStart = this._activeInlineCm.start;
+    var blkEnd = this._activeInlineCm.end;
+    var curIn = this.cursors[0] || { anchor: blkStart, head: blkStart };
+    this._activeInlineCm.instance.setValue(
+      this.rawSource.slice(blkStart, blkEnd),
+      Math.max(0, curIn.anchor - blkStart),
+      Math.max(0, curIn.head - blkStart)
+    );
+  }
+};
+
 TypstWYSIWYGEditor.prototype._applyLeadingSpacing = function(emVal) {
   this.pushUndo();
   if (/#set\s+par\([^)]*leading\s*:/.test(this.rawSource)) {
@@ -694,14 +720,6 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   }
   if (action === 'mode-svg' || action === 'toggle-svg-view') {
     this.setViewMode(action === 'toggle-svg-view' && this.viewMode === 'svg' ? 'wysiwyg' : 'svg');
-    return;
-  }
-
-  if (action === 'toggle-fast-compile') {
-    TypstWasmBridge.setFastCompileMode(!TypstWasmBridge.fastCompileMode);
-    this.updateToolbarActiveStates();
-    TypstWasmBridge.updateBadgeStatus(false);
-    showToast(TypstWasmBridge.fastCompileMode ? 'Fast compile enabled' : 'Full compile enabled');
     return;
   }
 
@@ -859,15 +877,37 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'clear-formatting') {
+    var curEq = this.cursorEngine.getEquationBoundsAt(this.rawSource, from);
+    if (curEq && from >= curEq.outerStart && to <= curEq.outerEnd) {
+      showToast('Equations are preserved by Clear Formatting');
+      return;
+    }
     if (from === to) {
       this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
       return;
     }
     this.pushUndo();
-    var stripped = selText
-      .replace(/^(\s*)(?:={1,3}\s+|[-+]\s+)/gm, '$1')
-      .replace(/#(?:underline|strike|highlight|super|sub|smallcaps|text)(?:\([^)]*\))?\[([^\]]*)\]/g, '$1')
-      .replace(/[*_`]/g, '');
+    var stripPlainFormatting = function(txt) {
+      return txt
+        .replace(/^(\s*)(?:={1,6}\s+|[-+]\s+)/gm, '$1')
+        .replace(/#(?:underline|strike|highlight|super|sub|smallcaps|text)(?:\([^)]*\))?\[([^\]]*)\]/g, '$1')
+        .replace(/[*_`]/g, '');
+    };
+    var preserved = [];
+    var segRe = /(```[\s\S]*?```|\$[^$]*\$)/g;
+    var lastSeg = 0;
+    var sm;
+    while ((sm = segRe.exec(selText)) !== null) {
+      if (sm.index > lastSeg) {
+        preserved.push(stripPlainFormatting(selText.slice(lastSeg, sm.index)));
+      }
+      preserved.push(sm[0]);
+      lastSeg = sm.index + sm[0].length;
+    }
+    if (lastSeg < selText.length) {
+      preserved.push(stripPlainFormatting(selText.slice(lastSeg)));
+    }
+    var stripped = preserved.join('');
     this.rawSource = this.rawSource.slice(0, from) + stripped + this.rawSource.slice(to);
     this.cursors = [{ anchor: from, head: from + stripped.length, preferredX: null }];
     this.render();
@@ -893,12 +933,12 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'normal-text') {
-    this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
+    this.applyHeadingLevel(0);
     return;
   }
-  if (action === 'heading1' || action === 'heading' || action === 'heading3') {
-    var hTarget = action === 'heading1' ? '= ' : (action === 'heading' ? '== ' : '=== ');
-    this.toggleLinePrefix(hTarget, EditorConfig.formatting.headingPrefixes);
+  if (action === 'heading1' || action === 'heading' || action === 'heading3' || action === 'heading4' || action === 'heading5' || action === 'heading6') {
+    var lvlMap = { heading1: 1, heading: 2, heading3: 3, heading4: 4, heading5: 5, heading6: 6 };
+    this.applyHeadingLevel(lvlMap[action]);
     return;
   }
   if (action === 'bullet-list') {

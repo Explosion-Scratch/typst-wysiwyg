@@ -1,4 +1,4 @@
-import { EditorState, Compartment, StateField, StateEffect } from '@codemirror/state';
+import { EditorState, Compartment } from '@codemirror/state';
 import {
   EditorView,
   keymap,
@@ -9,8 +9,6 @@ import {
   Decoration,
   ViewPlugin,
   WidgetType,
-  hoverTooltip,
-  showTooltip,
 } from '@codemirror/view';
 import {
   defaultKeymap,
@@ -26,18 +24,17 @@ import {
   indentOnInput,
 } from '@codemirror/language';
 import {
-  autocompletion,
   completionKeymap,
   startCompletion,
-  snippet,
 } from '@codemirror/autocomplete';
 import { searchKeymap, openSearchPanel, highlightSelectionMatches } from '@codemirror/search';
-import { setDiagnostics } from '@codemirror/lint';
 import { tags } from '@lezer/highlight';
 
-import { TypstCompletionEngine } from './completion.js';
 import { TypstScopeEvaluator } from './scope.js';
+import { TypstSyntaxHighlighter, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
+import { fileUriFor } from './tinymist/client.js';
+import { initTinymistLsp } from './tinymist/lsp-transport.js';
 
 const TYPST_KEYWORDS = new Set([
   'let', 'set', 'show', 'import', 'include', 'context', 'if', 'else',
@@ -214,6 +211,13 @@ function createTypstTheme(isFullSource) {
       fontFamily: 'var(--font-sans)',
       fontSize: '12px',
       zIndex: 140,
+      maxWidth: '420px',
+    },
+    '.cm-tooltip-hover': {
+      padding: '8px 10px',
+      maxHeight: '260px',
+      overflowY: 'auto',
+      lineHeight: '1.45',
     },
     '.cm-tooltip-autocomplete > ul': {
       fontFamily: 'var(--font-mono)',
@@ -243,7 +247,7 @@ function createTypstTheme(isFullSource) {
       fontFamily: 'var(--font-sans)',
       fontSize: '11px',
       color: '#9b9b97',
-      maxWidth: '150px',
+      maxWidth: '160px',
       overflow: 'hidden',
       textOverflow: 'ellipsis',
       whiteSpace: 'nowrap',
@@ -251,10 +255,9 @@ function createTypstTheme(isFullSource) {
     },
     '.cm-completionInfo': {
       padding: '8px 10px',
-      maxWidth: '300px',
+      maxWidth: '340px',
       fontSize: '11.5px',
       color: '#191919',
-      whiteSpace: 'pre-wrap',
       lineHeight: '1.45',
     },
     '.cm-panels': {
@@ -382,26 +385,60 @@ const colorSwatchPlugin = ViewPlugin.fromClass(
   { decorations: (v) => v.decorations },
 );
 
-const setSignatureTooltipEffect = StateEffect.define();
-const signatureTooltipField = StateField.define({
-  create: () => null,
-  update(val, tr) {
-    for (const eff of tr.effects) {
-      if (eff.is(setSignatureTooltipEffect)) return eff.value;
-    }
-    if (tr.docChanged || tr.selection) {
-      return val;
-    }
-    return val;
-  },
-  provide: (f) => showTooltip.from(f),
-});
+let activeTooltipObserver = null;
+let tooltipScopeProvider = () => null;
 
-function toCmSnippetTemplate(rawSnippet) {
-  let out = String(rawSnippet || '');
-  out = out.replace(/\$0\b/g, '${}');
-  out = out.replace(/\$(\d+)\b/g, '${$1}');
-  return out;
+function enhanceTooltipNode(root) {
+  if (!root || root.nodeType !== 1) return;
+  const tooltips = root.classList.contains('cm-tooltip')
+    ? [root]
+    : Array.from(root.querySelectorAll('.cm-tooltip'));
+
+  for (let i = 0; i < tooltips.length; i++) {
+    const tip = tooltips[i];
+    if (tip.classList.contains('cm-tooltip-autocomplete')) continue;
+
+    const codeBlocks = tip.querySelectorAll('pre > code');
+    if (codeBlocks.length > 0) {
+      for (let c = 0; c < codeBlocks.length; c++) {
+        const codeEl = codeBlocks[c];
+        if (codeEl.getAttribute('data-typst-hl') === '1') continue;
+        const rawCode = (codeEl.textContent || '').replace(/\n+$/, '');
+        codeEl.innerHTML = TypstSyntaxHighlighter.renderSyntaxSpan(rawCode, 0, 'chip-inner', tooltipScopeProvider());
+        codeEl.setAttribute('data-typst-hl', '1');
+        if (codeEl.parentElement) codeEl.parentElement.classList.add('tm-md-code');
+      }
+      continue;
+    }
+
+    const hoverTargets = tip.classList.contains('cm-tooltip-hover') || tip.classList.contains('cm-completionInfo')
+      ? [tip]
+      : Array.from(tip.querySelectorAll('.cm-tooltip-hover, .cm-completionInfo'));
+
+    for (let h = 0; h < hoverTargets.length; h++) {
+      const target = hoverTargets[h];
+      if (target.getAttribute('data-typst-md') === '1') continue;
+      const txt = target.textContent || '';
+      if (target.children.length === 0 && txt.includes('```')) {
+        target.innerHTML = renderTypstMarkdownHtml(txt, tooltipScopeProvider());
+        target.setAttribute('data-typst-md', '1');
+      }
+    }
+  }
+}
+
+function ensureTooltipHighlighter(getScope) {
+  tooltipScopeProvider = getScope;
+  if (activeTooltipObserver || typeof MutationObserver === 'undefined') return;
+  activeTooltipObserver = new MutationObserver((mutations) => {
+    for (let i = 0; i < mutations.length; i++) {
+      const added = mutations[i].addedNodes;
+      for (let j = 0; j < added.length; j++) {
+        enhanceTooltipNode(added[j]);
+      }
+    }
+  });
+  activeTooltipObserver.observe(document.body, { childList: true, subtree: true });
 }
 
 export function createTypstCodeEditor(opts) {
@@ -418,106 +455,43 @@ export function createTypstCodeEditor(opts) {
     onExitDown,
     onEscape,
     onSave,
+    onSetHeadingLevel,
   } = opts;
 
   let suppressEvents = false;
-  let sigRequestTimer = null;
-
   const readOnlyCompartment = new Compartment();
+  const lspCompartment = new Compartment();
 
-  const completionSource = async (context) => {
-    const blockStart = getBlockStart();
-    const globalOffset = blockStart + context.pos;
-    const rawSource = getRawSource();
-    const scope = getScope();
+  ensureTooltipHighlighter(getScope);
 
-    const res = await TypstCompletionEngine.getCompletionsAsync(
-      rawSource,
-      globalOffset,
-      scope,
-      TypstVFS.activeFile,
-      context.explicit,
-    );
+  const lsp = initTinymistLsp();
+  let sliceUri = null;
+  let pluginUri = fileUriFor(TypstVFS.activeFile);
+  let view = null;
 
-    if (!res || !res.items || res.items.length === 0) return null;
-
-    const firstTokenStart = Math.max(0, res.items[0].tokenStart - blockStart);
-    const docLen = context.state.doc.length;
-
-    const options = res.items.map((item) => {
-      const localFrom = Math.max(0, Math.min(docLen, item.tokenStart - blockStart));
-      const localTo = Math.max(localFrom, Math.min(docLen, item.tokenEnd - blockStart));
-
-      return {
-        label: item.label,
-        type: item.kind,
-        detail: item.detail || '',
-        apply: (view) => {
-          const curLen = view.state.doc.length;
-          const safeFrom = Math.max(0, Math.min(curLen, localFrom));
-          const safeTo = Math.max(safeFrom, Math.min(curLen, localTo));
-
-          if (item.rawSnippet) {
-            try {
-              const fn = snippet(toCmSnippetTemplate(item.rawSnippet));
-              fn(view, null, safeFrom, safeTo);
-              return;
-            } catch (_) {}
-          }
-
-          const insertText = item.insert || item.label;
-          const caretPos = Math.max(safeFrom, safeFrom + insertText.length - (item.cursorBack || 0));
-          view.dispatch({
-            changes: { from: safeFrom, to: safeTo, insert: insertText },
-            selection: { anchor: caretPos },
-          });
-        },
-        info: async () => {
-          const resolved = await TypstCompletionEngine.resolveCompletionItem(item);
-          const docStr = resolved?.documentation || resolved?.detail;
-          if (!docStr) return null;
-          const el = document.createElement('div');
-          el.textContent = docStr;
-          return el;
-        },
-      };
+  if (!isFullSource) {
+    sliceUri = lsp.registerSlice({
+      fileName: TypstVFS.activeFile,
+      getBlockStart,
+      getRawSource,
+      getSliceText: () => (view ? view.state.doc.toString() : (initialText || '')),
     });
+    pluginUri = sliceUri;
+  }
 
-    return {
-      from: Math.min(docLen, firstTokenStart),
-      options,
-      filter: false,
-    };
-  };
-
-  const typstHover = hoverTooltip(async (view, pos) => {
-    const rawSource = getRawSource();
-    const globalOffset = getBlockStart() + pos;
-    const hover = await TypstCompletionEngine.requestHover(rawSource, globalOffset, TypstVFS.activeFile);
-    if (!hover || !hover.contents) return null;
-
-    let text = '';
-    if (typeof hover.contents === 'string') text = hover.contents;
-    else if (typeof hover.contents.value === 'string') text = hover.contents.value;
-    else if (Array.isArray(hover.contents)) {
-      text = hover.contents.map((c) => (typeof c === 'string' ? c : c.value || '')).join('\n');
-    }
-    text = text.trim();
-    if (!text) return null;
-
-    return {
-      pos,
-      above: true,
-      create() {
-        const dom = document.createElement('div');
-        dom.className = 'cm-hover-card';
-        dom.textContent = text.slice(0, 600);
-        return { dom };
-      },
-    };
-  });
+  const headingKeymaps = [0, 1, 2, 3, 4, 5, 6].map((lvl) => ({
+    key: `Mod-Alt-${lvl}`,
+    run: () => {
+      if (onSetHeadingLevel) {
+        onSetHeadingLevel(lvl);
+        return true;
+      }
+      return false;
+    },
+  }));
 
   const extraKeymaps = [
+    ...headingKeymaps,
     {
       key: 'Mod-s',
       run: () => {
@@ -537,10 +511,10 @@ export function createTypstCodeEditor(opts) {
     },
     {
       key: 'ArrowUp',
-      run: (view) => {
+      run: (cmView) => {
         if (!isFullSource && onExitUp) {
-          const head = view.state.selection.main.head;
-          const line = view.state.doc.lineAt(head);
+          const head = cmView.state.selection.main.head;
+          const line = cmView.state.doc.lineAt(head);
           if (line.number === 1) {
             onExitUp();
             return true;
@@ -551,11 +525,11 @@ export function createTypstCodeEditor(opts) {
     },
     {
       key: 'ArrowDown',
-      run: (view) => {
+      run: (cmView) => {
         if (!isFullSource && onExitDown) {
-          const head = view.state.selection.main.head;
-          const line = view.state.doc.lineAt(head);
-          if (line.number === view.state.doc.lines) {
+          const head = cmView.state.selection.main.head;
+          const line = cmView.state.doc.lineAt(head);
+          if (line.number === cmView.state.doc.lines) {
             onExitDown();
             return true;
           }
@@ -576,14 +550,7 @@ export function createTypstCodeEditor(opts) {
     highlightActiveLine(),
     highlightSelectionMatches(),
     colorSwatchPlugin,
-    signatureTooltipField,
-    typstHover,
-    autocompletion({
-      override: [completionSource],
-      activateOnTyping: true,
-      icons: true,
-      optionClass: () => 'cm-lsp-option',
-    }),
+    lspCompartment.of(lsp.client.plugin(pluginUri, 'typst')),
     keymap.of([
       ...extraKeymaps,
       ...completionKeymap,
@@ -603,60 +570,9 @@ export function createTypstCodeEditor(opts) {
         if (onDocChange) {
           onDocChange(newText, sel.anchor, sel.head);
         }
-
-        const isTyping = update.transactions.some((tr) => tr.isUserEvent('input.type'));
-        if (isTyping) {
-          const pos = sel.head;
-          const rawSource = getRawSource();
-          const ctx = TypstCompletionEngine.detectContext(rawSource, getBlockStart() + pos);
-          if (
-            ctx &&
-            !ctx.midToken &&
-            (ctx.mode === 'param-value' ||
-              ctx.mode === 'quote-param' ||
-              ctx.mode === 'label-ref' ||
-              ctx.mode === 'quote-image' ||
-              ctx.mode === 'quote-import' ||
-              ctx.triggerCharacter === '#' ||
-              ctx.triggerCharacter === '.')
-          ) {
-            setTimeout(() => startCompletion(update.view), 0);
-          }
-        }
       } else if (update.selectionSet && onSelectionChange) {
         const sel = update.state.selection.main;
         onSelectionChange(sel.anchor, sel.head);
-      }
-
-      if (update.docChanged || update.selectionSet) {
-        clearTimeout(sigRequestTimer);
-        sigRequestTimer = setTimeout(async () => {
-          if (!update.view.hasFocus) return;
-          const pos = update.view.state.selection.main.head;
-          const rawSource = getRawSource();
-          const globalOffset = getBlockStart() + pos;
-          const ctx = TypstCompletionEngine.detectContext(rawSource, globalOffset);
-          if (ctx && ctx.inCall) {
-            const sig = await TypstCompletionEngine.requestSignatureHelp(rawSource, globalOffset, TypstVFS.activeFile);
-            if (sig && Array.isArray(sig.signatures) && sig.signatures.length > 0) {
-              const activeSig = sig.signatures[sig.activeSignature || 0] || sig.signatures[0];
-              update.view.dispatch({
-                effects: setSignatureTooltipEffect.of({
-                  pos,
-                  above: true,
-                  create() {
-                    const dom = document.createElement('div');
-                    dom.className = 'cm-sig-tooltip';
-                    dom.textContent = activeSig.label;
-                    return { dom };
-                  },
-                }),
-              });
-              return;
-            }
-          }
-          update.view.dispatch({ effects: setSignatureTooltipEffect.of(null) });
-        }, 120);
       }
     }),
   ];
@@ -670,7 +586,7 @@ export function createTypstCodeEditor(opts) {
     extensions,
   });
 
-  const view = new EditorView({
+  view = new EditorView({
     state,
     parent: parentEl,
   });
@@ -694,6 +610,15 @@ export function createTypstCodeEditor(opts) {
         suppressEvents = false;
       }
     },
+    setFileUri: (nextFileName) => {
+      if (!isFullSource) return;
+      const nextUri = fileUriFor(nextFileName);
+      if (nextUri === pluginUri) return;
+      pluginUri = nextUri;
+      view.dispatch({
+        effects: lspCompartment.reconfigure(lsp.client.plugin(pluginUri, 'typst')),
+      });
+    },
     setSelection: (anchor, head) => {
       const len = view.state.doc.length;
       const a = Math.max(0, Math.min(len, anchor));
@@ -708,33 +633,15 @@ export function createTypstCodeEditor(opts) {
         suppressEvents = false;
       }
     },
-    setDiagnostics: (diags) => {
-      const blockStart = getBlockStart();
-      const docLen = view.state.doc.length;
-      const blockEnd = blockStart + docLen;
-      const cmDiags = [];
-
-      for (let i = 0; i < (diags || []).length; i++) {
-        const d = diags[i];
-        if (!d || typeof d.offset !== 'number') continue;
-        if (d.offset < blockStart || d.offset > blockEnd) continue;
-        const from = Math.max(0, Math.min(docLen, d.offset - blockStart));
-        const to = Math.max(from, Math.min(docLen, (d.endOffset || d.offset + 1) - blockStart));
-        cmDiags.push({
-          from,
-          to: to === from && from < docLen ? from + 1 : to,
-          severity: d.severity === 'warning' ? 'warning' : (d.severity === 'info' ? 'info' : 'error'),
-          message: d.message + (d.hint ? '\n' + d.hint : ''),
-        });
-      }
-      view.dispatch(setDiagnostics(view.state, cmDiags));
-    },
     openFind: () => openSearchPanel(view),
     triggerCompletion: () => startCompletion(view),
     focus: () => view.focus(),
     hasFocus: () => view.hasFocus,
     destroy: () => {
-      clearTimeout(sigRequestTimer);
+      if (sliceUri) {
+        lsp.unregisterSlice(sliceUri);
+        sliceUri = null;
+      }
       view.destroy();
     },
   };

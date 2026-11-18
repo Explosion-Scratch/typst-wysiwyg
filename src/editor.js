@@ -190,6 +190,7 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
     this.mountOrUpdateSourceModeEditor();
     if (this._sourceCm) {
       var cur = this.cursors[0] || { anchor: 0, head: 0 };
+      this._sourceCm.setFileUri(TypstVFS.activeFile);
       this._sourceCm.setValue(this.rawSource, cur.anchor, cur.head);
       this._sourceCm.focus();
     }
@@ -226,12 +227,14 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateSourceModeEditor = function() {
         self.updateFooterStats();
         self.updateDebugInspector();
       },
+      onSetHeadingLevel: function(lvl) {
+        self.applyHeadingLevel(lvl);
+      },
       onSave: function() {
         self.executeAction('save-typ');
       },
     });
   }
-  this._sourceCm.setDiagnostics(TypstWasmBridge.getAllDiagnostics());
 };
 
 TypstWYSIWYGEditor.prototype.renderSvgDocumentView = function() {
@@ -292,7 +295,6 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
     this._activeInlineCm.start = cmCfg.start;
     this._activeInlineCm.end = cmCfg.end;
     this._activeInlineCm.instance.setValue(blockText, localAnchor, localHead);
-    this._activeInlineCm.instance.setDiagnostics(TypstWasmBridge.getAllDiagnostics());
     return;
   }
 
@@ -354,13 +356,15 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
     onEscape: function() {
       exitBlock(cmStateRef.end);
     },
+    onSetHeadingLevel: function(lvl) {
+      self.applyHeadingLevel(lvl);
+    },
     onSave: function() {
       self.executeAction('save-typ');
     },
   });
 
   cmStateRef.instance.setSelection(localAnchor, localHead);
-  cmStateRef.instance.setDiagnostics(TypstWasmBridge.getAllDiagnostics());
   cmStateRef.instance.focus();
   this._activeInlineCm = cmStateRef;
 };
@@ -435,7 +439,6 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
           pv.innerHTML = block.cmConfig.previewHtml;
         }
       }
-      this._activeInlineCm.instance.setDiagnostics(TypstWasmBridge.getAllDiagnostics());
     }
 
     if (!childEl) {
@@ -530,11 +533,6 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
       } else if (self.viewMode === 'wysiwyg') {
         self.injectRealTypstPageBreakMarkers();
         self.syncScaleStageHeight();
-      } else if (self.viewMode === 'source' && self._sourceCm) {
-        self._sourceCm.setDiagnostics(TypstWasmBridge.getAllDiagnostics());
-      }
-      if (self._activeInlineCm) {
-        self._activeInlineCm.instance.setDiagnostics(TypstWasmBridge.getAllDiagnostics());
       }
       self.updateResponsiveScale();
       self.updateFooterStats();

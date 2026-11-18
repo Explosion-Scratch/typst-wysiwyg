@@ -744,53 +744,88 @@ var TypstWasmBridge = {
     var explicitBreaks = [];
     var probeOffsets = [];
 
-    for (var i = 0; i < astNodes.length; i++) {
-      var n = astNodes[i];
-      if (n.type === 'pagebreak') {
-        explicitBreaks.push(n.end);
-        continue;
-      }
-      if (
-        n.type === 'empty-line' ||
-        n.type === 'directive' ||
-        n.type === 'comment-line' ||
-        n.type === 'code-group' ||
-        n.type === 'vspace'
-      ) {
-        continue;
-      }
-      if (n.type === 'heading' || n.type === 'list-item') {
-        if (n.markerEnd !== undefined && n.markerEnd <= n.end) {
-          probeOffsets.push(n.markerEnd);
-        }
-        continue;
-      }
-      if (n.type === 'paragraph') {
-        var pStart = n.start;
-        probeOffsets.push(pStart);
-        if (n.end - pStart > 110) {
-          var step = 90;
-          var cursor = pStart + step;
-          while (cursor < n.end - 30) {
-            var sp = rawSource.indexOf(' ', cursor);
-            if (sp === -1 || sp >= n.end - 15) break;
-            var nextPos = sp + 1;
-            var prefixSlice = rawSource.slice(pStart, nextPos);
-            var dollarCount = (prefixSlice.match(/\$/g) || []).length;
-            var openBrk = (prefixSlice.match(/\[/g) || []).length - (prefixSlice.match(/\]/g) || []).length;
-            var openPar = (prefixSlice.match(/\(/g) || []).length - (prefixSlice.match(/\)/g) || []).length;
-            if (dollarCount % 2 === 0 && openBrk <= 0 && openPar <= 0 && /[a-zA-Z0-9]/.test(rawSource[nextPos] || '')) {
-              probeOffsets.push(nextPos);
-            }
-            cursor = sp + step;
+    var addParagraphProbes = function(pStart, pEnd) {
+      probeOffsets.push(pStart);
+      if (pEnd - pStart > 48) {
+        var step = 32;
+        var cursor = pStart + step;
+        while (cursor < pEnd - 12) {
+          var sp = rawSource.indexOf(' ', cursor);
+          if (sp === -1 || sp >= pEnd - 6) break;
+          var nextPos = sp + 1;
+          var prefixSlice = rawSource.slice(pStart, nextPos);
+          var dollarCount = (prefixSlice.match(/\$/g) || []).length;
+          var openBrk = (prefixSlice.match(/\[/g) || []).length - (prefixSlice.match(/\]/g) || []).length;
+          var openPar = (prefixSlice.match(/\(/g) || []).length - (prefixSlice.match(/\)/g) || []).length;
+          if (dollarCount % 2 === 0 && openBrk <= 0 && openPar <= 0 && /[a-zA-Z0-9]/.test(rawSource[nextPos] || '')) {
+            probeOffsets.push(nextPos);
           }
+          cursor = sp + step;
         }
-        continue;
       }
+      if (pEnd > pStart) probeOffsets.push(pEnd);
+    };
 
-      var insertAt = n.callStart !== undefined ? n.callStart : n.start;
-      probeOffsets.push(insertAt);
-    }
+    var collectProbes = function(nodeList) {
+      for (var i = 0; i < nodeList.length; i++) {
+        var n = nodeList[i];
+        if (n.type === 'pagebreak') {
+          explicitBreaks.push(n.end);
+          continue;
+        }
+        if (
+          n.type === 'empty-line' ||
+          n.type === 'directive' ||
+          n.type === 'comment-line' ||
+          n.type === 'code-group' ||
+          n.type === 'vspace'
+        ) {
+          continue;
+        }
+        if (n.type === 'container-block' && Array.isArray(n.children)) {
+          collectProbes(n.children);
+          continue;
+        }
+        if (n.type === 'table-block' && Array.isArray(n.cells)) {
+          for (var c = 0; c < n.cells.length; c++) {
+            var cell = n.cells[c];
+            if (cell && cell.bodyStart < cell.bodyEnd) {
+              probeOffsets.push(cell.bodyStart);
+            }
+          }
+          continue;
+        }
+        if (n.type === 'typst-wasm-block' && (n.fnName === 'pseudocode-list' || n.fnName === 'pseudocode')) {
+          var brkOpen = rawSource.indexOf('[', n.callStart);
+          if (brkOpen !== -1 && brkOpen < n.end) {
+            var bodySlice = rawSource.slice(brkOpen + 1, n.end - 1);
+            var lineRe = /^(\s*[+-]\s+)/gm;
+            var lm;
+            while ((lm = lineRe.exec(bodySlice)) !== null) {
+              probeOffsets.push(brkOpen + 1 + lm.index + lm[0].length);
+            }
+          }
+          continue;
+        }
+        if (n.type === 'heading' || n.type === 'list-item') {
+          if (n.markerEnd !== undefined && n.markerEnd <= n.end) {
+            addParagraphProbes(n.markerEnd, n.end);
+          }
+          continue;
+        }
+        if (n.type === 'func-quoted-block' && n.textStart !== undefined && n.textEnd !== undefined && n.textStart < n.textEnd) {
+          probeOffsets.push(n.textStart);
+          continue;
+        }
+        if (n.type === 'paragraph') {
+          addParagraphProbes(n.start, n.end);
+          continue;
+        }
+        probeOffsets.push(n.callStart !== undefined ? n.callStart : n.start);
+      }
+    };
+
+    collectProbes(astNodes);
 
     probeOffsets = Array.from(new Set(probeOffsets)).sort(function(a, b) { return a - b; });
 
@@ -1190,7 +1225,7 @@ var TypstWasmBridge = {
     if (footerCompile) {
       footerCompile.textContent = showSpinner
         ? 'Compiling…'
-        : (this.lastCompileMs > 0 ? (this.lastCompileMs + ' ms' + (this.fastCompileMode ? ' · Fast' : '')) : 'Ready');
+        : (this.lastCompileMs > 0 ? (this.lastCompileMs + ' ms') : 'Ready');
     }
   },
 };

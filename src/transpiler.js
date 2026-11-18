@@ -654,8 +654,8 @@ var TypstBidirectionalTranspiler = {
         }
       }
 
-      // 5. Headings (=, ==, ===)
-      var headingMatch = lineRaw.match(/^(\s*)(={1,3})(\s+)(.*)$/);
+      // 5. Headings (= .. ======)
+      var headingMatch = lineRaw.match(/^(\s*)(={1,6})(\s+)(.*)$/);
       if (headingMatch) {
         var leadLen = headingMatch[1].length;
         var eqLen = headingMatch[2].length;

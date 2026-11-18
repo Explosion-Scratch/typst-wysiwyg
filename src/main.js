@@ -23,8 +23,8 @@ editor.bindEditorEvents();
 editor.render();
 editor.updateResponsiveScale();
 
-TypstCompletionEngine.onAsyncUpdate = function() {
-  editor.updateLspPopup();
+TypstCompletionEngine.onAsyncUpdate = function(allowAutoOpen) {
+  editor.updateLspPopup(false, Boolean(allowAutoOpen));
 };
 TypstCompletionEngine.onDiagnosticsUpdate = function(diags) {
   TypstWasmBridge.setLspDiagnostics(diags);
@@ -36,12 +36,6 @@ TypstWasmBridge.onUpdateCallback = function() {
 };
 TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.updateSidebarPanes();
-  if (editor.viewMode === 'source' && editor._sourceCm) {
-    editor._sourceCm.setDiagnostics(TypstWasmBridge.getAllDiagnostics());
-  }
-  if (editor._activeInlineCm) {
-    editor._activeInlineCm.instance.setDiagnostics(TypstWasmBridge.getAllDiagnostics());
-  }
 };
 TypstWasmBridge.init(function() {
   TypstCompletionEngine.bootstrapFromWasm(TypstWasmBridge.compilerVersion);
@@ -50,6 +44,16 @@ TypstWasmBridge.init(function() {
 TypstUniverseRegistry.fetchRegistry(function() {
   editor.renderUniversePackageList();
 });
+
+if (document.fonts && document.fonts.ready) {
+  document.fonts.ready.then(function() {
+    if (editor.viewMode === 'wysiwyg') {
+      editor.cursorEngine.rebuildIndex();
+      editor.cursorEngine.renderSelections(editor._activeInlineCm ? [] : editor.cursors);
+      editor.cursorEngine.renderCarets(editor._activeInlineCm ? [] : editor.cursors);
+    }
+  });
+}
 
 window.addEventListener('resize', function() {
   editor.updateResponsiveScale();
@@ -299,12 +303,9 @@ if (fontSizeSelect) {
   });
 }
 
-// Sidebar Toggle, Backdrop & Tab Switching
+// Sidebar Toggle & Tab Switching
 document.getElementById('btnToggleSidebar').addEventListener('click', function() {
   editor.toggleSidebar();
-});
-document.getElementById('sidebarBackdrop').addEventListener('click', function() {
-  editor.toggleSidebar(false);
 });
 
 document.querySelector('.sidebar-tabs').addEventListener('click', function(e) {

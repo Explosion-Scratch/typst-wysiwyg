@@ -1,13 +1,10 @@
-import { EditorConfig, showToast } from './config.js';
+import { EditorConfig } from './config.js';
 import { TypstUniverseRegistry } from './universe.js';
 import { TypstVFS } from './vfs.js';
 import { TypstScopeEvaluator } from './scope.js';
-import {
-  createTinymistClient,
-  fileUriFor,
-  offsetToPosition,
-  positionToOffset,
-} from './tinymist/client.js';
+import { TypstBidirectionalTranspiler } from './transpiler.js';
+import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
+import { initTinymistLsp, getTinymistLsp } from './tinymist/lsp-transport.js';
 
 const LSP_KIND_MAP = {
   1: 'txt',
@@ -30,6 +27,17 @@ const LSP_KIND_MAP = {
   18: 'ref',
   19: 'dir',
   21: 'sym',
+};
+
+const WYSIWYG_TO_LSP_KIND = {
+  var: 6,
+  fn: 3,
+  val: 12,
+  pkg: 9,
+  file: 17,
+  ref: 18,
+  kw: 14,
+  txt: 1,
 };
 
 const PARAM_VALUE_OPTIONS = {
@@ -295,23 +303,20 @@ var TypstCompletionEngine = {
   onAsyncUpdate: null,
   onDiagnosticsUpdate: null,
 
-  _worker: null,
-  _client: null,
   _bootstrapped: false,
   _bootstrapPromise: null,
-  _capabilities: {},
-  _serverVersion: null,
-  _lastError: null,
   _lspDiagnosticsByUri: new Map(),
 
   _lastCompletionKey: null,
   _lastCompletionResult: [],
   _pendingCompletionKey: null,
+  _pendingAutoOpen: false,
   _lastSignatureHelp: null,
   _resolvedCache: new Map(),
 
   isReady: function() {
-    return Boolean(this._client && this._client.isAlive() && this._bootstrapped);
+    const lsp = getTinymistLsp();
+    return Boolean(lsp && lsp.isReady() && this._bootstrapped);
   },
 
   getDiagnostics: function(fileName) {
@@ -320,113 +325,69 @@ var TypstCompletionEngine = {
   },
 
   getLastError: function() {
-    return this._lastError;
+    const lsp = getTinymistLsp();
+    return lsp ? lsp.getLastError() : null;
   },
 
   bootstrapFromWasm: function(compilerVersion) {
     if (this._bootstrapPromise) return this._bootstrapPromise;
     var self = this;
 
-    this._bootstrapPromise = (async function() {
-      try {
-        const worker = new Worker(
-          new URL('./tinymist/worker.js', import.meta.url),
-          { type: 'module' },
-        );
-        self._worker = worker;
-
-        const client = createTinymistClient(worker, {
-          readyTimeoutMs: EditorConfig.timing.lspReadyTimeoutMs,
-          requestTimeoutMs: EditorConfig.timing.lspRequestTimeoutMs,
+    const lsp = initTinymistLsp({
+      compilerVersion,
+      completionEnricher: function(rawResult, fullText, globalOffset) {
+        return self._enrichCmLspCompletion(rawResult, fullText, globalOffset);
+      },
+      resolveHandler: function(item) {
+        return item;
+      },
+      onDiagnostics: function(params) {
+        const uri = params?.uri || fileUriFor(TypstVFS.activeFile);
+        const diags = Array.isArray(params?.diagnostics) ? params.diagnostics : [];
+        const mapped = diags.map(function(d) {
+          return {
+            severity: d.severity === 1 ? 'error' : (d.severity === 2 ? 'warning' : 'info'),
+            source: d.source || 'tinymist',
+            message: d.message || '',
+            range: d.range || null,
+            uri,
+          };
         });
-        self._client = client;
-
-        client.onNotification('textDocument/publishDiagnostics', function(params) {
-          const uri = params?.uri || fileUriFor(TypstVFS.activeFile);
-          const bufVersion = client.getVersion(uri);
-          if (params?.version !== undefined && bufVersion && params.version !== bufVersion) {
-            return;
-          }
-          const diags = Array.isArray(params?.diagnostics) ? params.diagnostics : [];
-          const mapped = diags.map(function(d) {
-            return {
-              severity: d.severity === 1 ? 'error' : (d.severity === 2 ? 'warning' : 'info'),
-              source: d.source || 'tinymist',
-              message: d.message || '',
-              range: d.range || null,
-              uri,
-            };
-          });
-          self._lspDiagnosticsByUri.set(uri, mapped);
-          const activeUri = fileUriFor(TypstVFS.activeFile);
-          if (uri === activeUri && self.onDiagnosticsUpdate) {
-            self.onDiagnosticsUpdate(mapped);
-          }
-        });
-
-        client.onNotification('tmLog', function(params) {
-          if (params?.data) console.debug('[tinymist]', params.data);
-        });
-
-        client.onNotification('tmClientError', function(params) {
-          self._lastError = params?.message || 'Tinymist error';
-          if (self.onDiagnosticsUpdate) {
-            self.onDiagnosticsUpdate(self.getDiagnostics());
-          }
-        });
-
-        const initInfo = await client.initialize();
-        self._capabilities = initInfo.capabilities || {};
-        self._serverVersion = initInfo.serverInfo?.version || initInfo.workerVersion || null;
-        self._bootstrapped = true;
-        self._lastError = null;
-
-        if (compilerVersion && self._serverVersion) {
-          const tinymistMinor = String(self._serverVersion).split('.').slice(0, 2).join('.');
-          const typstMinor = String(compilerVersion).split('.').slice(0, 2).join('.');
-          if (tinymistMinor && typstMinor && tinymistMinor !== typstMinor) {
-            console.warn(
-              `Version skew detected: tinymist ${self._serverVersion} vs Typst compiler ${compilerVersion}`,
-            );
-          }
+        self._lspDiagnosticsByUri.set(uri, mapped);
+        const activeUri = fileUriFor(TypstVFS.activeFile);
+        if (uri === activeUri && self.onDiagnosticsUpdate) {
+          self.onDiagnosticsUpdate(mapped);
         }
-
-        await self.syncAllWorkspaceFiles();
-        const footerLsp = document.getElementById('footerLspInfo');
-        if (footerLsp) footerLsp.textContent = 'LSP Ready';
-        if (self.onAsyncUpdate) self.onAsyncUpdate();
-        return true;
-      } catch (err) {
-        self._lastError = err?.message || String(err);
-        console.error('Tinymist LSP bootstrap failed:', err);
-        showToast('Tinymist LSP unavailable: ' + self._lastError);
-        const footerLsp = document.getElementById('footerLspInfo');
-        if (footerLsp) footerLsp.textContent = 'LSP Offline';
+      },
+      onError: function() {
         if (self.onDiagnosticsUpdate) {
           self.onDiagnosticsUpdate(self.getDiagnostics());
         }
-        return false;
-      }
-    })();
+      },
+    });
+
+    this._bootstrapPromise = lsp.ready.then(function() {
+      self._bootstrapped = true;
+      if (self.onAsyncUpdate) self.onAsyncUpdate(false);
+      return true;
+    }).catch(function() {
+      return false;
+    });
 
     return this._bootstrapPromise;
   },
 
   syncAllWorkspaceFiles: async function() {
-    if (!this._client || !this._bootstrapped) return;
-    const names = Object.keys(TypstVFS.files);
-    for (let i = 0; i < names.length; i++) {
-      const f = TypstVFS.files[names[i]];
-      if (f && f.kind === 'text' && typeof f.content === 'string') {
-        await this._client.syncDocument(fileUriFor(f.name), f.content);
-      }
-    }
+    const lsp = getTinymistLsp();
+    if (!lsp) return;
+    await lsp.syncAllWorkspaceFiles();
   },
 
   syncDocument: async function(rawSource, fileName) {
-    if (!this._client || !this._bootstrapped) return 0;
+    const lsp = getTinymistLsp();
+    if (!lsp) return 0;
     const uri = fileUriFor(fileName || TypstVFS.activeFile);
-    return await this._client.syncDocument(uri, rawSource);
+    return await lsp.syncDocument(uri, rawSource);
   },
 
   detectContext: function(rawSource, offset) {
@@ -551,9 +512,7 @@ var TypstCompletionEngine = {
         if (colonPos !== -1 && /^[a-zA-Z_][a-zA-Z0-9_-]*\s*:\s*[a-zA-Z0-9_"-]*$/.test(insideTrim)) {
           var pvName = inside.slice(0, colonPos).trim();
           var pvQuery = (inside.slice(colonPos + 1).match(/([a-zA-Z0-9_"-]*)$/) || ['', ''])[1];
-          var pvTokenStart = pvQuery
-            ? offset - pvQuery.length
-            : offset;
+          var pvTokenStart = pvQuery ? offset - pvQuery.length : offset;
           return {
             mode: 'param-value',
             fnName: fnMatch ? fnMatch[1] : null,
@@ -645,17 +604,126 @@ var TypstCompletionEngine = {
     return null;
   },
 
-  triggerManualCompletion: function(rawSource, cursorOffset, fileName) {
+  _enrichCmLspCompletion: function(rawResult, rawSource, cursorOffset) {
+    const ctx = this.detectContext(rawSource, cursorOffset);
+    if (ctx && ctx.mode === 'math-quoted') {
+      return { isIncomplete: false, items: [] };
+    }
+    const activeCtx = ctx || {
+      mode: 'manual',
+      query: '',
+      tokenStart: cursorOffset,
+      tokenEnd: cursorOffset,
+    };
+
+    const rawList = Array.isArray(rawResult) ? rawResult : (Array.isArray(rawResult?.items) ? rawResult.items : []);
+    const isIncomplete = Boolean(!Array.isArray(rawResult) && rawResult?.isIncomplete);
+    const isCodeRegion = isInsideCodeRegion(rawSource, cursorOffset);
+    const compiledScope = TypstBidirectionalTranspiler.compile(rawSource, [cursorOffset]).scope;
+    const locals = collectLocalSymbols(rawSource, cursorOffset, compiledScope);
+
+    const localNames = new Set([
+      ...locals.vars.map((v) => v.name),
+      ...locals.fns.map((f) => f.name),
+    ]);
+
+    const itemsByKey = new Map();
+    for (let i = 0; i < rawList.length; i++) {
+      const it = rawList[i];
+      if (!it || !it.label) continue;
+      const baseLabel = String(it.label).replace(/^#/, '');
+      let prioPrefix = '2_';
+      if (localNames.has(baseLabel)) {
+        prioPrefix = '0_';
+      } else if (!isCodeRegion && (activeCtx.mode === 'code' || activeCtx.mode === 'manual')) {
+        const mRank = MARKUP_PRIORITY.get(baseLabel);
+        if (mRank !== undefined) {
+          prioPrefix = '1_' + String(mRank).padStart(3, '0') + '_';
+        }
+      }
+      const enrichedItem = {
+        ...it,
+        sortText: prioPrefix + String(it.sortText || it.label),
+      };
+      itemsByKey.set(baseLabel, enrichedItem);
+    }
+
+    const tokenRange = {
+      start: offsetToPosition(rawSource, activeCtx.tokenStart),
+      end: offsetToPosition(rawSource, activeCtx.tokenEnd),
+    };
+
+    const addSynthetic = (label, kindName, insertText, detail, sortKey, isSnippet) => {
+      if (itemsByKey.has(label)) return;
+      itemsByKey.set(label, {
+        label,
+        kind: WYSIWYG_TO_LSP_KIND[kindName] || 1,
+        detail,
+        insertText,
+        insertTextFormat: isSnippet ? 2 : 1,
+        filterText: label,
+        sortText: sortKey,
+        textEdit: { range: tokenRange, newText: insertText },
+        data: { __synthetic: true },
+      });
+    };
+
+    if (activeCtx.mode === 'param-value' || activeCtx.mode === 'quote-param') {
+      const pName = (activeCtx.paramName || '').toLowerCase();
+      const paramOpts = PARAM_VALUE_OPTIONS[pName] || [];
+      for (let i = 0; i < paramOpts.length; i++) {
+        const opt = paramOpts[i];
+        const insertStr = activeCtx.mode === 'quote-param'
+          ? (opt.quotedInsert !== undefined ? opt.quotedInsert : opt.insert.replace(/^"|"$/g, ''))
+          : opt.insert;
+        const labelStr = activeCtx.mode === 'quote-param' ? insertStr : opt.label;
+        addSynthetic(labelStr, 'val', insertStr, opt.detail || '', '0_' + String(i).padStart(3, '0'), false);
+      }
+    }
+
+    if (activeCtx.mode !== 'quote-import' && activeCtx.mode !== 'quote-image' && activeCtx.mode !== 'label-ref') {
+      const needsHash = activeCtx.mode === 'manual' && !isCodeRegion;
+      for (let v = 0; v < locals.vars.length; v++) {
+        const lv = locals.vars[v];
+        addSynthetic(lv.name, 'var', (needsHash ? '#' : '') + lv.name, lv.detail, '0_0_' + lv.name, false);
+      }
+      for (let f = 0; f < locals.fns.length; f++) {
+        const lf = locals.fns[f];
+        addSynthetic(lf.name, 'fn', (needsHash ? '#' : '') + lf.name + '($1)', lf.detail, '0_1_' + lf.name, true);
+      }
+    }
+
+    if (activeCtx.mode === 'quote-import') {
+      const pkgs = TypstUniverseRegistry.search(activeCtx.query || '');
+      for (let i = 0; i < Math.min(16, pkgs.length); i++) {
+        addSynthetic(pkgs[i].spec, 'pkg', pkgs[i].spec, pkgs[i].description, '0_' + pkgs[i].spec, false);
+      }
+    }
+
+    if (activeCtx.mode === 'quote-image') {
+      const imgs = TypstVFS.getImageFiles();
+      for (let i = 0; i < imgs.length; i++) {
+        addSynthetic(imgs[i], 'file', imgs[i], 'Workspace image', '0_' + imgs[i], false);
+      }
+    }
+
+    return {
+      isIncomplete,
+      items: Array.from(itemsByKey.values()),
+    };
+  },
+
+  triggerManualCompletion: function(rawSource, cursorOffset, fileName, manual, allowAutoOpen) {
     var ctx = this.detectContext(rawSource, cursorOffset) || {
       mode: 'manual',
       query: '',
       tokenStart: cursorOffset,
       tokenEnd: cursorOffset,
     };
-    this._requestTinymistCompletion(rawSource, cursorOffset, ctx, fileName, true);
+    this._requestTinymistCompletion(rawSource, cursorOffset, ctx, fileName, true, true);
   },
 
-  getCompletions: function(rawSource, cursorOffset, scope, fileName, manual) {
+  getCompletions: function(rawSource, cursorOffset, scope, fileName, manual, allowAutoOpen) {
     var ctx = this.detectContext(rawSource, cursorOffset);
     if (!manual && (!ctx || ctx.mode === 'math-quoted')) return null;
 
@@ -679,72 +747,34 @@ var TypstCompletionEngine = {
 
     const key = (fileName || TypstVFS.activeFile) + '@' + cursorOffset + ':' + rawSource.length + ':' + activeCtx.mode + ':' + (activeCtx.query || '');
     if (this._lastCompletionKey !== key) {
-      this._requestTinymistCompletion(rawSource, cursorOffset, activeCtx, fileName, Boolean(manual));
+      this._requestTinymistCompletion(rawSource, cursorOffset, activeCtx, fileName, Boolean(manual), Boolean(allowAutoOpen || manual));
+    } else if (allowAutoOpen || manual) {
+      this._pendingAutoOpen = true;
     }
 
     const lspRaw = this._lastCompletionKey === key ? this._lastCompletionResult.slice() : [];
     return this._mergeAndRankCompletions(lspRaw, rawSource, cursorOffset, scope, activeCtx);
   },
 
-  getCompletionsAsync: async function(rawSource, cursorOffset, scope, fileName, manual) {
-    var ctx = this.detectContext(rawSource, cursorOffset);
-    if (!manual && (!ctx || ctx.mode === 'math-quoted')) {
-      return { items: [], isIncomplete: false, signatureHelp: null };
-    }
-
-    if (!manual && ctx && ctx.midToken) {
-      return { items: [], isIncomplete: false, signatureHelp: null };
-    }
-
-    var activeCtx = ctx || {
-      mode: 'manual',
-      query: '',
-      tokenStart: cursorOffset,
-      tokenEnd: cursorOffset,
-    };
-
-    if (!manual && activeCtx.mode === 'math' && !activeCtx.query) {
-      return { items: [], isIncomplete: false, signatureHelp: null };
-    }
-    if (!manual && activeCtx.mode === 'call-open') {
-      return { items: [], isIncomplete: false, signatureHelp: null };
-    }
-
-    let lspRaw = [];
-    let isIncomplete = false;
-
-    if (this._client && this._bootstrapped) {
-      try {
-        const result = await this._fetchTinymistCompletion(rawSource, cursorOffset, activeCtx, fileName, Boolean(manual));
-        lspRaw = result.items;
-        isIncomplete = result.isIncomplete;
-      } catch (err) {
-        if (!err || (err.code !== -32800 && err.code !== -32801)) {
-          console.warn('Tinymist async completion error:', err);
-        }
-      }
-    }
-
-    const items = this._mergeAndRankCompletions(lspRaw, rawSource, cursorOffset, scope, activeCtx);
-    return {
-      items: items || [],
-      isIncomplete,
-      signatureHelp: this._lastSignatureHelp,
-    };
-  },
-
   _mergeAndRankCompletions: function(lspItems, rawSource, cursorOffset, scope, ctx) {
     const q = (ctx.query || '').toLowerCase();
     const isCodeRegion = isInsideCodeRegion(rawSource, cursorOffset);
     const locals = collectLocalSymbols(rawSource, cursorOffset, scope);
-    const out = [];
-    const seen = new Set();
+    const byKey = new Map();
 
-    const addCandidate = (cand) => {
-      const k = (cand.insert || cand.label) + ':' + cand.kind;
-      if (seen.has(k)) return;
-      seen.add(k);
-      out.push(cand);
+    const putCandidate = (cand, preferNew) => {
+      const cleanLabel = String(cand.label || '').replace(/^#/, '');
+      const k = cleanLabel + ':' + cand.kind;
+      const existing = byKey.get(k);
+      if (!existing) {
+        byKey.set(k, cand);
+      } else if (preferNew) {
+        byKey.set(k, {
+          ...cand,
+          priority: Math.min(existing.priority, cand.priority),
+          modeLabel: existing.modeLabel || cand.modeLabel,
+        });
+      }
     };
 
     if (ctx.mode === 'param-value' || ctx.mode === 'quote-param') {
@@ -757,7 +787,7 @@ var TypstCompletionEngine = {
           : opt.insert;
         const labelStr = ctx.mode === 'quote-param' ? insertStr : opt.label;
         if (q && !labelStr.toLowerCase().includes(q) && !insertStr.toLowerCase().includes(q)) continue;
-        addCandidate({
+        putCandidate({
           modeLabel: (ctx.paramName || 'parameter') + ' options',
           label: labelStr,
           kind: 'val',
@@ -768,7 +798,7 @@ var TypstCompletionEngine = {
           sortText: String(i).padStart(3, '0'),
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        });
+        }, false);
       }
     }
 
@@ -777,7 +807,7 @@ var TypstCompletionEngine = {
       for (let v = 0; v < locals.vars.length; v++) {
         const lv = locals.vars[v];
         if (q && !lv.name.toLowerCase().includes(q)) continue;
-        addCandidate({
+        putCandidate({
           modeLabel: 'Local Scope',
           label: lv.name,
           kind: 'var',
@@ -788,12 +818,12 @@ var TypstCompletionEngine = {
           sortText: '0_' + lv.name,
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        });
+        }, false);
       }
       for (let f = 0; f < locals.fns.length; f++) {
         const lf = locals.fns[f];
         if (q && !lf.name.toLowerCase().includes(q)) continue;
-        addCandidate({
+        putCandidate({
           modeLabel: 'Local Scope',
           label: lf.name,
           kind: 'fn',
@@ -804,7 +834,7 @@ var TypstCompletionEngine = {
           sortText: '1_' + lf.name,
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        });
+        }, false);
       }
     }
 
@@ -812,7 +842,7 @@ var TypstCompletionEngine = {
       for (let l = 0; l < locals.labels.length; l++) {
         const lbl = locals.labels[l];
         if (q && !lbl.toLowerCase().includes(q)) continue;
-        addCandidate({
+        putCandidate({
           modeLabel: 'Labels',
           label: lbl,
           kind: 'ref',
@@ -823,33 +853,34 @@ var TypstCompletionEngine = {
           sortText: '0_' + lbl,
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        });
+        }, false);
       }
     }
 
     for (let i = 0; i < lspItems.length; i++) {
       const it = lspItems[i];
+      const baseLabel = String(it.label).replace(/^#/, '');
       let prio = 2;
-      if (locals.vars.some((v) => v.name === it.label) || locals.fns.some((f) => f.name === it.label)) {
+      if (locals.vars.some((v) => v.name === baseLabel) || locals.fns.some((f) => f.name === baseLabel)) {
         prio = 0;
       } else if (!isCodeRegion && (ctx.mode === 'code' || ctx.mode === 'manual')) {
-        const mRank = MARKUP_PRIORITY.get(it.label);
+        const mRank = MARKUP_PRIORITY.get(baseLabel);
         if (mRank !== undefined) {
           prio = 1;
         }
       }
-      addCandidate({
+      putCandidate({
         ...it,
         priority: prio,
-        markupRank: MARKUP_PRIORITY.get(it.label) || 999,
-      });
+        markupRank: MARKUP_PRIORITY.get(baseLabel) || 999,
+      }, true);
     }
 
     if (ctx.mode === 'quote-import') {
       const pkgs = TypstUniverseRegistry.search(ctx.query || '');
       for (let i = 0; i < Math.min(12, pkgs.length); i++) {
         const pkg = pkgs[i];
-        addCandidate({
+        putCandidate({
           modeLabel: 'Typst Universe',
           label: pkg.spec,
           kind: 'pkg',
@@ -860,7 +891,7 @@ var TypstCompletionEngine = {
           sortText: pkg.spec,
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        });
+        }, false);
       }
     }
 
@@ -869,7 +900,7 @@ var TypstCompletionEngine = {
       for (let i = 0; i < imgs.length; i++) {
         const fn = imgs[i];
         if (q && !fn.toLowerCase().includes(q)) continue;
-        addCandidate({
+        putCandidate({
           modeLabel: 'Workspace Images',
           label: fn,
           kind: 'file',
@@ -880,10 +911,11 @@ var TypstCompletionEngine = {
           sortText: fn,
           tokenStart: ctx.tokenStart,
           tokenEnd: ctx.tokenEnd,
-        });
+        }, false);
       }
     }
 
+    const out = Array.from(byKey.values());
     out.sort(function(a, b) {
       if (a.priority !== b.priority) return a.priority - b.priority;
       if (q) {
@@ -906,12 +938,16 @@ var TypstCompletionEngine = {
   },
 
   _fetchTinymistCompletion: async function(rawSource, cursorOffset, ctx, fileName, manual) {
+    const lsp = getTinymistLsp();
+    if (!lsp || !lsp.isReady()) return { items: [], isIncomplete: false };
+
     const fName = fileName || TypstVFS.activeFile;
     const uri = fileUriFor(fName);
-    await this._client.syncDocument(uri, rawSource);
+    await lsp.syncDocument(uri, rawSource);
     const pos = offsetToPosition(rawSource, cursorOffset);
 
-    const triggerCharacters = this._capabilities?.completionProvider?.triggerCharacters || [];
+    const caps = lsp.getCapabilities();
+    const triggerCharacters = caps?.completionProvider?.triggerCharacters || [];
     const canUseTriggerChar = ctx.triggerCharacter && triggerCharacters.includes(ctx.triggerCharacter);
     const completionContext = manual
       ? { triggerKind: 1 }
@@ -920,17 +956,17 @@ var TypstCompletionEngine = {
         : { triggerKind: 1 };
 
     const reqs = [
-      this._client.request('textDocument/completion', {
+      lsp.requestInternal('textDocument/completion', {
         textDocument: { uri },
         position: pos,
         context: completionContext,
       }),
     ];
 
-    if (ctx.inCall && this._capabilities?.signatureHelpProvider) {
+    if (ctx.inCall && caps?.signatureHelpProvider) {
       reqs.push(
-        this._client
-          .request('textDocument/signatureHelp', {
+        lsp
+          .requestInternal('textDocument/signatureHelp', {
             textDocument: { uri },
             position: pos,
             context: { triggerKind: 1, isRetrigger: false },
@@ -960,11 +996,13 @@ var TypstCompletionEngine = {
     };
   },
 
-  _requestTinymistCompletion: async function(rawSource, cursorOffset, ctx, fileName, manual) {
-    if (!this._client || !this._bootstrapped) return;
+  _requestTinymistCompletion: async function(rawSource, cursorOffset, ctx, fileName, manual, allowAutoOpen) {
+    const lsp = getTinymistLsp();
+    if (!lsp || !this._bootstrapped) return;
     const fName = fileName || TypstVFS.activeFile;
     const key = fName + '@' + cursorOffset + ':' + rawSource.length + ':' + ctx.mode + ':' + (ctx.query || '');
 
+    this._pendingAutoOpen = Boolean(allowAutoOpen || manual);
     if (this._pendingCompletionKey === key) return;
     this._pendingCompletionKey = key;
 
@@ -973,11 +1011,10 @@ var TypstCompletionEngine = {
       this._pendingCompletionKey = null;
       this._lastCompletionKey = key;
       this._lastCompletionResult = res.items;
-      if (this.onAsyncUpdate) this.onAsyncUpdate();
+      if (this.onAsyncUpdate) this.onAsyncUpdate(this._pendingAutoOpen);
     } catch (err) {
       this._pendingCompletionKey = null;
       if (err && (err.code === -32800 || err.code === -32801)) return;
-      this._lastError = err?.message || String(err);
     }
   },
 
@@ -1011,6 +1048,12 @@ var TypstCompletionEngine = {
         }
       }
 
+      if (ctx.mode === 'code' && tokenStart > 0 && rawSource[tokenStart - 1] === '#' && rawInsert.startsWith('#')) {
+        rawInsert = rawInsert.slice(1);
+      } else if (ctx.mode === 'code' && rawSource[tokenStart] === '#' && !rawInsert.startsWith('#')) {
+        tokenStart += 1;
+      }
+
       if (ctx.mode === 'quote-param') {
         rawInsert = rawInsert.replace(/^"|"$/g, '');
       }
@@ -1024,9 +1067,8 @@ var TypstCompletionEngine = {
         label,
         kind: LSP_KIND_MAP[it.kind] || 'fn',
         insert: parsed.text,
-        rawSnippet: it.insertTextFormat === 2 ? rawInsert : null,
         cursorBack: parsed.cursorBack,
-        detail: String(it.detail || formatDocumentation(it.documentation) || '').slice(0, 160),
+        detail: String(it.detail || '').slice(0, 160),
         documentation: formatDocumentation(it.documentation),
         sortText: it.sortText || label,
         tokenStart,
@@ -1039,7 +1081,8 @@ var TypstCompletionEngine = {
   },
 
   resolveCompletionItem: async function(item) {
-    if (!item?.rawLspItem || !this._client || !this._capabilities?.completionProvider?.resolveProvider) {
+    const lsp = getTinymistLsp();
+    if (!item?.rawLspItem || !lsp || !lsp.isReady() || !lsp.getCapabilities()?.completionProvider?.resolveProvider) {
       return item;
     }
     const cacheKey = item.label + ':' + (item.detail || '');
@@ -1047,87 +1090,17 @@ var TypstCompletionEngine = {
       return this._resolvedCache.get(cacheKey);
     }
     try {
-      const resolved = await this._client.request('completionItem/resolve', item.rawLspItem);
+      const resolved = await lsp.requestInternal('completionItem/resolve', item.rawLspItem);
       if (resolved) {
         const docStr = formatDocumentation(resolved.documentation);
-        item.detail = String(resolved.detail || docStr || item.detail || '').slice(0, 200);
-        item.documentation = docStr;
+        item.detail = String(resolved.detail || item.detail || '').slice(0, 200);
+        item.documentation = docStr || item.documentation || '';
         this._resolvedCache.set(cacheKey, item);
       }
     } catch (err) {
       console.warn('Tinymist completionItem/resolve failed:', err);
     }
     return item;
-  },
-
-  requestHover: async function(rawSource, offset, fileName) {
-    if (!this._client || !this._bootstrapped || !this._capabilities?.hoverProvider) return null;
-    try {
-      const uri = fileUriFor(fileName || TypstVFS.activeFile);
-      await this._client.syncDocument(uri, rawSource);
-      return await this._client.request('textDocument/hover', {
-        textDocument: { uri },
-        position: offsetToPosition(rawSource, offset),
-      });
-    } catch (err) {
-      return null;
-    }
-  },
-
-  requestSignatureHelp: async function(rawSource, offset, fileName) {
-    if (!this._client || !this._bootstrapped || !this._capabilities?.signatureHelpProvider) return null;
-    try {
-      const uri = fileUriFor(fileName || TypstVFS.activeFile);
-      await this._client.syncDocument(uri, rawSource);
-      return await this._client.request('textDocument/signatureHelp', {
-        textDocument: { uri },
-        position: offsetToPosition(rawSource, offset),
-        context: { triggerKind: 1, isRetrigger: false },
-      });
-    } catch (err) {
-      return null;
-    }
-  },
-
-  requestDefinition: async function(rawSource, offset, fileName) {
-    if (!this._client || !this._bootstrapped || !this._capabilities?.definitionProvider) return null;
-    try {
-      const uri = fileUriFor(fileName || TypstVFS.activeFile);
-      await this._client.syncDocument(uri, rawSource);
-      return await this._client.request('textDocument/definition', {
-        textDocument: { uri },
-        position: offsetToPosition(rawSource, offset),
-      });
-    } catch (err) {
-      return null;
-    }
-  },
-
-  requestDocumentSymbols: async function(rawSource, fileName) {
-    if (!this._client || !this._bootstrapped || !this._capabilities?.documentSymbolProvider) return null;
-    try {
-      const uri = fileUriFor(fileName || TypstVFS.activeFile);
-      await this._client.syncDocument(uri, rawSource);
-      return await this._client.request('textDocument/documentSymbol', {
-        textDocument: { uri },
-      });
-    } catch (err) {
-      return null;
-    }
-  },
-
-  requestDocumentColors: async function(rawSource, fileName) {
-    if (!this._client || !this._bootstrapped || !this._capabilities?.colorProvider) return [];
-    try {
-      const uri = fileUriFor(fileName || TypstVFS.activeFile);
-      await this._client.syncDocument(uri, rawSource);
-      const res = await this._client.request('textDocument/documentColor', {
-        textDocument: { uri },
-      });
-      return Array.isArray(res) ? res : [];
-    } catch (err) {
-      return [];
-    }
   },
 };
 

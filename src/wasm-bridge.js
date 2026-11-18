@@ -240,8 +240,25 @@ var TypstWasmBridge = {
   _lastCompiledSource: null,
   _lastCompiledFile: null,
   _compileCount: 0,
+  // Scheduling state for compileDocumentFull: while a compile is executing on
+  // the wasm chain, newer requests are parked (latest only) instead of being
+  // debounced again; the running compile chains straight into them.
+  _compileInFlight: false,
+  _pendingCompileReq: null,
   _incrSupported: true,
   _renderSessionSupported: true,
+  // Long-lived incremental pipeline. The SDK's withIncrementalServer and
+  // runWithSession free their handle as soon as the callback settles, so both
+  // are created once and held for the editor's lifetime (the callback never
+  // settles). Keeping them alive is what makes compiles produce small deltas
+  // (persistent IncrServer state) and lets the renderer session consume them
+  _incrServer: null,
+  _renderSession: null,
+  _renderSessionFresh: true,
+  // Deltas merged since the last coordinated full reload. The renderer keeps
+  // obsolete glyph definitions alive across merges, so refresh the shared
+  // state periodically instead of letting it accumulate through long edits.
+  _mergedDeltaCount: 0,
   onUpdateCallback: null,
   onDiagnosticsChangeCallback: null,
 
@@ -309,6 +326,7 @@ var TypstWasmBridge = {
         } catch (vErr) {
           console.warn('Could not read Typst compiler version:', vErr);
         }
+        await self._initIncrementalPipeline();
         fireReady();
       } catch (err) {
         self.initializing = false;
@@ -331,7 +349,79 @@ var TypstWasmBridge = {
     })();
   },
 
+  // Create the long-lived IncrementalServer + RenderSession once. Both SDK
+  // entry points (withIncrementalServer / runWithSession) destroy their handle
+  // when the callback's promise settles, so the callbacks below deliberately
+  // never settle; the handles stay valid for the page's lifetime and are
+  // reachable via self._incrServer / self._renderSession. Failing here is not
+  // fatal: compile/render fall back to per-compile handles (the old pipeline).
+  _initIncrementalPipeline: async function() {
+    var self = this;
+    if (!this.incrementalEnabled || !this._incrSupported) return;
+
+    if (!this._incrServer) {
+      try {
+        var compiler = await $typst.getCompiler();
+        if (compiler && typeof compiler.withIncrementalServer === 'function') {
+          await new Promise(function(resolveReady) {
+            compiler.withIncrementalServer(async function(srv) {
+              self._incrServer = srv;
+              resolveReady();
+              await new Promise(function() {});
+            });
+          });
+        }
+      } catch (incrErr) {
+        console.warn('Persistent IncrementalServer unavailable, falling back to per-compile servers:', incrErr);
+        self._incrServer = null;
+      }
+    }
+
+    if (!this._renderSession && this._renderSessionSupported) {
+      try {
+        var renderer = await $typst.getRenderer();
+        if (renderer && typeof renderer.runWithSession === 'function') {
+          await new Promise(function(resolveReady) {
+            renderer.runWithSession(async function(session) {
+              self._renderSession = session;
+              resolveReady();
+              await new Promise(function() {});
+            });
+          });
+          this._renderSessionFresh = true;
+        }
+      } catch (sessErr) {
+        console.warn('Persistent RenderSession unavailable, falling back to per-compile sessions:', sessErr);
+        self._renderSession = null;
+        this._renderSessionFresh = true;
+      }
+    }
+  },
+
+  // A rejected compile does not necessarily mean damaged incremental state:
+  // ordinary source errors reject without changing the server. Rebase both
+  // ends instead of disabling the pipeline; only give up if the reset itself
+  // fails.
+  _resynchronizeIncrementalState: function() {
+    try {
+      if (this._incrServer && typeof this._incrServer.reset === 'function') {
+        this._incrServer.reset();
+      } else {
+        throw new Error('Incremental server cannot be reset.');
+      }
+      this._renderSessionFresh = true;
+      this._mergedDeltaCount = 0;
+    } catch (stateErr) {
+      console.warn('Persistent IncrementalServer disabled after state reset failed:', stateErr);
+      this._incrServer = null;
+      this._incrSupported = false;
+      this._renderSessionFresh = true;
+      this._mergedDeltaCount = 0;
+    }
+  },
+
   resetForFileSwitch: function() {
+    var self = this;
     clearTimeout(this._compileTimer);
     clearTimeout(this._fullDiagTimer);
     clearTimeout(this._spinnerTimer);
@@ -349,14 +439,24 @@ var TypstWasmBridge = {
     this.diagnostics = [];
     this._lastCompiledSource = null;
     this._lastCompiledFile = null;
+    // A parked pending compile belongs to the previous file; drop it so an
+    // in-flight run (which cannot be cancelled) does not resurrect it. The
+    // persistent incremental pipeline also tracks the previous file's
+    // document; rebuild it full: next compile packs a whole document again
+    // and the render session reloads it (see _renderVectorToSvg).
+    this._pendingCompileReq = null;
+    this._renderSessionFresh = true;
+    this._mergedDeltaCount = 0;
     this.updateBadgeStatus(false);
-
     if (this.ready) {
       this._enqueueWasm(async function() {
         try {
           var compiler = await $typst.getCompiler();
           if (compiler && typeof compiler.reset === 'function') {
             await compiler.reset();
+            if (self._incrServer && typeof self._incrServer.reset === 'function') {
+              self._incrServer.reset();
+            }
             TypstVFS._syncedSignatures = {};
           }
         } catch (e) {
@@ -653,8 +753,156 @@ var TypstWasmBridge = {
     return this.getSnippetRenderState(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset).svg;
   },
 
+  // Split a full-document SVG into per-page SVGs by string scanning instead of
+  // DOMParser + XMLSerializer. Parsing a 1.5 MB document into DOM and
+  // re-serializing every page dominated steady-state keystroke latency
+  // (about 80 ms on a 7-page letter document); index arithmetic over the
+  // same string keeps extraction in the single-digit milliseconds. The
+  // renderer emits pages as flat sibling <g class="typst-page"> groups, so
+  // the approach only needs matching <g>…</g> boundaries — no entity-aware
+  // HTML parsing. Any structure we cannot carve up that way falls back to
+  // the DOM implementation below, which stays authoritative for odd shapes.
   extractPagesFromFullSvg: function(svgStr) {
     if (!svgStr || svgStr.indexOf('<svg') === -1) return svgStr ? [svgStr] : [];
+    try {
+      var carved = this._carvePagesFromString(svgStr);
+      if (carved) return carved;
+    } catch (e) {
+      console.warn('String page carving failed, falling back to DOM path:', e);
+    }
+    return this._extractPagesFromFullSvgDom(svgStr);
+  },
+
+  _carvePagesFromString: function(svgStr) {
+    var defaultW = pxToPt(EditorConfig.page.widthPx);
+    var defaultH = pxToPt(EditorConfig.page.heightPx);
+
+    var rootOpenEnd = svgStr.indexOf('>', svgStr.indexOf('<svg'));
+    var rootOpen = svgStr.slice(svgStr.indexOf('<svg'), rootOpenEnd + 1);
+    if (!rootOpenEnd || rootOpen.indexOf('typst-doc') === -1) return null;
+
+    var rootClose = svgStr.lastIndexOf('</svg>');
+    if (rootClose < rootOpenEnd) return null;
+
+    var vbMatch = rootOpen.match(/viewBox="([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)\s+([-\d.]+)"/);
+    var rootVbW = vbMatch ? parseFloat(vbMatch[3]) : defaultW;
+    var rootVbH = vbMatch ? parseFloat(vbMatch[4]) : defaultH;
+
+    var topLevel = [];
+    var sharedStyles = [];
+    var tagRe = /<(\/?)([a-zA-Z][\w:.-]*)((?:"[^"]*"|'[^']*'|[^>"'])*?)(\/?)>/g;
+    var depth = 0;
+    var m;
+    while ((m = tagRe.exec(svgStr)) !== null) {
+      if (m.index >= rootClose) break;
+      if (m[2] === 'svg') continue;
+      // Raw-text script and style contents can confuse tag-boundary tracking;
+      // skip them while retaining top-level styles as shared document prolog.
+      // Scripts are intentionally excluded, matching the DOM extractor.
+      if (m[1] !== '/' && m[4] !== '/' && (m[2] === 'script' || m[2] === 'style')) {
+        var rawClose = svgStr.indexOf('</' + m[2] + '>', m.index + m[0].length);
+        if (rawClose === -1) return null;
+        if (depth === 0 && m[2] === 'style') {
+          sharedStyles.push(svgStr.slice(m.index, rawClose + m[2].length + 3));
+        }
+        tagRe.lastIndex = rawClose + m[2].length + 3;
+        continue;
+      }
+      if (m[1] === '/' && (m[2] === 'script' || m[2] === 'style')) {
+        tagRe.lastIndex = m.index + m[0].length;
+        continue;
+      }
+      var isClose = m[1] === '/';
+      var isSelfClose = m[4] === '/';
+      if (isClose) {
+        depth--;
+        if (depth === 0) {
+          var node = topLevel[topLevel.length - 1];
+          if (node) node.end = m.index + m[0].length;
+        }
+        if (depth < 0) depth = 0;
+      } else if (!isSelfClose) {
+        if (depth === 0) topLevel.push({ start: m.index, end: -1, openTag: m[0] });
+        depth++;
+      }
+    }
+    if (topLevel.length === 0) return null;
+    for (var t = 0; t < topLevel.length; t++) {
+      if (topLevel[t].end === -1) return null;
+    }
+
+    var ensuredSvg = svgStr.indexOf('xmlns:xlink') === -1
+      ? svgStr.replace('<svg ', '<svg xmlns:xlink="http://www.w3.org/1999/xlink" ')
+      : svgStr;
+
+    var pageNodes = [];
+    var shared = sharedStyles.slice();
+    for (var i = 0; i < topLevel.length; i++) {
+      var nd = topLevel[i];
+      if (/^<g[\s>]/.test(nd.openTag) && nd.openTag.indexOf('typst-page') !== -1) pageNodes.push(nd);
+      else shared.push(svgStr.slice(nd.start, nd.end));
+    }
+
+    if (pageNodes.length === 0) {
+      if (!isNaN(rootVbW) && rootVbW > 50) this.pageWidthPt = rootVbW;
+      if (!isNaN(rootVbH) && rootVbH > 50) this.pageHeightPt = rootVbH;
+      return [ensuredSvg];
+    }
+
+    var xlink = rootOpen.indexOf('xmlns:xlink') === -1
+      ? ' xmlns:xlink="http://www.w3.org/1999/xlink"'
+      : '';
+
+    if (pageNodes.length === 1) {
+      var pg0 = pageNodes[0];
+      var m0 = pg0.openTag.match(/data-page-width="([\d.]+)"/);
+      var m1 = pg0.openTag.match(/data-page-height="([\d.]+)"/);
+      var pw0 = m0 ? parseFloat(m0[1]) : rootVbW;
+      var ph0 = m1 ? parseFloat(m1[1]) : rootVbH;
+      if (!isNaN(pw0) && pw0 > 50) this.pageWidthPt = pw0;
+      if (!isNaN(ph0) && ph0 > 50) this.pageHeightPt = ph0;
+      return [ensuredSvg];
+    }
+
+    var yOffsets = [];
+    for (var p = 0; p < pageNodes.length; p++) {
+      var trMatch = pageNodes[p].openTag.match(/translate\(\s*([-\d.]+)(?:[\s,]+([-\d.]+))?\s*\)/);
+      yOffsets.push(trMatch && trMatch[2] !== undefined ? parseFloat(trMatch[2]) : p * defaultH);
+    }
+
+    var sharedPrefix = shared.join('');
+    var pages = [];
+    for (var k = 0; k < pageNodes.length; k++) {
+      var pn = pageNodes[k];
+      var wMatch = pn.openTag.match(/data-page-width="([\d.]+)"/);
+      var hMatch = pn.openTag.match(/data-page-height="([\d.]+)"/);
+      var pw = (wMatch ? parseFloat(wMatch[1]) : 0) || rootVbW || this.pageWidthPt || defaultW;
+      var inferredH = (k + 1 < yOffsets.length && yOffsets[k + 1] > yOffsets[k])
+        ? yOffsets[k + 1] - yOffsets[k]
+        : (rootVbH - yOffsets[k] > 50 ? rootVbH - yOffsets[k] : defaultH);
+      var ph = (hMatch ? parseFloat(hMatch[1]) : 0) || inferredH || this.pageHeightPt || defaultH;
+      if (k === 0) {
+        this.pageWidthPt = pw;
+        this.pageHeightPt = ph;
+      }
+      // body = full original <g (attrs)>open tag…</g>. Replace only the
+      // transform attribute inside the open tag, keep every other attribute.
+      var body = svgStr.slice(pn.start, pn.end);
+      var openTagEnd = body.indexOf('>') + 1;
+      var openTag = body.slice(0, openTagEnd);
+      var openNoTransform = openTag.replace(/\s+transform="[^"]*"/, '');
+      pages.push(
+        '<svg class="typst-doc" viewBox="0 0 ' + pw + ' ' + ph + '" width="' + pw + 'pt" height="' + ph + 'pt" xmlns="http://www.w3.org/2000/svg"' + xlink + '>' +
+          sharedPrefix +
+          openNoTransform.replace('<g', '<g transform="translate(0, 0)"') +
+          body.slice(openTagEnd) +
+          '</svg>'
+      );
+    }
+    return pages;
+  },
+
+  _extractPagesFromFullSvgDom: function(svgStr) {
     var defaultW = pxToPt(EditorConfig.page.widthPx);
     var defaultH = pxToPt(EditorConfig.page.heightPx);
     try {
@@ -667,8 +915,7 @@ var TypstWasmBridge = {
       // stray byte make the XML parser log "XML Parsing Error" to the console
       // on every keystroke, even though we recover. The HTML parser recovers
       // silently, and the structure queries below only need elements and
-      // attributes, which it preserves (the old XML path is only a fallback
-      // when no <svg> root is found at all).
+      // attributes, which it preserves.
       var doc = parser.parseFromString(ensuredSvg, 'text/html');
       var rootSvg = doc.querySelector('svg');
       if (!rootSvg) return [svgStr];
@@ -891,8 +1138,38 @@ var TypstWasmBridge = {
     }
   },
 
-  _compileVector: async function(compiler, mainPath, diagMode) {
-    if (this.incrementalEnabled && this._incrSupported && typeof compiler.withIncrementalServer === 'function') {
+  _compileVector: async function(compiler, mainPath, diagMode, useIncremental) {
+    // The persistent incremental server and the render session must advance
+    // together: each rendered delta assumes the previously merged document.
+    // Deferred diagnostic-only compiles produce unrendered intermediate
+    // artifacts, so they must not consume that shared state. Callers pass
+    // useIncremental=false when diagnostics are needed but the artifact will
+    // not be merged into the persistent render session.
+    var incremental = useIncremental !== false;
+    // Preferred path: the persistent IncrementalServer (created once in
+    // _initIncrementalPipeline). It remembers the previous document, so edit
+    // compiles produce a compact bincode delta instead of a full artifact.
+    // Feeding that delta into the persistent render session with
+    // action:'merge' also reuses the renderer's module and glyph state
+    // instead of redecoding the unchanged document bytes.
+    if (incremental && this._incrServer && this._renderSession) {
+      try {
+        return await compiler.compile({
+          mainFilePath: mainPath,
+          format: 'vector',
+          diagnostics: diagMode,
+          incrementalServer: this._incrServer,
+        });
+      } catch (incrErr) {
+        if (incrErr && (Array.isArray(incrErr) || incrErr.diagnostics)) {
+          throw incrErr;
+        }
+        console.warn('Persistent IncrementalServer compile failed; resynchronizing:', incrErr);
+        this._resynchronizeIncrementalState();
+        throw incrErr;
+      }
+    }
+    if (incremental && this.incrementalEnabled && this._incrSupported && typeof compiler.withIncrementalServer === 'function') {
       try {
         return await compiler.withIncrementalServer(async function(incrServer) {
           return await compiler.compile({
@@ -917,24 +1194,100 @@ var TypstWasmBridge = {
     });
   },
 
+  // Load vector data into the renderer session and produce the full-document
+  // SVG. The persistent session (created in _initIncrementalPipeline) is fed
+  // bincode deltas via action:'merge' per keystroke: the Rust side keeps its
+  // glyph/module state, so this stays O(delta) instead of O(document). A
+  // 'reset' (full reload) happens when the session is fresh, after a merge
+  // failure or file switch, or after a bounded run of merges keeps stale
+  // renderer-side glyphs from accumulating.
   _renderVectorToSvg: async function(vectorData, mainPath) {
+    var self = this;
+    if (vectorData && this._renderSession && this._renderSessionSupported) {
+      try {
+        var session = this._renderSession;
+        var action = this._renderSessionFresh ? 'reset' : 'merge';
+        if (typeof session.manipulateData === 'function') {
+          await session.manipulateData({ action: action, data: vectorData });
+        } else if (typeof $typst.manipulateData === 'function') {
+          await $typst.manipulateData(session, action, vectorData);
+        } else {
+          throw new Error('Render session cannot accept vector data.');
+        }
+        self._renderSessionFresh = false;
+        // Note: never renderSvgDiff here — it emits a patch document (empty
+        // page groups with data-reuse-from markers, meant for DOM patching),
+        // not a standalone SVG. fullSvg consumers need the complete document,
+        // so always serialize the full session state via renderSvg below. The
+        // merge above still keeps glyph/module state alive on the Rust side.
+        if (typeof session.renderSvg === 'function') {
+          var svgOut = await session.renderSvg({ format: 'vector', renderSession: session });
+          if (svgOut && svgOut.indexOf('<svg') !== -1) {
+            if (action === 'reset') {
+              self._mergedDeltaCount = 0;
+            } else {
+              self._mergedDeltaCount++;
+              if (self._mergedDeltaCount >= 20) {
+                // Rebase both ends of the incremental sequence after a bounded
+                // run of merges. This keeps stale renderer-side glyphs from
+                // accumulating indefinitely; the next compile produces a full
+                // document for a freshly reset session.
+                try {
+                  if (self._incrServer && typeof self._incrServer.reset === 'function') {
+                    self._incrServer.reset();
+                  }
+                  if (typeof session.reset === 'function') {
+                    session.reset();
+                  }
+                } catch (rebaseErr) {
+                  console.warn('Incremental state rebase failed:', rebaseErr);
+                }
+                self._renderSessionFresh = true;
+                self._mergedDeltaCount = 0;
+              }
+            }
+            return svgOut;
+          }
+        } else {
+          throw new Error('Render session cannot render SVG.');
+        }
+      } catch (sessErr) {
+        console.warn('Persistent RenderSession fallback to $typst.svg:', sessErr);
+        // A failed merge leaves both sides in an unknown state: the session
+        // relative to the current document, and the incremental server
+        // relative to whoever consumes its output. Reset the increment
+        // server too so the next compile packs a full document that the
+        // replacement session can load with 'reset'.
+        this._renderSession = null;
+        this._renderSessionFresh = true;
+        this._mergedDeltaCount = 0;
+        try {
+          if (self._incrServer && typeof self._incrServer.reset === 'function') {
+            self._incrServer.reset();
+          }
+        } catch (resetErr) {
+          console.warn('IncrementalServer reset after merge failure failed:', resetErr);
+        }
+        await this._initIncrementalPipeline().catch(function() {});
+      }
+    }
     if (vectorData && this._renderSessionSupported && typeof $typst.getRenderer === 'function') {
       try {
         var renderer = await $typst.getRenderer();
         if (renderer && typeof renderer.runWithSession === 'function') {
-          var svgOut = await renderer.runWithSession(async function(session) {
+          var svgOut2 = await renderer.runWithSession(async function(session) {
             if (typeof session.manipulateData === 'function') {
               await session.manipulateData({ action: 'reset', data: vectorData });
             } else if (typeof renderer.manipulateData === 'function') {
               await renderer.manipulateData(session, 'reset', vectorData);
             }
-            if (typeof renderer.renderSvg === 'function') {
-              return await renderer.renderSvg({ format: 'vector', renderSession: session });
+            if (typeof session.renderSvg === 'function') {
+              return await session.renderSvg({ format: 'vector', renderSession: session });
             }
             return null;
           });
-          if (svgOut && svgOut.indexOf('<svg') !== -1) {
-            return svgOut;
+          if (svgOut2 && svgOut2.indexOf('<svg') !== -1) {
+            return svgOut2;
           }
         }
       } catch (sessErr) {
@@ -966,6 +1319,28 @@ var TypstWasmBridge = {
     clearTimeout(this._compileTimer);
     clearTimeout(this._fullDiagTimer);
 
+    // A compile is already running for an older revision of the document.
+    // Scheduling a parallel compile would defeat the debounce AND serialize a
+    // doomed full-document run ahead of the latest source. Instead remember
+    // only the newest request (older pending ones are obsolete) and continue
+    // without debounce as soon as the in-flight run finishes — an edit made
+    // while compiling costs zero extra wait beyond the compile itself.
+    if (this._compileInFlight) {
+      this._pendingCompileReq = {
+        rawSource: rawSource,
+        astNodes: astNodes,
+        activeFile: activeFile,
+        cb: cb,
+        force: force,
+      };
+      return;
+    }
+
+    this._scheduleCompileRun(rawSource, astNodes, activeFile, cb, force, EditorConfig.timing.wasmCompileDebounceMs);
+  },
+
+  _scheduleCompileRun: function(rawSource, astNodes, activeFile, cb, force, delay) {
+    var self = this;
     this._compileTimer = setTimeout(function() {
       clearTimeout(self._spinnerTimer);
       self._spinnerTimer = setTimeout(function() {
@@ -973,6 +1348,7 @@ var TypstWasmBridge = {
         self.updateBadgeStatus(true);
       }, EditorConfig.timing.spinnerShowDelayMs);
 
+      self._compileInFlight = true;
       self._enqueueWasm(async function() {
         try {
           await TypstVFS.syncToTypstWasm($typst);
@@ -1052,9 +1428,26 @@ var TypstWasmBridge = {
           self.updateBadgeStatus(false);
           if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
           if (cb) cb(err, null);
+        } finally {
+          // Hand over to whatever newer source arrived while this compile was
+          // running (captured by compileDocumentFull). Zero delay: it has
+          // already waited out the in-flight compile.
+          self._compileInFlight = false;
+          var next = self._pendingCompileReq;
+          self._pendingCompileReq = null;
+          if (next) {
+            self._scheduleCompileRun(
+              next.rawSource,
+              next.astNodes,
+              next.activeFile,
+              next.cb,
+              next.force,
+              0,
+            );
+          }
         }
       });
-    }, EditorConfig.timing.wasmCompileDebounceMs);
+    }, delay);
   },
 
   _scheduleDeferredDiagnosticsAndProbes: function(rawSource, astNodes, activeFile, cb) {
@@ -1068,7 +1461,7 @@ var TypstWasmBridge = {
           var compiler = await $typst.getCompiler();
           if (!compiler || typeof compiler.compile !== 'function') return;
 
-          var compiledFull = await self._compileVector(compiler, mainPath, 'full');
+          var compiledFull = await self._compileVector(compiler, mainPath, 'full', false);
           var rawDiags = compiledFull && Array.isArray(compiledFull.diagnostics) ? compiledFull.diagnostics : [];
           self.diagnostics = rawDiags
             .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })

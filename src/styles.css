@@ -2002,6 +2002,49 @@ body {
 .mode-switch { display: inline-flex; align-items: center; background: var(--bg-subtle); border: 1px solid var(--border-subtle); border-radius: 6px; padding: 2px; gap: 1px; }
 .mode-switch-btn { border: none; background: transparent; color: var(--text-muted); font-size: 11.5px; font-weight: 500; padding: 3px 9px; border-radius: 4px; cursor: pointer; }
 .mode-switch-btn.active { background: var(--bg-surface); color: var(--text-main); box-shadow: 0 1px 2px rgba(0,0,0,0.06); }
+.mode-switch { position: relative; isolation: isolate; }
+.mode-switch-indicator {
+    position: absolute;
+    inset-block: 2px;
+    inset-inline-start: 0;
+    z-index: 0;
+    width: var(--mode-indicator-width, 0px);
+    transform: translate3d(var(--mode-indicator-x, 0px), 0, 0);
+    border-radius: 4px;
+    background: var(--bg-surface);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 120ms linear;
+}
+.mode-switch-btn {
+    position: relative;
+    z-index: 1;
+    transition: color 150ms ease-out;
+}
+.mode-switch.is-ready .mode-switch-indicator { opacity: 1; }
+.mode-switch.is-ready .mode-switch-btn.active {
+    background: transparent;
+    box-shadow: none;
+    color: var(--text-muted);
+}
+.mode-switch.is-ready .mode-switch-btn.is-indicated { color: var(--text-main); }
+.mode-switch-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+    .mode-switch.is-ready .mode-switch-indicator {
+        transition:
+            transform 320ms cubic-bezier(0.22, 1, 0.36, 1),
+            width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+            opacity 120ms linear;
+    }
+}
+.mode-switch.is-resizing .mode-switch-indicator { transition: none; }
+@media (prefers-reduced-motion: reduce) {
+    .mode-switch-indicator { transition: opacity 120ms linear; }
+}
 .tb-compact { min-width: 22px !important; padding: 0 4px !important; }
 .zoom-badge { font-family: var(--font-mono); font-size: 10.5px; color: var(--text-muted); background: var(--bg-subtle); border: 1px solid var(--border-subtle); padding: 2px 6px; border-radius: 4px; cursor: pointer; }
 .workspace.source-mode { padding: 16px; overflow: hidden; display: flex; justify-content: center; align-items: stretch; }

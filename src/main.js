@@ -6,6 +6,7 @@ import { TypstWYSIWYGEditor } from './editor.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 import './editor-input.js';
 import './editor-sidebar.js';
+import { initModeSwitch } from './mode-switch.js';
 import './styles.css';
 
 var editor = new TypstWYSIWYGEditor({
@@ -22,6 +23,8 @@ var editor = new TypstWYSIWYGEditor({
 editor.bindEditorEvents();
 editor.render();
 editor.updateResponsiveScale();
+
+initModeSwitch();
 
 TypstCompletionEngine.onAsyncUpdate = function(allowAutoOpen) {
   editor.updateLspPopup(false, Boolean(allowAutoOpen));

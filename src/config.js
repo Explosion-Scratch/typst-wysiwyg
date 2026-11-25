@@ -192,6 +192,27 @@ function escapeHtml(str) {
     .replace(/"/g, '&quot;');
 }
 
+function parsePastedLinkUrl(text) {
+  var url = String(text || '').trim();
+  if (!url || url.length > 8000 || /[\s\u0000-\u001f\u007f]/.test(url)) return null;
+  if (!/^(?:https?:\/\/|mailto:|tel:)/i.test(url)) return null;
+  try {
+    var parsed = new URL(url);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      if (!parsed.hostname) return null;
+    } else if (!parsed.pathname) {
+      return null;
+    }
+  } catch (e) {
+    return null;
+  }
+  return url;
+}
+
+function createTypstLink(url, content) {
+  return '#link(' + JSON.stringify(url) + ')[' + content + ']';
+}
+
 function showToast(msg) {
   var el = document.getElementById('statusToast');
   if (!el) return;
@@ -203,4 +224,4 @@ function showToast(msg) {
   }, EditorConfig.overlays.toastDurationMs);
 }
 
-export { EditorConfig, EditorDefaults, escapeHtml, showToast };
+export { EditorConfig, EditorDefaults, escapeHtml, parsePastedLinkUrl, createTypstLink, showToast };

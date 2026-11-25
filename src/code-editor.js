@@ -1,4 +1,4 @@
-import { EditorState, Compartment, StateEffect, StateField } from '@codemirror/state';
+import { EditorState, Compartment, StateEffect, StateField, EditorSelection } from '@codemirror/state';
 import {
   EditorView,
   keymap,
@@ -32,6 +32,7 @@ import { searchKeymap, openSearchPanel, highlightSelectionMatches } from '@codem
 import { tags } from '@lezer/highlight';
 
 import { TypstScopeEvaluator } from './scope.js';
+import { parsePastedLinkUrl, createTypstLink } from './config.js';
 import { TypstSyntaxHighlighter, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
@@ -689,6 +690,24 @@ export function createTypstCodeEditor(opts) {
     highlightActiveLine(),
     highlightSelectionMatches(),
     colorSwatchPlugin,
+    EditorView.domEventHandlers({
+      paste(event) {
+        if (!isFullSource) return false;
+        const text = event.clipboardData ? event.clipboardData.getData('text/plain') : '';
+        const url = parsePastedLinkUrl(text);
+        if (!url || !view.state.selection.ranges.some((range) => !range.empty)) return false;
+        event.preventDefault();
+        view.dispatch(view.state.changeByRange((range) => {
+          const selected = view.state.doc.sliceString(range.from, range.to);
+          const insert = range.empty ? url : createTypstLink(url, selected);
+          return {
+            range: EditorSelection.cursor(range.from + insert.length),
+            changes: { from: range.from, to: range.to, insert },
+          };
+        }));
+        return true;
+      },
+    }),
     lspCompartment.of(lsp.client.plugin(pluginUri, 'typst')),
     autocompletion({
       override: [

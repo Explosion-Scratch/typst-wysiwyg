@@ -1449,6 +1449,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       var ifOwnerId = 'own-' + (++this.ownerSeq);
       var cssList = [];
       var extraClass = '';
+      var bodyClass = '';
 
       if (tok.fnName === 'comment') {
         extraClass = ' typ-inline-comment-fn';
@@ -1485,7 +1486,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       } else if (tok.fnName === 'smallcaps') {
         cssList.push('font-variant:small-caps');
       } else if (tok.fnName === 'link') {
-        cssList.push('color:#2563eb;text-decoration:underline');
+        bodyClass = 'typst-link';
       } else if (tok.fnName === 'h') {
         var hWidth = (tok.args._pos[0] && tok.args._pos[0].css) ? tok.args._pos[0].css : '8pt';
         out +=
@@ -1512,7 +1513,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
           chipHtml +
           '<span class="subtle-bracket" data-seg-start="' + openDelimPos + '" data-seg-end="' + tok.bodyStart + '" data-seg-kind="bracket-open">' + escapeHtml(openDelimChar) + '</span>' +
           (tok.fnName === 'comment' ? '<span style="user-select:none;opacity:0.65;">// </span>' : '') +
-          '<span style="' + escapeHtml(cssList.join(';')) + '">' + bodyHtml + '</span>' +
+          '<span' + (bodyClass ? ' class="' + bodyClass + '"' : '') + ' style="' + escapeHtml(cssList.join(';')) + '">' + bodyHtml + '</span>' +
           '<span class="subtle-bracket" data-seg-start="' + closeDelimPos + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-close">' + escapeHtml(closeDelimText) + '</span>' +
         '</span>';
       continue;

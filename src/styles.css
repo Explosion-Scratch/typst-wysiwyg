@@ -704,7 +704,6 @@ body {
     padding: 24px 16px 96px 16px;
     display: block;
     cursor: text;
-    transition: padding 0.14s ease;
 }
 
 .workspace.sidebar-open {
@@ -721,6 +720,7 @@ body {
 }
 
 .typst-page {
+    flex: 0 0 auto;
     position: relative;
     width: var(--page-width, 793.7px);
     min-height: var(--page-min-height, 1122.5px);

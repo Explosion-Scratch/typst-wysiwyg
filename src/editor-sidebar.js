@@ -382,7 +382,9 @@ TypstWYSIWYGEditor.prototype.renderUniversePackageList = function() {
 
 TypstWYSIWYGEditor.prototype.updateResponsiveScale = function() {
   if (!this.workspaceEl || !this.pageEl || !this.scaleStageEl) return;
-  var availW = Math.max(200, this.workspaceEl.clientWidth - EditorConfig.page.workspaceGutter);
+  var workspaceStyle = window.getComputedStyle(this.workspaceEl);
+  var workspaceGutter = (parseFloat(workspaceStyle.paddingLeft) || 0) + (parseFloat(workspaceStyle.paddingRight) || 0);
+  var availW = Math.max(200, this.workspaceEl.clientWidth - workspaceGutter);
   var pageBaseW = EditorConfig.page.widthPx;
   this.pageEl.style.width = pageBaseW + 'px';
 

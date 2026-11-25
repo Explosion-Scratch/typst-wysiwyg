@@ -923,6 +923,12 @@ body {
     font-kerning: normal;
 }
 
+/* Match Typst's default link appearance: inherited text styling. */
+.typst-link {
+    color: inherit;
+    text-decoration: inherit;
+}
+
 .t-bold {
     font-weight: 700;
 }

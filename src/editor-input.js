@@ -1,7 +1,7 @@
 // *************************************************************************/
 // Extracted from new.html lines 5474-6428.
 
-import { EditorConfig, escapeHtml, showToast } from './config.js';
+import { EditorConfig, escapeHtml, showToast, parsePastedLinkUrl, createTypstLink } from './config.js';
 import { renderTypstMarkdownHtml } from './highlight.js';
 import { TypstCompletionEngine } from './completion.js';
 import { TypstVFS } from './vfs.js';
@@ -560,6 +560,28 @@ TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
       this.rawSource = this.rawSource.slice(0, from) + text + this.rawSource.slice(to);
       c.anchor = c.head = from + text.length;
     }
+    c.preferredX = null;
+  }
+
+  this.cursors = sorted.reverse();
+  this._justTyped = true;
+  this.render();
+};
+
+TypstWYSIWYGEditor.prototype.pasteLinkAtCursors = function(url) {
+  this.pushUndo();
+  var sorted = this.cursors.slice().sort(function(a, b) {
+    return Math.min(b.anchor, b.head) - Math.min(a.anchor, a.head);
+  });
+
+  for (var i = 0; i < sorted.length; i++) {
+    var c = sorted[i];
+    var from = Math.min(c.anchor, c.head);
+    var to = Math.max(c.anchor, c.head);
+    var selectedText = this.rawSource.slice(from, to);
+    var replacement = from === to ? url : createTypstLink(url, selectedText);
+    this.rawSource = this.rawSource.slice(0, from) + replacement + this.rawSource.slice(to);
+    c.anchor = c.head = from + replacement.length;
     c.preferredX = null;
   }
 
@@ -1419,7 +1441,9 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     var txt = e.clipboardData ? e.clipboardData.getData('text/plain') : '';
     if (txt) {
       e.preventDefault();
-      self.insertTextAtCursors(txt);
+      var linkUrl = self.hasActiveRangeSelection() ? parsePastedLinkUrl(txt) : null;
+      if (linkUrl) self.pasteLinkAtCursors(linkUrl);
+      else self.insertTextAtCursors(txt);
     }
   });
 };

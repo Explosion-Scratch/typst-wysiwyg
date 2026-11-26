@@ -435,28 +435,30 @@ document.getElementById('btnSideOpenFolder').addEventListener('click', function(
 document.getElementById('btnSideUploadFile').addEventListener('click', function() {
   var up = document.getElementById('fileUploadInput');
   up.onchange = async function() {
-    for (var i = 0; i < up.files.length; i++) {
-      var f = up.files[i];
-      var kind = TypstVFS.detectFileKind(f, f.type);
-      if (kind === 'image') {
-        var buf = await f.arrayBuffer();
-        var dUrl = await new Promise(function(res) {
-          var r = new FileReader();
-          r.onload = function() { res(r.result); };
-          r.readAsDataURL(f);
-        });
-        TypstVFS.putFile(f.name, dUrl, 'image', null, f.type, new Uint8Array(buf));
+    var files = Array.from(up.files || []);
+    up.value = '';
+    if (files.length === 0) return;
+    editor.syncToVFS();
+    try {
+      var stagedFiles = Object.assign({}, TypstVFS.files);
+      var state = await TypstVFS.importFiles(files, stagedFiles);
+      TypstVFS.files = stagedFiles;
+      TypstWasmBridge.invalidateSnippetCache();
+      TypstWasmBridge.invalidateDocumentCache();
+      TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(err) {
+        console.warn('Tinymist upload sync error:', err);
+      });
+      if (state.paths.indexOf(TypstVFS.activeFile) !== -1) {
+        editor.switchToFile(TypstVFS.activeFile, { skipSync: true });
       } else {
-        var t = await f.text();
-        TypstVFS.putFile(f.name, t, 'text', null, f.type);
+        editor.render(false, { forceCompile: true });
+        editor.updateSidebarPanes();
       }
+      showToast(state.imported ? 'Uploaded ' + state.imported + ' file(s)' : 'No readable files selected');
+    } catch (err) {
+      console.warn('File upload failed:', err);
+      showToast('Could not upload file(s).');
     }
-    TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(err) {
-      console.warn('Tinymist upload sync error:', err);
-    });
-    editor.render();
-    editor.updateSidebarPanes();
-    showToast('Uploaded file(s)');
   };
   up.click();
 });

@@ -556,7 +556,7 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
       self.updateFooterStats();
       self.updateDebugInspector();
       self.updateSidebarPanes();
-    });
+    }, { force: Boolean(opts && opts.forceCompile) });
   } else {
     this.updateSidebarPanes();
   }
@@ -779,7 +779,7 @@ TypstWYSIWYGEditor.prototype.renderMathSnippetState = function(fullDollarCode, m
 };
 
 TypstWYSIWYGEditor.prototype.renderTypstBlockSvgHtml = function(rawBlockCode, fnName, slotKey, blockStartOffset) {
-  var fallback = '<div class="typ-wasm-placeholder">Compiling #' + escapeHtml(fnName || 'block') + '…</div>';
+  var fallback = '<span class="typ-wasm-placeholder">Compiling #' + escapeHtml(fnName || 'block') + '…</span>';
   return this.renderTypstSnippetHtml(rawBlockCode, 'block-typst', slotKey || ('block:' + (fnName || '')), fnName, fallback, blockStartOffset).html;
 };
 TypstWYSIWYGEditor.prototype.renderTypstInlineSvgHtml = function(code, slotKey, blockStartOffset) {
@@ -941,11 +941,21 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       } else if (wbTyping) {
         html = this.renderCodeEditorBox(n.callStart, n.end, '#', false, scope);
       } else {
+        var wbIncludeAttr = n.includePath
+          ? ' data-include-file="' + escapeHtml(n.includePath) + '" title="Open included file: ' + escapeHtml(n.includePath) + '"'
+          : ' title="Click to edit #' + escapeHtml(n.fnName) + '"';
+        var wbIncludeLabel = n.includePath
+          ? '<span class="typ-include-label">#include ' + escapeHtml(n.includePath) + '</span>'
+          : '';
+        var wbOpenTag = n.includePath
+          ? '<button type="button" class="typ-wasm-block-render typ-include-block"'
+          : '<div class="typ-wasm-block-render"';
+        var wbCloseTag = n.includePath ? '</button>' : '</div>';
         html =
           '<div class="vline typ-wasm-block-vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-            '<div class="typ-wasm-block-render" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1 + n.fnName.length) + '" title="Click to edit #' + escapeHtml(n.fnName) + '">' +
-              wbSvgHtml +
-            '</div>' +
+            wbOpenTag + ' data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1 + n.fnName.length) + '"' + wbIncludeAttr + '>' +
+              wbIncludeLabel + wbSvgHtml +
+            wbCloseTag +
           '</div>';
       }
     } else if (n.type === 'codeblock') {

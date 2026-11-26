@@ -729,6 +729,16 @@ TypstWYSIWYGEditor.prototype.isCursorInsideCodeblockFence = function(offset) {
   return false;
 };
 
+TypstWYSIWYGEditor.prototype.openIncludeTarget = function(path) {
+  var entry = TypstVFS.getFile(path, TypstVFS.activeFile, false);
+  if (!entry || entry.kind !== 'text') {
+    showToast('Included file not found: ' + path);
+    return;
+  }
+  this.switchToFile(entry.name);
+  this.hiddenInput.focus({ preventScroll: true });
+};
+
 TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
   var self = this;
   var tableMenuEl = document.getElementById('tableContextMenu');
@@ -780,6 +790,13 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     }
     if (e.target.closest && e.target.closest('.cm-editor')) return;
 
+    var includeEl = e.target.closest ? e.target.closest('[data-include-file]') : null;
+    if (includeEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      self.openIncludeTarget(includeEl.getAttribute('data-include-file'));
+      return;
+    }
 
     // 1. Table Corner Button click
     var cornerBtn = e.target.closest ? e.target.closest('[data-table-corner]') : null;
@@ -1000,6 +1017,14 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     self._pointerEditClick = false;
     self.isMouseSelecting = !self._activeInlineCm;
     if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
+  });
+
+  this.workspaceEl.addEventListener('click', function(e) {
+    if (e.detail !== 0 || self.viewMode !== 'wysiwyg') return;
+    var includeEl = e.target.closest ? e.target.closest('[data-include-file]') : null;
+    if (!includeEl) return;
+    e.preventDefault();
+    self.openIncludeTarget(includeEl.getAttribute('data-include-file'));
   });
 
   window.addEventListener('mousemove', function(e) {

@@ -69,10 +69,10 @@ TypstWYSIWYGEditor.prototype.createNewWorkspaceFile = function(rawName) {
   showToast('Created ' + clean);
 };
 
-TypstWYSIWYGEditor.prototype.switchToFile = function(fileName) {
+TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   var fObj = TypstVFS.getFile(fileName);
   if (!fObj || fObj.kind !== 'text') return;
-  this.syncToVFS();
+  if (!opts || !opts.skipSync) this.syncToVFS();
   this.destroyActiveInlineCm();
   TypstVFS.activeFile = fObj.name;
   var labelEl = document.getElementById('activeFileNameLabel');
@@ -1168,8 +1168,9 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'open-folder') {
+    self.syncToVFS();
     TypstVFS.openNativeDirectory(function(loadedFile) {
-      self.switchToFile(loadedFile);
+      self.switchToFile(loadedFile, { skipSync: true });
       self.openSidebarTab('files');
       TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(syncErr) {
         console.warn('Tinymist workspace sync failed:', syncErr);

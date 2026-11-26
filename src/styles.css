@@ -1610,6 +1610,37 @@ body {
     outline: 1px dashed rgba(37, 99, 235, 0.3);
 }
 
+button.typ-include-block {
+    appearance: none;
+    flex-direction: column;
+    gap: 4px;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+}
+
+button.typ-include-block:focus-visible {
+    outline: 2px solid #2563eb;
+    outline-offset: 2px;
+}
+
+.typ-include-label {
+    align-self: flex-start;
+    max-width: 100%;
+    overflow: hidden;
+    color: #1d4ed8;
+    background: #eff6ff;
+    border: 1px solid #bfdbfe;
+    border-radius: 4px;
+    padding: 2px 6px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
 .typ-wasm-block-render svg {
     max-width: 100%;
     height: auto !important;
@@ -1638,6 +1669,7 @@ body {
 }
 
 .typ-wasm-placeholder {
+    display: block;
     font-family: var(--font-mono);
     font-size: 11px;
     color: var(--text-muted);

@@ -132,6 +132,55 @@ var TypstBidirectionalTranspiler = {
       healed: healedParen || healedBracket
     };
   },
+  matchIncludeAt: function(src, pos, rangeEnd) {
+    var limit = rangeEnd !== undefined ? rangeEnd : src.length;
+    var head = src.slice(pos, limit).match(/^#include(?=\s|\()/);
+    if (!head) return null;
+
+    var cur = pos + head[0].length;
+    while (cur < limit && (src[cur] === ' ' || src[cur] === '\t')) cur++;
+    var wrapped = cur < limit && src[cur] === '(';
+    if (wrapped) {
+      cur++;
+      while (cur < limit && (src[cur] === ' ' || src[cur] === '\t')) cur++;
+    }
+
+    var path = '';
+    var quote = src[cur];
+    if (quote === '"' || quote === "'") {
+      cur++;
+      var closed = false;
+      while (cur < limit) {
+        var ch = src[cur];
+        if (ch === '\\' && cur + 1 < limit) {
+          path += src[cur + 1];
+          cur += 2;
+        } else if (ch === quote) {
+          cur++;
+          closed = true;
+          break;
+        } else {
+          path += ch;
+          cur++;
+        }
+      }
+      if (!closed) return null;
+    } else {
+      var token = src.slice(cur, limit).match(/^[^\s;()]+/);
+      if (!token) return null;
+      path = token[0];
+      cur += token[0].length;
+    }
+
+    if (wrapped) {
+      while (cur < limit && (src[cur] === ' ' || src[cur] === '\t')) cur++;
+      if (src[cur] !== ')') return null;
+      cur++;
+    }
+    if (!path) return null;
+    return { path: path, callStart: pos, callEnd: cur };
+  },
+
   // A complete `#if` match is NOT "done" while the user is still typing it: if the only text
   // trailing the statement on its line is whitespace, a partial/dangling `else` prefix, or an
   // unclosed else body — and a cursor sits within the statement's line — keep the whole span
@@ -557,7 +606,23 @@ var TypstBidirectionalTranspiler = {
 
       // 4. Statements & Functions starting with '#'
       if (trimmedLine.startsWith('#')) {
-        if (/^#(let|show|set|import|include)\b/.test(trimmedLine)) {
+        var includeCall = this.matchIncludeAt(src, contentPos, rangeEnd);
+        if (includeCall) {
+          nodes.push({
+            type: 'typst-wasm-block',
+            fnName: 'include',
+            includePath: includeCall.path,
+            start: pos,
+            callStart: contentPos,
+            headerEnd: includeCall.callEnd,
+            end: lineEnd,
+            raw: src.slice(contentPos, lineEnd)
+          });
+          if (intermediateParts) intermediateParts.push(src.slice(pos, lineEnd));
+          pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
+          continue;
+        }
+        if (/^#(?:let|show|set|import|include)(?=\s|\()/.test(trimmedLine)) {
           var stmtEnd = this.scanCodeStatementEnd(src, contentPos, rangeEnd);
           var stmtRaw = src.slice(pos, stmtEnd);
           var stmtTrim = src.slice(contentPos, stmtEnd);

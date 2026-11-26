@@ -211,6 +211,8 @@ var TypstWasmBridge = {
 
   snippetSvgCache: {},
   snippetErrorCache: {},
+  _snippetEpoch: 0,
+  _workspaceEpoch: 0,
   lastGoodSlotSvg: {},
   lastGoodFnSvg: {},
   slotErrors: {},
@@ -420,25 +422,38 @@ var TypstWasmBridge = {
     }
   },
 
+  invalidateSnippetCache: function() {
+    this._snippetEpoch++;
+    this.snippetSvgCache = {};
+    this.snippetErrorCache = {};
+    this.lastGoodSlotSvg = {};
+    this.lastGoodFnSvg = {};
+    this.slotErrors = {};
+  },
+
+  invalidateDocumentCache: function() {
+    this._workspaceEpoch++;
+    this._lastCompiledSource = null;
+    this._lastCompiledFile = null;
+    this._probeCacheKey = null;
+    this._probeCacheVal = null;
+  },
+
   resetForFileSwitch: function() {
     var self = this;
     clearTimeout(this._compileTimer);
     clearTimeout(this._fullDiagTimer);
     clearTimeout(this._spinnerTimer);
     this.isCompiling = false;
-    this.lastGoodSlotSvg = {};
-    this.slotErrors = {};
+    this.invalidateSnippetCache();
+    this.invalidateDocumentCache();
     this.pageSvgs = [];
     this.pageCount = 1;
     this.fullSvg = '';
     this.naturalPageBreakOffsets = [];
     this.pageStartOffsets = [0];
     this.svgAnchorPoints = [];
-    this._probeCacheKey = null;
-    this._probeCacheVal = null;
     this.diagnostics = [];
-    this._lastCompiledSource = null;
-    this._lastCompiledFile = null;
     // A parked pending compile belongs to the previous file; drop it so an
     // in-flight run (which cannot be cancelled) does not resurrect it. The
     // persistent incremental pipeline also tracks the previous file's
@@ -454,6 +469,9 @@ var TypstWasmBridge = {
           var compiler = await $typst.getCompiler();
           if (compiler && typeof compiler.reset === 'function') {
             await compiler.reset();
+            if (typeof $typst.resetShadow === 'function') {
+              try { await $typst.resetShadow(); } catch (shadowErr) { console.warn('Shadow reset on file switch skipped:', shadowErr); }
+            }
             if (self._incrServer && typeof self._incrServer.reset === 'function') {
               self._incrServer.reset();
             }
@@ -524,7 +542,7 @@ var TypstWasmBridge = {
       var lineEnd = nl === -1 ? len : nl;
       var line = rawSource.slice(i, lineEnd);
       var trimmed = line.trim();
-      if (/^#(let|import|set|show)\b/.test(trimmed)) {
+      if (/^#(?:let|import|set|show)(?=\s|\()/.test(trimmed)) {
         var dp = 0;
         var db = 0;
         var dbr = 0;
@@ -616,9 +634,10 @@ var TypstWasmBridge = {
     var mode = kind || 'inline-math';
     var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
     var preamble = this.extractPreambleLines(rawSource, snippetCode, mode);
-    var cacheKey = activeFile + ':' + mode + ':' + preamble + '\n---\n' + snippetCode;
-    var sKey = activeFile + ':' + (slotKey || (mode + ':' + (fnName || 'snippet')));
-    var fKey = activeFile + ':' + mode + ':' + (fnName || '');
+    var epoch = this._snippetEpoch;
+    var cacheKey = epoch + ':' + activeFile + ':' + mode + ':' + preamble + '\n---\n' + snippetCode;
+    var sKey = epoch + ':' + activeFile + ':' + (slotKey || (mode + ':' + (fnName || 'snippet')));
+    var fKey = epoch + ':' + activeFile + ':' + mode + ':' + (fnName || '');
 
     if (this.snippetSvgCache[cacheKey]) {
       var goodSvg = this.snippetSvgCache[cacheKey];
@@ -696,8 +715,15 @@ var TypstWasmBridge = {
 
           var headerPrefix = pageSetup + item.preamble + '\n';
           var fullSnippet = headerPrefix + item.snippetCode;
+          var snippetPath = TypstVFS.createTempFilePath(item.activeFile, 'typst_snippet');
           try {
-            var svgStr = await $typst.svg({ mainContent: fullSnippet });
+            await $typst.mapShadow(snippetPath, new TextEncoder().encode(fullSnippet));
+            var svgStr;
+            try {
+              svgStr = await $typst.svg({ mainFilePath: snippetPath });
+            } finally {
+              await $typst.unmapShadow(snippetPath);
+            }
             delete self.pendingSnippets[item.cacheKey];
             if (svgStr && svgStr.indexOf('<svg') !== -1) {
               var norm = self.normalizeSnippetSvg(svgStr, item.mode);
@@ -724,6 +750,7 @@ var TypstWasmBridge = {
             };
             var headerLen = headerPrefix.length;
             var docOffset = item.blockStartOffset;
+            if (parsedErr) parsedErr.file = item.activeFile;
             if (parsedErr.offset >= headerLen) {
               docOffset = item.blockStartOffset + (parsedErr.offset - headerLen);
             }
@@ -989,7 +1016,9 @@ var TypstWasmBridge = {
     if (!astNodes || astNodes.length === 0) {
       return { naturalBreaks: [], pageStarts: [0], anchors: [] };
     }
-    var cacheKey = (TypstVFS.activeFile || '') + ':' + rawSource;
+    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+    var workspaceEpoch = this._workspaceEpoch;
+    var cacheKey = workspaceEpoch + ':' + activeFile + ':' + rawSource;
     if (this._probeCacheKey === cacheKey && this._probeCacheVal) {
       return this._probeCacheVal;
     }
@@ -1096,13 +1125,18 @@ var TypstWasmBridge = {
 
     try {
       var compiler = await $typst.getCompiler();
-      var probePath = '/__pagebreak_probe.typ';
-      await compiler.addSource(probePath, probeDoc);
-      var queried = await compiler.query({
-        mainFilePath: probePath,
-        selector: '<__pb>',
-        field: 'value',
-      });
+      var probePath = TypstVFS.createTempFilePath(activeFile, 'pagebreak_probe');
+      await $typst.mapShadow(probePath, new TextEncoder().encode(probeDoc));
+      var queried;
+      try {
+        queried = await compiler.query({
+          mainFilePath: probePath,
+          selector: '<__pb>',
+          field: 'value',
+        });
+      } finally {
+        await $typst.unmapShadow(probePath);
+      }
       var results = Array.isArray(queried) ? queried : (queried ? [queried] : []);
       var naturalBreaks = [];
       var pageStarts = [0];
@@ -1129,9 +1163,13 @@ var TypstWasmBridge = {
         }
       }
       var resVal = { naturalBreaks: naturalBreaks, pageStarts: pageStarts, anchors: anchors };
-      this._probeCacheKey = cacheKey;
-      this._probeCacheVal = resVal;
-      return resVal;
+      var isCurrent = this._workspaceEpoch === workspaceEpoch &&
+        activeFile === (TypstVFS.activeFile || EditorConfig.files.defaultMain);
+      if (isCurrent) {
+        this._probeCacheKey = cacheKey;
+        this._probeCacheVal = resVal;
+      }
+      return isCurrent ? resVal : null;
     } catch (err) {
       console.warn('Typst natural page-break introspection failed:', err);
       return { naturalBreaks: [], pageStarts: [0], anchors: [] };
@@ -1408,9 +1446,11 @@ var TypstWasmBridge = {
 
             if (!self.fastCompileMode && astNodes) {
               var breakInfo = await self.detectNaturalPageBreaks(rawSource, astNodes);
-              self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
-              self.pageStartOffsets = breakInfo.pageStarts;
-              self.svgAnchorPoints = breakInfo.anchors || [];
+              if (breakInfo) {
+                self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
+                self.pageStartOffsets = breakInfo.pageStarts;
+                self.svgAnchorPoints = breakInfo.anchors || [];
+              }
             }
           }
 
@@ -1469,9 +1509,11 @@ var TypstWasmBridge = {
 
           if (astNodes) {
             var breakInfo = await self.detectNaturalPageBreaks(rawSource, astNodes);
-            self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
-            self.pageStartOffsets = breakInfo.pageStarts;
-            self.svgAnchorPoints = breakInfo.anchors || [];
+            if (breakInfo) {
+              self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
+              self.pageStartOffsets = breakInfo.pageStarts;
+              self.svgAnchorPoints = breakInfo.anchors || [];
+            }
           }
 
           self.updateBadgeStatus(false);

@@ -12,7 +12,6 @@ var EditorConfig = {
     zoomMin: 0.35,
     zoomMax: 2.0,
     zoomStep: 0.1,
-    workspaceGutter: 32,
     sidebarWidthPx: 252,
     pngExportScale: 2
   },

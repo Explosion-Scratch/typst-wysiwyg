@@ -9,10 +9,20 @@ import { EditorConfig, EditorDefaults, showToast } from './config.js';
 var TypstVFS = {
   activeFile: EditorConfig.files.defaultMain,
   directoryHandle: null,
+  pendingDirectoryHandle: null,
+  directoryName: '',
+  directories: {},
   files: {},
   _tempFileSeq: 0,
+  _nativeSignatures: {},
+  _privateSignatures: {},
+  _privateDirectoryPromise: null,
+  _privateHandles: {},
+  _writeQueue: Promise.resolve(),
+  _lastNativeError: null,
 
   initDefault: function() {
+    this.directories = {};
     this.files[EditorConfig.files.defaultMain] = {
       name: EditorConfig.files.defaultMain,
       kind: 'text',
@@ -32,6 +42,43 @@ var TypstVFS = {
       else clean.push(parts[i]);
     }
     return clean.join('/');
+  },
+
+  registerDirectories: function(path) {
+    var parts = this.normalizePath(path).split('/').slice(0, -1);
+    for (var i = 0; i < parts.length; i++) {
+      this.directories[parts.slice(0, i + 1).join('/')] = true;
+    }
+  },
+
+  markFileChanged: function(name) {
+    var clean = this.normalizePath(name);
+    delete this._nativeSignatures[clean];
+    delete this._privateSignatures[clean];
+  },
+
+  setDirectoryHandle: function(handle) {
+    this.directoryHandle = handle || null;
+    this.directoryName = handle && handle.name ? handle.name : '';
+    this._nativeSignatures = {};
+  },
+
+  connectNativeDirectory: async function() {
+    if (this.directoryHandle) return this.directoryHandle;
+    if (this.pendingDirectoryHandle) {
+      try {
+        var requested = await this.pendingDirectoryHandle.requestPermission({ mode: 'readwrite' });
+        if (requested === 'granted') {
+          this.directoryHandle = this.pendingDirectoryHandle;
+          this.directoryName = this.pendingDirectoryHandle.name || this.directoryName;
+          return this.directoryHandle;
+        }
+      } catch (_) {}
+    }
+    if (typeof window.showDirectoryPicker !== 'function') return null;
+    var handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+    this.setDirectoryHandle(handle);
+    return handle;
   },
 
   getFileSignature: function(entry) {
@@ -119,6 +166,8 @@ var TypstVFS = {
       handle: handle || (files[cleanName] && files[cleanName].handle) || null
     };
     delete this._syncedSignatures['/' + cleanName];
+    this.markFileChanged(cleanName);
+    if (!targetFiles) this.registerDirectories(cleanName);
   },
 
   getFile: function(name, relativeToFile, allowBasename) {
@@ -208,13 +257,26 @@ var TypstVFS = {
     return dir;
   },
 
-  saveToNativeHandle: async function(name, content) {
+  saveToNativeHandle: function(name, content, bytes) {
+    var self = this;
+    var clean = this.normalizePath(name);
+    var signature = this.getFileSignature(this.getFile(clean) || { kind: 'text', content: content });
+    var task = this._writeQueue.then(function() {
+      return self._saveToNativeHandleNow(clean, content, bytes, signature);
+    });
+    this._writeQueue = task.catch(function() {});
+    return task;
+  },
+
+  _saveToNativeHandleNow: async function(name, content, bytes, signature) {
     var entry = this.getFile(name);
     try {
       if (entry && entry.handle && entry.handle.createWritable) {
         var writable = await entry.handle.createWritable();
-        await writable.write(content);
+        await writable.write(bytes || content);
         await writable.close();
+        this._nativeSignatures[name] = signature;
+        this._lastNativeError = null;
         return true;
       }
       var dir = await this.getNativeDirectoryHandle(name);
@@ -222,14 +284,212 @@ var TypstVFS = {
         var fh = await dir.getFileHandle(this.normalizePath(name).split('/').pop(), { create: true });
         if (entry) entry.handle = fh;
         var writable2 = await fh.createWritable();
-        await writable2.write(content);
+        await writable2.write(bytes || content);
         await writable2.close();
+        this._nativeSignatures[name] = signature;
+        this._lastNativeError = null;
         return true;
       }
     } catch (err) {
+      this._lastNativeError = err;
       console.warn('Native File API write error:', err);
     }
     return false;
+  },
+
+  getPrivateDirectory: async function() {
+    if (!globalThis.navigator?.storage?.getDirectory) return null;
+    if (!this._privateDirectoryPromise) {
+      this._privateDirectoryPromise = navigator.storage.getDirectory().catch(function(err) {
+        console.warn('Private workspace filesystem unavailable:', err);
+        return null;
+      });
+    }
+    return this._privateDirectoryPromise;
+  },
+
+  getPrivateFileHandle: async function(name, create) {
+    var root = await this.getPrivateDirectory();
+    if (!root) return null;
+    var parts = this.normalizePath(name).split('/');
+    var fileName = parts.pop();
+    var dir = root;
+    for (var i = 0; i < parts.length; i++) {
+      dir = await dir.getDirectoryHandle(parts[i], { create: Boolean(create) });
+    }
+    return dir.getFileHandle(fileName, { create: Boolean(create) });
+  },
+
+  getPrivateParentDirectory: async function(name) {
+    var root = await this.getPrivateDirectory();
+    if (!root) return null;
+    var parts = this.normalizePath(name).split('/');
+    parts.pop();
+    var dir = root;
+    for (var i = 0; i < parts.length; i++) dir = await dir.getDirectoryHandle(parts[i]);
+    return dir;
+  },
+
+  saveToPrivateHandle: async function(name, content, bytes) {
+    var handle = await this.getPrivateFileHandle(name, true);
+    if (!handle) return false;
+    var writable = await handle.createWritable();
+    await writable.write(bytes || content);
+    await writable.close();
+    this._privateHandles[name] = handle;
+    return true;
+  },
+
+  saveToFileSystem: async function(name, content, bytes) {
+    var entry = this.getFile(name) || { kind: 'text', content: content };
+    var signature = this.getFileSignature(entry);
+    var clean = this.normalizePath(name);
+    var native = false;
+    var privateSaved = false;
+    var error = null;
+    if (this._nativeSignatures[clean] !== signature) {
+      try {
+        native = await this.saveToNativeHandle(clean, content, bytes);
+      } catch (err) {
+        error = err;
+      }
+    } else {
+      native = true;
+    }
+    if (this._privateSignatures[clean] !== signature) {
+      try {
+        privateSaved = await this.saveToPrivateHandle(clean, content, bytes);
+        if (privateSaved) this._privateSignatures[clean] = signature;
+      } catch (err) {
+        error = error || err;
+        console.warn('Private workspace save failed for ' + clean + ':', err);
+      }
+    } else {
+      privateSaved = true;
+    }
+    return { native: native, privateSaved: privateSaved, error: error };
+  },
+
+  saveDirtyToFileSystem: async function() {
+    var self = this;
+    var names = Object.keys(this.files);
+    var result = { saved: 0, failed: 0, native: true, privateSaved: true, error: null };
+    for (var i = 0; i < names.length; i++) {
+      var name = names[i];
+      var entry = this.files[name];
+      var signature = this.getFileSignature(entry);
+      if (this._nativeSignatures[name] === signature && this._privateSignatures[name] === signature) continue;
+      var saved = await self.saveToFileSystem(name, entry.content, entry.bytes);
+      if (saved.native || saved.privateSaved) result.saved++;
+      else result.failed++;
+      result.native = result.native && saved.native;
+      result.privateSaved = result.privateSaved && saved.privateSaved;
+      result.error = result.error || saved.error || self._lastNativeError;
+    }
+    if (result.failed > 0 && !result.error) result.error = new Error('No writable filesystem is available.');
+    return result;
+  },
+
+  saveZipToNative: async function(name, bytes) {
+    if (this.directoryHandle) {
+      var dir = await this.getNativeDirectoryHandle(name);
+      var handle = await dir.getFileHandle(this.normalizePath(name).split('/').pop(), { create: true });
+      var writable = await handle.createWritable();
+      await writable.write(bytes);
+      await writable.close();
+      return true;
+    }
+    return false;
+  },
+
+  createNativeFile: async function(name, content) {
+    if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function' && !this.directoryHandle) {
+      await this.connectNativeDirectory();
+    }
+    if (this.directoryHandle) {
+      var dir = await this.getNativeDirectoryHandle(name);
+      var fileName = this.normalizePath(name).split('/').pop();
+      try {
+        await dir.getFileHandle(fileName);
+        throw new Error('A file with that name already exists in the folder.');
+      } catch (err) {
+        if (err.name !== 'NotFoundError') throw err;
+      }
+    }
+    var previousEntry = this.files[name];
+    var previousDirectories = Object.assign({}, this.directories);
+    this.putFile(name, content, 'text');
+    var saved = await this.saveToFileSystem(name, content);
+    if (!saved.native && !saved.privateSaved) {
+      if (previousEntry) this.files[name] = previousEntry;
+      else delete this.files[name];
+      this.directories = previousDirectories;
+      throw new Error('No writable filesystem is available.');
+    }
+  },
+
+  createNativeFolder: async function(name) {
+    if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function' && !this.directoryHandle) {
+      await this.connectNativeDirectory();
+    }
+    var created = false;
+    if (this.directoryHandle) {
+      await this.getNativeDirectoryHandle(name + '/.keep');
+      created = true;
+    }
+    var privateDir = await this.getPrivateFileHandle(name + '/.keep', true).catch(function() { return null; });
+    if (privateDir) {
+      var writable = await privateDir.createWritable();
+      await writable.write('');
+      await writable.close();
+      created = true;
+    }
+    if (!created) throw new Error('No writable filesystem is available.');
+    var parts = this.normalizePath(name).split('/');
+    for (var i = 0; i < parts.length; i++) this.directories[parts.slice(0, i + 1).join('/')] = true;
+  },
+
+  renameWorkspaceFile: function(oldName, rawNewName) {
+    var self = this;
+    var task = this._writeQueue.then(function() {
+      return self._renameWorkspaceFileNow(oldName, rawNewName);
+    });
+    this._writeQueue = task.catch(function() {});
+    return task;
+  },
+
+  _renameWorkspaceFileNow: async function(oldName, rawNewName) {
+    var newName = this.normalizePath(rawNewName);
+    var entry = this.getFile(oldName, null, false);
+    if (!entry || !newName || newName === oldName) return newName || oldName;
+    if (this.files[newName]) throw new Error('A file with that name already exists.');
+    var oldHandle = entry.handle;
+    if (this.directoryHandle && oldHandle && typeof oldHandle.move === 'function') {
+      var newDir = await this.getNativeDirectoryHandle(newName);
+      await oldHandle.move(newDir, newName.split('/').pop());
+    } else if (this.directoryHandle) {
+      var wroteNew = await this._saveToNativeHandleNow(newName, entry.content, entry.bytes, this.getFileSignature(entry));
+      if (!wroteNew) throw new Error(this._lastNativeError?.message || 'Could not write the renamed file.');
+      var oldDir = await this.getNativeDirectoryHandle(oldName);
+      await oldDir.removeEntry(oldName.split('/').pop());
+    }
+    delete this.files[oldName];
+    entry.name = newName;
+    this.files[newName] = entry;
+    this.registerDirectories(newName);
+    this.markFileChanged(newName);
+    delete this._nativeSignatures[oldName];
+    delete this._privateSignatures[oldName];
+    delete this._privateHandles[oldName];
+    var privateMoved = await this.saveToPrivateHandle(newName, entry.content, entry.bytes).catch(function(err) {
+      console.warn('Could not move the private workspace copy:', err);
+      return false;
+    });
+    if (privateMoved) this._privateSignatures[newName] = this.getFileSignature(entry);
+    await this.getPrivateParentDirectory(oldName).then(function(dir) {
+      return dir ? dir.removeEntry(oldName.split('/').pop()) : null;
+    }).catch(function() {});
+    return newName;
   },
 
   importBrowserFile: async function(file, path, state, handle, targetFiles) {
@@ -249,6 +509,8 @@ var TypstVFS = {
         this.putFile(path, txt, 'text', handle || null, file.type, null, targetFiles);
         if (!state.firstTyp && /\.typ$/i.test(path)) state.firstTyp = path;
       }
+      var dirs = path.split('/').slice(0, -1);
+      for (var d = 0; d < dirs.length; d++) state.directories[dirs.slice(0, d + 1).join('/')] = true;
       state.imported++;
       state.paths.push(path);
       return true;
@@ -263,6 +525,7 @@ var TypstVFS = {
       var relPath = prefix ? (prefix + '/' + entry.name) : entry.name;
       if (entry.kind === 'directory') {
         if (entry.name.indexOf('.') !== 0 && entry.name !== 'node_modules') {
+          state.directories[relPath] = true;
           await this.readDirectoryRecursive(entry, relPath, state, targetFiles);
         }
       } else if (entry.kind === 'file') {
@@ -280,7 +543,7 @@ var TypstVFS = {
   },
 
   importFiles: async function(fileList, targetFiles) {
-    var state = { firstTyp: null, imported: 0, paths: [], folderName: '' };
+    var state = { firstTyp: null, imported: 0, paths: [], folderName: '', directories: {} };
     var files = Array.from(fileList || []);
     for (var i = 0; i < files.length; i++) {
       var file = files[i];
@@ -306,6 +569,10 @@ var TypstVFS = {
       nextFiles[this.activeFile] = Object.assign({}, previousFiles[this.activeFile], { handle: null });
     }
     this.files = nextFiles;
+    this.directories = Object.assign({}, state.directories || {});
+    this.registerDirectories(this.activeFile);
+    this._nativeSignatures = {};
+    this._privateSignatures = {};
   },
 
   notifyDirectoryOpened: function(state, label, onLoaded) {
@@ -340,6 +607,8 @@ var TypstVFS = {
         }
         TypstVFS.replaceWorkspaceFiles(state, stagedFiles, previousFiles);
         TypstVFS.directoryHandle = null;
+        TypstVFS.pendingDirectoryHandle = null;
+        TypstVFS.directoryName = state.folderName || 'Uploaded folder';
       } catch (err) {
         console.warn('Folder upload failed:', err);
         showToast('Could not upload folder.');
@@ -360,7 +629,7 @@ var TypstVFS = {
       var state;
       try {
         var dirHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-        state = { firstTyp: null, imported: 0, paths: [], folderName: dirHandle.name };
+        state = { firstTyp: null, imported: 0, paths: [], folderName: dirHandle.name, directories: {} };
         await this.readDirectoryRecursive(dirHandle, '', state, stagedFiles);
       } catch (err) {
         this.directoryHandle = previousDirectoryHandle;
@@ -368,7 +637,8 @@ var TypstVFS = {
         this.openUploadedDirectory(onLoaded);
         return;
       }
-      this.directoryHandle = dirHandle;
+      this.setDirectoryHandle(dirHandle);
+      this.pendingDirectoryHandle = dirHandle;
       this.replaceWorkspaceFiles(state, stagedFiles, previousFiles);
       this.notifyDirectoryOpened(state, 'Opened folder: ' + dirHandle.name, onLoaded);
       return;

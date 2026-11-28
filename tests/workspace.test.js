@@ -7,8 +7,13 @@ import { TypstScopeEvaluator } from '../src/scope.js';
 function resetVfs() {
   TypstVFS.activeFile = 'main.typ';
   TypstVFS.directoryHandle = null;
+  TypstVFS.pendingDirectoryHandle = null;
+  TypstVFS.directoryName = '';
+  TypstVFS.directories = {};
   TypstVFS.files = {};
   TypstVFS._syncedSignatures = {};
+  TypstVFS._nativeSignatures = {};
+  TypstVFS._privateSignatures = {};
   TypstVFS._tempFileSeq = 0;
   TypstVFS.initDefault();
 }
@@ -239,6 +244,104 @@ test('new nested files save through their native parent directory', async () => 
 
   assert.equal(await TypstVFS.saveToNativeHandle('sections/new.typ', 'new content'), true);
   assert.deepEqual(writes, ['new content']);
+});
+
+test('new nested files create every native parent directory', async () => {
+  resetVfs();
+  const directories = {};
+  const writes = [];
+  function directory() {
+    return {
+      async getDirectoryHandle(name, options) {
+        assert.deepEqual(options, { create: true });
+        directories[name] = directories[name] || directory();
+        return directories[name];
+      },
+      async getFileHandle(name, options) {
+        if (!options || options.create !== true) throw Object.assign(new Error('missing'), { name: 'NotFoundError' });
+        assert.deepEqual(options, { create: true });
+        return {
+          async createWritable() {
+            return {
+              async write(content) { writes.push(content); },
+              async close() {},
+            };
+          },
+        };
+      },
+    };
+  }
+  TypstVFS.directoryHandle = directory();
+
+  await TypstVFS.createNativeFile('chapters/01/intro.typ', '= Intro');
+
+  assert.ok(directories.chapters);
+  assert.ok(directories['01']);
+  assert.deepEqual(writes, ['= Intro']);
+  assert.equal(TypstVFS.files['chapters/01/intro.typ'].content, '= Intro');
+  assert.equal(TypstVFS.directories['chapters/01'], true);
+});
+
+test('file creation rolls back when no writable filesystem exists', async () => {
+  resetVfs();
+  await assert.rejects(() => TypstVFS.createNativeFile('nested/file.typ', '= No disk'), /No writable filesystem/);
+  assert.equal(TypstVFS.files['nested/file.typ'], undefined);
+  assert.equal(TypstVFS.directories.nested, undefined);
+});
+
+test('native file creation rejects collisions outside the VFS', async () => {
+  resetVfs();
+  TypstVFS.directoryHandle = {
+    async getDirectoryHandle() { return this; },
+    async getFileHandle() { return { name: 'external.typ' }; },
+  };
+
+  await assert.rejects(() => TypstVFS.createNativeFile('external.typ', '= Replace'), /already exists/);
+  assert.equal(TypstVFS.files['external.typ'], undefined);
+});
+
+test('failed native rename never deletes the original file', async () => {
+  resetVfs();
+  let removals = 0;
+  TypstVFS.files['old.typ'] = { name: 'old.typ', kind: 'text', content: '= Keep' };
+  TypstVFS.directoryHandle = {
+    async getDirectoryHandle() { return this; },
+    async getFileHandle() {
+      return {
+        async createWritable() { throw new Error('disk full'); },
+      };
+    },
+    async removeEntry() { removals++; },
+  };
+
+  await assert.rejects(() => TypstVFS.renameWorkspaceFile('old.typ', 'new.typ'), /disk full/);
+  assert.equal(removals, 0);
+  assert.equal(TypstVFS.files['old.typ'].content, '= Keep');
+  assert.equal(TypstVFS.files['new.typ'], undefined);
+});
+
+test('renaming a file moves its native handle and preserves content', async () => {
+  resetVfs();
+  const moves = [];
+  const handle = {
+    async move(directory, name) { moves.push([directory, name]); },
+  };
+  TypstVFS.files['old.typ'] = { name: 'old.typ', kind: 'text', content: '= Keep', handle };
+  TypstVFS.directoryHandle = {
+    async getDirectoryHandle(name, options) {
+      assert.equal(name, 'chapters');
+      assert.deepEqual(options, { create: true });
+      return { name };
+    },
+  };
+
+  const renamed = await TypstVFS.renameWorkspaceFile('old.typ', 'chapters/new.typ');
+
+  assert.equal(renamed, 'chapters/new.typ');
+  assert.equal(TypstVFS.files['old.typ'], undefined);
+  assert.equal(TypstVFS.files['chapters/new.typ'].content, '= Keep');
+  assert.equal(TypstVFS.files['chapters/new.typ'].handle, handle);
+  assert.deepEqual(moves, [[{ name: 'chapters' }, 'new.typ']]);
 });
 
 test('include targets support quoted, parenthesized, and shorthand paths', () => {

@@ -1650,8 +1650,11 @@ var TypstWasmBridge = {
 
     var errTabBadge = document.getElementById('errorsCountTabBadge');
     if (errTabBadge) {
-      errTabBadge.textContent = allDiags.length > 0 ? String(allDiags.length) : '';
-      errTabBadge.classList.toggle('visible', allDiags.length > 0);
+      var count = errCount > 0 ? errCount : warnCount;
+      errTabBadge.textContent = count > 99 ? '99+' : String(count);
+      errTabBadge.classList.toggle('visible', count > 0);
+      errTabBadge.classList.toggle('warning', errCount === 0 && warnCount > 0);
+      errTabBadge.setAttribute('aria-label', errCount > 0 ? (errCount + ' errors') : (warnCount + ' warnings'));
     }
 
     var footerCompile = document.getElementById('footerCompileInfo');

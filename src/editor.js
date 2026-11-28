@@ -1,4 +1,4 @@
-import { EditorConfig, escapeHtml } from './config.js';
+import { EditorConfig, escapeHtml, showToast } from './config.js';
 import { TypstBidirectionalCursor } from './cursor.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
 import { TypstSyntaxHighlighter } from './highlight.js';
@@ -6,6 +6,8 @@ import { TypstCompletionEngine } from './completion.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 import { createTypstCodeEditor } from './code-editor.js';
+import { createZip } from './zip.js';
+import { mirrorSession, saveSession } from './session-store.js';
 
 function TypstWYSIWYGEditor(opts) {
   this.workspaceEl = opts.workspaceEl;
@@ -60,6 +62,13 @@ function TypstWYSIWYGEditor(opts) {
   this.pageStartOffsets = [0];
 
   this.pendingImageDataUrl = null;
+  this.lastSavedAt = 0;
+  this._sessionSaveTimer = 0;
+  this._autosaveTimer = 0;
+  this._autosaveRunning = false;
+  this._autosaveRunningPromise = null;
+  this._autosaveAgain = false;
+  this._restoring = false;
 }
 
 TypstWYSIWYGEditor.prototype.hasActiveRangeSelection = function() {
@@ -132,8 +141,135 @@ TypstWYSIWYGEditor.prototype.pushUndo = function() {
 
 TypstWYSIWYGEditor.prototype.syncToVFS = function() {
   var entry = TypstVFS.getFile(TypstVFS.activeFile);
-  if (entry) {
-    entry.content = this.rawSource;
+  if (!entry) return false;
+  if (entry.content === this.rawSource) return false;
+  entry.content = this.rawSource;
+  TypstVFS.markFileChanged(entry.name);
+  return true;
+};
+
+TypstWYSIWYGEditor.prototype.setSaveStatus = function(text, state, detail) {
+  var status = document.getElementById('saveStatus');
+  if (!status) return;
+  status.textContent = text;
+  status.dataset.state = state || 'saved';
+  status.title = detail || text;
+};
+
+TypstWYSIWYGEditor.prototype.scheduleSessionSave = function() {
+  if (this._restoring) return;
+  var self = this;
+  mirrorSession(this);
+  clearTimeout(this._sessionSaveTimer);
+  this._sessionSaveTimer = setTimeout(function() {
+    saveSession(self).catch(function(err) {
+      console.warn('Could not persist the workspace session:', err);
+    });
+  }, 120);
+};
+
+TypstWYSIWYGEditor.prototype.flushSessionSave = function() {
+  clearTimeout(this._sessionSaveTimer);
+  return saveSession(this);
+};
+
+TypstWYSIWYGEditor.prototype.scheduleAutosave = function() {
+  if (this._restoring) return;
+  var self = this;
+  this.setSaveStatus('Saving…', 'saving');
+  clearTimeout(this._autosaveTimer);
+  this._autosaveTimer = setTimeout(function() {
+    self.autosaveToFileSystem();
+  }, EditorConfig.timing.autosaveDebounceMs);
+};
+
+TypstWYSIWYGEditor.prototype.autosaveToFileSystem = function() {
+  if (this._restoring) return Promise.resolve();
+  if (this._autosaveRunning) {
+    this._autosaveAgain = true;
+    return this._autosaveRunningPromise || Promise.resolve();
+  }
+  var self = this;
+  this._autosaveRunning = true;
+  this._autosaveRunningPromise = (async function() {
+    self.syncToVFS();
+    try {
+      var result = await TypstVFS.saveDirtyToFileSystem();
+      if (result.failed > 0) {
+        self.setSaveStatus('Save failed', 'error', result.error?.message || String(result.error || 'Some files could not be saved.'));
+      } else if (result.saved > 0 || result.privateSaved) {
+        self.lastSavedAt = Date.now();
+        var time = new Date(self.lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        var location = result.native ? '' : ' in browser';
+        self.setSaveStatus('Last saved' + location + ' ' + time, result.native ? 'saved' : 'local', result.native ? 'Saved to the connected folder' : 'Saved to private browser storage; open a folder to sync to disk');
+      }
+      await self.flushSessionSave();
+      return result;
+    } catch (err) {
+      console.warn('Autosave failed:', err);
+      self.setSaveStatus('Save failed', 'error', err.message || String(err));
+      return null;
+    } finally {
+      self._autosaveRunning = false;
+      self._autosaveRunningPromise = null;
+      if (self._autosaveAgain) {
+        self._autosaveAgain = false;
+        self.scheduleAutosave();
+      }
+    }
+  })();
+  return this._autosaveRunningPromise;
+};
+
+TypstWYSIWYGEditor.prototype.flushAutosave = async function() {
+  clearTimeout(this._autosaveTimer);
+  await this.autosaveToFileSystem();
+};
+
+TypstWYSIWYGEditor.prototype.saveDocumentZip = async function() {
+  this.syncToVFS();
+  var sourceName = TypstVFS.normalizePath(TypstVFS.activeFile || EditorConfig.files.defaultMain);
+  if (!/\.typ$/i.test(sourceName)) {
+    this.setSaveStatus('Open a .typ file to save ZIP', 'error');
+    showToast('Open a .typ file before saving a ZIP.');
+    return;
+  }
+  var zipName = sourceName.replace(/\.typ$/i, '') + '.zip';
+  this.setSaveStatus('Saving ZIP…', 'saving');
+  try {
+    var bytes = await createZip([{ name: sourceName, data: this.rawSource }]);
+    var savedNative = false;
+    try {
+      savedNative = await TypstVFS.saveZipToNative(zipName, bytes);
+    } catch (err) {
+      console.warn('Native ZIP save failed; choosing another location:', err);
+    }
+    if (!savedNative && typeof window.showSaveFilePicker === 'function') {
+      var handle = await window.showSaveFilePicker({
+        suggestedName: zipName.split('/').pop(),
+        types: [{ description: 'Typst ZIP', accept: { 'application/zip': ['.zip'] } }]
+      });
+      var writable = await handle.createWritable();
+      await writable.write(bytes);
+      await writable.close();
+      savedNative = true;
+    }
+    if (!savedNative) {
+      this.downloadBlob(new Blob([bytes], { type: 'application/zip' }), zipName.split('/').pop());
+    }
+    this.lastSavedAt = Date.now();
+    var time = new Date(this.lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    this.setSaveStatus('Last saved ZIP ' + time, 'saved');
+    showToast('Saved ' + zipName);
+    await this.flushSessionSave();
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      this.setSaveStatus('ZIP save cancelled', 'local');
+      return;
+    }
+    console.warn('ZIP save failed:', err);
+    this.setSaveStatus('ZIP save failed', 'error', err.message || String(err));
+    showToast('Could not save ZIP: ' + (err.message || err));
   }
 };
 
@@ -207,6 +343,7 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
 
   this.render(true);
   this.updateResponsiveScale();
+  this.scheduleSessionSave();
 };
 
 TypstWYSIWYGEditor.prototype.toggleSvgViewMode = function(forceVal) {
@@ -235,12 +372,13 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateSourceModeEditor = function() {
         self.updateToolbarActiveStates();
         self.updateFooterStats();
         self.updateDebugInspector();
+        self.scheduleSessionSave();
       },
       onSetHeadingLevel: function(lvl) {
         self.applyHeadingLevel(lvl);
       },
       onSave: function() {
-        self.executeAction('save-typ');
+        self.executeAction('save-zip');
       },
     });
   }
@@ -383,6 +521,14 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
 TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlineCm) {
   var container = this.contentEl;
   var prevBlocks = this._renderedBlocks || [];
+  var syncIncludePreviewTarget = function(domEl, cmConfig) {
+    if (!cmConfig || cmConfig.includePath === undefined) return;
+    var preview = domEl.querySelector('.typ-wasm-live-preview');
+    if (!preview) return;
+    preview.setAttribute('data-include-file', cmConfig.includePath);
+    preview.setAttribute('aria-label', 'Open included file: ' + cmConfig.includePath);
+    preview.setAttribute('title', 'Open included file: ' + cmConfig.includePath);
+  };
   // Focus state must be captured before any innerHTML replacement silently blurs
   // a mounted inline CM.
   var activeCmHadFocus = Boolean(
@@ -408,6 +554,7 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
                   prevNode.innerHTML = blk.cmConfig.previewHtml;
                 }
               }
+              syncIncludePreviewTarget(domEl, blk.cmConfig);
             }
           } else if (!prevBlocks[k] || prevBlocks[k].html !== blk.html || domEl._pbDirty) {
             domEl.innerHTML = blk.html;
@@ -451,6 +598,7 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
           pv.innerHTML = block.cmConfig.previewHtml;
         }
       }
+      syncIncludePreviewTarget(childEl, block.cmConfig);
     }
 
     if (!childEl) {
@@ -487,7 +635,9 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
 
 TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   var self = this;
-  this.syncToVFS();
+  var sourceChanged = this.syncToVFS();
+  if (sourceChanged) this.scheduleAutosave();
+  this.scheduleSessionSave();
   this.applyPageDimensionsFromConfig();
 
   var activeHeads = this.cursors.map(function(c) { return c.head; });
@@ -926,10 +1076,17 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         }
       }
       var wbTyping = n.incomplete && this.isCodeBlockFocused(n.callStart, n.end);
+      var wbIncludeData = n.includePath
+        ? ' data-include-file="' + escapeHtml(n.includePath) + '" aria-label="Open included file: ' + escapeHtml(n.includePath) + '" title="Open included file: ' + escapeHtml(n.includePath) + '"'
+        : '';
       if (wbDeepFocused) {
+        var wbPreviewOpen = n.includePath
+          ? '<button type="button" class="typ-wasm-live-preview typ-include-result"' + wbIncludeData
+          : '<div class="typ-wasm-live-preview"';
+        var wbPreviewClose = n.includePath ? '</button>' : '</div>';
         html =
           '<div class="typ-wasm-block-editor">' +
-            '<div class="typ-wasm-live-preview" data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + wbSvgHtml + '</div>' +
+            wbPreviewOpen + ' data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + wbSvgHtml + wbPreviewClose +
             this.renderCodeEditorBox(n.callStart, n.end, '#', true, scope) +
           '</div>';
         cmConfig = {
@@ -937,25 +1094,29 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
           start: n.callStart,
           end: n.end,
           previewHtml: wbSvgHtml,
+          includePath: n.includePath,
         };
       } else if (wbTyping) {
         html = this.renderCodeEditorBox(n.callStart, n.end, '#', false, scope);
       } else {
-        var wbIncludeAttr = n.includePath
-          ? ' data-include-file="' + escapeHtml(n.includePath) + '" title="Open included file: ' + escapeHtml(n.includePath) + '"'
-          : ' title="Click to edit #' + escapeHtml(n.fnName) + '"';
-        var wbIncludeLabel = n.includePath
-          ? '<span class="typ-include-label">#include ' + escapeHtml(n.includePath) + '</span>'
+        var wbIncludeChip = n.includePath
+          ? '<span class="code-chip typ-include-chip" data-seg-start="' + n.callStart + '" data-seg-end="' + n.headerEnd + '" data-seg-kind="pill" title="Click to edit include path">' +
+              TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.headerEnd), n.callStart, 'chip-inner', scope) +
+            '</span>'
           : '';
-        var wbOpenTag = n.includePath
-          ? '<button type="button" class="typ-wasm-block-render typ-include-block"'
+        var wbRenderAttrs = n.includePath
+          ? wbIncludeData
+          : ' title="Click to edit #' + escapeHtml(n.fnName) + '" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1 + n.fnName.length) + '"';
+        var wbRenderOpen = n.includePath
+          ? '<button type="button" class="typ-wasm-block-render typ-include-result"'
           : '<div class="typ-wasm-block-render"';
-        var wbCloseTag = n.includePath ? '</button>' : '</div>';
+        var wbRenderClose = n.includePath ? '</button>' : '</div>';
         html =
-          '<div class="vline typ-wasm-block-vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-            wbOpenTag + ' data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1 + n.fnName.length) + '"' + wbIncludeAttr + '>' +
-              wbIncludeLabel + wbSvgHtml +
-            wbCloseTag +
+          '<div class="vline typ-wasm-block-vline' + (n.includePath ? ' typ-include-block' : '') + '" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
+            wbIncludeChip +
+            wbRenderOpen + wbRenderAttrs + '>' +
+              wbSvgHtml +
+            wbRenderClose +
           '</div>';
       }
     } else if (n.type === 'codeblock') {

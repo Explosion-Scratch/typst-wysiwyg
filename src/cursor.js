@@ -44,6 +44,12 @@ TypstBidirectionalCursor.prototype.rebuildIndex = function() {
     for (var c = el.firstChild; c; c = c.nextSibling) {
       if (c.nodeType === 1) {
         if (c.hasAttribute('data-seg-start')) {
+          // Index the include chip's source-mapped children instead of its wrapper
+          // so carets and hit testing land on the actual quoted path.
+          if (c.classList && c.classList.contains('typ-include-chip')) {
+            walk(c);
+            continue;
+          }
           var s = parseInt(c.getAttribute('data-seg-start'), 10);
           var e = parseInt(c.getAttribute('data-seg-end'), 10);
           var kind = c.getAttribute('data-seg-kind') || 'run';

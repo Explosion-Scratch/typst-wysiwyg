@@ -7,6 +7,8 @@ import { TypstWasmBridge } from './wasm-bridge.js';
 import './editor-input.js';
 import './editor-sidebar.js';
 import { initModeSwitch } from './mode-switch.js';
+import { mirrorSession, restoreSession } from './session-store.js';
+import { initSidebarMenus } from './sidebar-menu.js';
 import './styles.css';
 
 var editor = new TypstWYSIWYGEditor({
@@ -20,11 +22,30 @@ var editor = new TypstWYSIWYGEditor({
   sourceModeContainer: document.getElementById('sourceModeContainer')
 });
 
+editor._restoring = true;
+await restoreSession(editor);
+
+var restoredMode = editor.viewMode;
+editor.viewMode = 'wysiwyg';
+editor.setViewMode(restoredMode);
 editor.bindEditorEvents();
 editor.render();
 editor.updateResponsiveScale();
+editor._restoring = false;
+editor.scheduleAutosave();
+if (editor.lastSavedAt) {
+  var savedTime = new Date(editor.lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  editor.setSaveStatus('Last saved ' + savedTime, TypstVFS.directoryHandle ? 'saved' : 'local');
+}
+requestAnimationFrame(function() {
+  if (editor.workspaceEl) editor.workspaceEl.scrollTop = editor._restoreScrollTop || 0;
+  if (restoredMode === 'source' && editor._sourceCm && editor._sourceCm.view) {
+    editor._sourceCm.view.scrollDOM.scrollTop = editor._restoreSourceScrollTop || 0;
+  }
+});
 
 initModeSwitch();
+initSidebarMenus();
 
 TypstCompletionEngine.onAsyncUpdate = function(allowAutoOpen) {
   editor.updateLspPopup(false, Boolean(allowAutoOpen));
@@ -41,6 +62,9 @@ TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.updateSidebarPanes();
 };
 TypstWasmBridge.init(function() {
+  TypstVFS._syncedSignatures = {};
+  TypstWasmBridge.invalidateSnippetCache();
+  TypstWasmBridge.invalidateDocumentCache();
   TypstCompletionEngine.bootstrapFromWasm(TypstWasmBridge.compilerVersion);
   editor.render(false);
 });
@@ -60,6 +84,34 @@ if (document.fonts && document.fonts.ready) {
 
 window.addEventListener('resize', function() {
   editor.updateResponsiveScale();
+  editor.scheduleSessionSave();
+});
+
+document.addEventListener('keydown', function(event) {
+  if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 's') {
+    event.preventDefault();
+    event.stopPropagation();
+    editor.saveDocumentZip();
+  }
+}, true);
+
+var scrollSaveTimer = 0;
+function queueScrollSessionSave() {
+  clearTimeout(scrollSaveTimer);
+  scrollSaveTimer = setTimeout(function() { editor.scheduleSessionSave(); }, 150);
+}
+if (editor.workspaceEl) editor.workspaceEl.addEventListener('scroll', queueScrollSessionSave, { passive: true });
+document.addEventListener('pointerup', function() { editor.scheduleSessionSave(); }, { passive: true });
+document.addEventListener('keyup', function() { editor.scheduleSessionSave(); }, { passive: true });
+window.addEventListener('pagehide', function() {
+  mirrorSession(editor);
+  editor.flushSessionSave();
+});
+document.addEventListener('visibilitychange', function() {
+  if (document.visibilityState !== 'hidden') return;
+  mirrorSession(editor);
+  editor.flushSessionSave();
+  editor.autosaveToFileSystem();
 });
 
 if (typeof ResizeObserver !== 'undefined') {
@@ -318,6 +370,18 @@ document.querySelector('.sidebar-tabs').addEventListener('click', function(e) {
   editor.openSidebarTab(tabName);
 });
 
+document.querySelector('.sidebar-tabs').addEventListener('keydown', function(e) {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  var tabs = Array.from(document.querySelectorAll('.sidebar-tab'));
+  var current = tabs.indexOf(document.activeElement);
+  if (current < 0) return;
+  e.preventDefault();
+  var next = e.key === 'Home' ? 0 : e.key === 'End' ? tabs.length - 1 :
+    (current + (e.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+  editor.openSidebarTab(tabs[next].getAttribute('data-side-tab'));
+  tabs[next].focus();
+});
+
 // Sidebar Page Thumbnails: Cmd+Select / Shift+Select multi-page export + Click-to-jump
 document.getElementById('sidePane-thumbs').addEventListener('click', function(e) {
   var exportBtn = e.target.closest ? e.target.closest('[data-export-selected]') : null;
@@ -377,12 +441,6 @@ document.getElementById('sidePane-thumbs').addEventListener('click', function(e)
 
 // Sidebar Outline Jump + Quick File Switch / New .typ File Creation
 document.getElementById('sidePane-outline').addEventListener('click', function(e) {
-  var newBtn = e.target.closest ? e.target.closest('#btnOutlineNewFile') : null;
-  if (newBtn) {
-    e.stopPropagation();
-    editor.promptNewFileModal();
-    return;
-  }
   var switchPill = e.target.closest ? e.target.closest('[data-vfs-switch]') : null;
   if (switchPill) {
     editor.switchToFile(switchPill.getAttribute('data-vfs-switch'));
@@ -406,13 +464,27 @@ document.getElementById('sidePane-errors').addEventListener('click', function(e)
 
 // Workspace File Tree Switch & Download
 document.getElementById('fileTreeList').addEventListener('click', function(e) {
+  var menuTrigger = e.target.closest ? e.target.closest('[data-file-menu]') : null;
+  if (menuTrigger) {
+    e.stopPropagation();
+    return;
+  }
+  var renameBtn = e.target.closest ? e.target.closest('[data-vfs-rename]') : null;
+  if (renameBtn) {
+    e.stopPropagation();
+    editor.renameWorkspaceFile(renameBtn.getAttribute('data-vfs-rename'));
+    return;
+  }
   var dlBtn = e.target.closest ? e.target.closest('[data-vfs-download]') : null;
   if (dlBtn) {
     e.stopPropagation();
     var dlName = dlBtn.getAttribute('data-vfs-download');
-    var entry = TypstVFS.getFile(dlName);
+    var entry = TypstVFS.getFile(dlName, null, false);
     if (entry) {
-      editor.downloadBlob(new Blob([entry.content], { type: 'text/plain;charset=utf-8' }), entry.name);
+      var payload = entry.kind === 'image' ? (entry.bytes || TypstVFS.dataUrlToBytes(entry.content) || entry.content) : entry.content;
+      editor.downloadBlob(new Blob([payload], { type: entry.mime || 'application/octet-stream' }), entry.name.split('/').pop());
+      var menu = dlBtn.closest ? dlBtn.closest('.side-popover') : null;
+      if (menu && menu.matches(':popover-open')) menu.hidePopover();
     }
     return;
   }
@@ -454,6 +526,8 @@ document.getElementById('btnSideUploadFile').addEventListener('click', function(
         editor.render(false, { forceCompile: true });
         editor.updateSidebarPanes();
       }
+      editor.scheduleAutosave();
+      editor.scheduleSessionSave();
       showToast(state.imported ? 'Uploaded ' + state.imported + ' file(s)' : 'No readable files selected');
     } catch (err) {
       console.warn('File upload failed:', err);
@@ -463,25 +537,29 @@ document.getElementById('btnSideUploadFile').addEventListener('click', function(
   up.click();
 });
 
-document.getElementById('btnSideNewFile').addEventListener('click', function() {
-  editor.promptNewFileModal();
+document.addEventListener('click', function(e) {
+  var newEntry = e.target.closest ? e.target.closest('[data-new-entry]') : null;
+  if (newEntry) editor.promptNewEntryModal(newEntry.getAttribute('data-new-entry'));
 });
+
+function confirmNewEntry() {
+  var modal = document.getElementById('newFileModal');
+  var inp = document.getElementById('newFileNameInput');
+  var kind = modal && modal.dataset.entryKind === 'folder' ? 'folder' : 'file';
+  modal.classList.remove('open');
+  if (kind === 'folder') editor.createNewWorkspaceFolder(inp ? inp.value : '');
+  else editor.createNewWorkspaceFile(inp ? inp.value : '');
+}
 
 // New File Modal Events
 document.getElementById('btnCancelNewFile').addEventListener('click', function() {
   document.getElementById('newFileModal').classList.remove('open');
 });
-document.getElementById('btnConfirmNewFile').addEventListener('click', function() {
-  var inp = document.getElementById('newFileNameInput');
-  document.getElementById('newFileModal').classList.remove('open');
-  editor.createNewWorkspaceFile(inp ? inp.value : '');
-});
+document.getElementById('btnConfirmNewFile').addEventListener('click', confirmNewEntry);
 document.getElementById('newFileNameInput').addEventListener('keydown', function(e) {
   if (e.key === 'Enter') {
     e.preventDefault();
-    var inp = document.getElementById('newFileNameInput');
-    document.getElementById('newFileModal').classList.remove('open');
-    editor.createNewWorkspaceFile(inp ? inp.value : '');
+    confirmNewEntry();
   } else if (e.key === 'Escape') {
     document.getElementById('newFileModal').classList.remove('open');
   }

@@ -40,7 +40,8 @@ var EditorConfig = {
     snippetBatchMs: 16,
     lspSyncDebounceMs: 120,
     lspReadyTimeoutMs: 60000,
-    lspRequestTimeoutMs: 15000
+    lspRequestTimeoutMs: 15000,
+    autosaveDebounceMs: 800
   },
   hitTest: {
     verticalWeight: 14,

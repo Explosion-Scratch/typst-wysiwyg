@@ -4,6 +4,8 @@ import { TypstUniverseRegistry } from './universe.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
+import { saveDirectoryHandle } from './session-store.js';
+import { icon } from './icons.js';
 
 TypstWYSIWYGEditor.prototype.promptImagePasteUpload = function(fileOrBlob) {
   var self = this;
@@ -42,11 +44,18 @@ TypstWYSIWYGEditor.prototype.confirmImagePasteUpload = function() {
   }
 };
 
-TypstWYSIWYGEditor.prototype.promptNewFileModal = function() {
+TypstWYSIWYGEditor.prototype.promptNewEntryModal = function(kind) {
   var modal = document.getElementById('newFileModal');
   var input = document.getElementById('newFileNameInput');
   if (!modal || !input) return;
-  input.value = EditorConfig.files.defaultNewSectionPrefix + Object.keys(TypstVFS.files).length + EditorConfig.files.defaultNewSectionExt;
+  var isFolder = kind === 'folder';
+  document.getElementById('newFileModalTitle').textContent = isFolder ? 'New Folder' : 'New File';
+  document.getElementById('newFileModalHint').textContent = isFolder
+    ? 'Use / to create nested folders.'
+    : 'Use / to create the folder path, for example chapters/01/intro.typ.';
+  input.placeholder = isFolder ? 'chapters/01' : 'chapters/01/intro.typ';
+  input.value = isFolder ? '' : (EditorConfig.files.defaultNewSectionPrefix + Object.keys(TypstVFS.files).length + EditorConfig.files.defaultNewSectionExt);
+  modal.dataset.entryKind = isFolder ? 'folder' : 'file';
   modal.classList.add('open');
   setTimeout(function() {
     input.focus();
@@ -54,26 +63,119 @@ TypstWYSIWYGEditor.prototype.promptNewFileModal = function() {
   }, EditorConfig.overlays.modalFocusDelayMs);
 };
 
-TypstWYSIWYGEditor.prototype.createNewWorkspaceFile = function(rawName) {
+TypstWYSIWYGEditor.prototype.promptNewFileModal = function() {
+  this.promptNewEntryModal('file');
+};
+
+TypstWYSIWYGEditor.prototype.createNewWorkspaceFile = async function(rawName) {
   var clean = TypstVFS.normalizePath(rawName);
   if (!clean) return;
-  if (clean.indexOf('.') === -1) {
-    clean += EditorConfig.files.defaultNewSectionExt;
-  }
+  if (clean.split('/').pop().indexOf('.') === -1) clean += EditorConfig.files.defaultNewSectionExt;
   if (!TypstVFS.files[clean]) {
     var content = /\.typ$/i.test(clean) ? EditorDefaults.snippets.newSectionContent : '';
-    TypstVFS.putFile(clean, content, 'text');
+    try {
+      await TypstVFS.createNativeFile(clean, content);
+      if (TypstVFS.directoryHandle) await saveDirectoryHandle(TypstVFS.directoryHandle);
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        showToast('Choose a folder to create the file.');
+        return;
+      }
+      console.warn('Could not create the file:', err);
+      showToast('Could not create ' + clean + ': ' + (err.message || err));
+      return;
+    }
   }
   this.switchToFile(clean);
   TypstCompletionEngine.syncAllWorkspaceFiles().catch(function() {});
+  this.scheduleAutosave();
+  this.scheduleSessionSave();
   showToast('Created ' + clean);
+};
+
+TypstWYSIWYGEditor.prototype.createNewWorkspaceFolder = async function(rawName) {
+  var clean = TypstVFS.normalizePath(rawName);
+  if (!clean) return;
+  try {
+    await TypstVFS.createNativeFolder(clean);
+    if (TypstVFS.directoryHandle) await saveDirectoryHandle(TypstVFS.directoryHandle);
+  } catch (err) {
+    if (err && err.name === 'AbortError') {
+      showToast('Choose a folder to create the new folder.');
+      return;
+    }
+    console.warn('Could not create the folder:', err);
+    showToast('Could not create ' + clean + ': ' + (err.message || err));
+    return;
+  }
+  this.openSidebarTab('files');
+  this.updateSidebarPanes();
+  this.scheduleSessionSave();
+  showToast('Created ' + clean);
+};
+
+TypstWYSIWYGEditor.prototype.renameWorkspaceFile = async function(oldName) {
+  var newName = window.prompt('Rename file', oldName);
+  if (newName === null) return;
+  var clean = TypstVFS.normalizePath(newName);
+  if (!clean || clean === oldName) return;
+  var oldBase = oldName.split('/').pop();
+  var extension = (oldBase.match(/\.[^.]+$/) || ['.typ'])[0];
+  if (clean.split('/').pop().indexOf('.') === -1) clean += extension;
+  try {
+    var renamed = await TypstVFS.renameWorkspaceFile(oldName, clean);
+    var oldPattern = oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    var pathPattern = new RegExp('(["\\\'])' + oldPattern + '(["\\\'])', 'g');
+    Object.keys(TypstVFS.files).forEach(function(name) {
+      var entry = TypstVFS.files[name];
+      if (entry.kind === 'text' && name !== TypstVFS.activeFile) {
+        entry.content = entry.content.replace(pathPattern, function(match, openQuote, closeQuote) {
+          return openQuote + renamed + closeQuote;
+        });
+        TypstVFS.markFileChanged(name);
+      }
+    });
+    if (TypstVFS.activeFile === oldName) {
+      this.rawSource = this.rawSource.replace(pathPattern, function(match, openQuote, closeQuote) {
+        return openQuote + renamed + closeQuote;
+      });
+      TypstVFS.activeFile = renamed;
+      var labelEl = document.getElementById('activeFileNameLabel');
+      if (labelEl) labelEl.textContent = '/ ' + renamed;
+      if (this._sourceCm) {
+        this._sourceCm.destroy();
+        this._sourceCm = null;
+      }
+      this.render();
+    } else {
+      this.render(false, { forceCompile: true });
+    }
+    TypstWasmBridge.invalidateSnippetCache();
+    TypstWasmBridge.invalidateDocumentCache();
+    TypstCompletionEngine.syncAllWorkspaceFiles().catch(function() {});
+    this.updateSidebarPanes();
+    this.scheduleAutosave();
+    this.scheduleSessionSave();
+    showToast('Renamed to ' + renamed);
+  } catch (err) {
+    console.warn('Rename failed:', err);
+    showToast('Could not rename: ' + (err.message || err));
+  }
 };
 
 TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   var fObj = TypstVFS.getFile(fileName);
   if (!fObj || fObj.kind !== 'text') return;
-  if (!opts || !opts.skipSync) this.syncToVFS();
+  if (!opts || !opts.skipSync) {
+    this.syncToVFS();
+    this.flushAutosave();
+  }
+  this.scheduleSessionSave();
   this.destroyActiveInlineCm();
+  if (this._sourceCm) {
+    this._sourceCm.destroy();
+    this._sourceCm = null;
+  }
   TypstVFS.activeFile = fObj.name;
   var labelEl = document.getElementById('activeFileNameLabel');
   if (labelEl) labelEl.textContent = '/ ' + fObj.name;
@@ -85,25 +187,26 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   this._lastSvgPageSvgs = [];
   this._lastThumbsSig = null;
   TypstWasmBridge.resetForFileSwitch();
-  if (this.viewMode === 'source' && this._sourceCm) {
-    this._sourceCm.setFileUri(fObj.name);
-    this._sourceCm.setValue(this.rawSource, 0, 0);
-  }
   this.render(false);
   this.updateSidebarPanes();
+  this.scheduleSessionSave();
 };
 
-TypstWYSIWYGEditor.prototype.openSidebarTab = function(tabName) {
-  this.toggleSidebar(true);
+TypstWYSIWYGEditor.prototype.openSidebarTab = function(tabName, forceOpen) {
+  if (forceOpen !== false) this.toggleSidebar(true);
   var tabs = document.querySelectorAll('.sidebar-tab');
   var panes = document.querySelectorAll('.sidebar-pane');
   for (var i = 0; i < tabs.length; i++) {
-    tabs[i].classList.toggle('active', tabs[i].getAttribute('data-side-tab') === tabName);
+    var selected = tabs[i].getAttribute('data-side-tab') === tabName;
+    tabs[i].classList.toggle('active', selected);
+    tabs[i].setAttribute('aria-selected', selected ? 'true' : 'false');
+    tabs[i].tabIndex = selected ? 0 : -1;
   }
   for (var j = 0; j < panes.length; j++) {
     panes[j].classList.toggle('active', panes[j].id === 'sidePane-' + tabName);
   }
   this.updateSidebarPanes();
+  this.scheduleSessionSave();
 };
 
 TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
@@ -117,6 +220,7 @@ TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
   }
   this.updateResponsiveScale();
   this.updateSidebarPanes();
+  this.scheduleSessionSave();
 };
 TypstWYSIWYGEditor.prototype.jumpToSourceLocation = function(offset, fileName) {
   if (fileName && fileName !== TypstVFS.activeFile && TypstVFS.getFile(fileName)) {
@@ -263,43 +367,51 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
     this.updateThumbSelectionUi();
   }
 
-  // 2. Document Outline + Quick File Switch / New .typ File
+  // 2. Animated document outline and quick file switch
   var outlinePane = document.getElementById('sidePane-outline');
   if (outlinePane && this.lastCompile) {
     var fKeys = Object.keys(TypstVFS.files).filter(function(k) { return TypstVFS.files[k].kind === 'text'; });
-    var filesHeaderHtml =
-      '<div class="side-section-header">' +
-        '<span>Documents</span>' +
-        '<button type="button" class="side-btn" id="btnOutlineNewFile" title="New Typst File">+ New .typ</button>' +
-      '</div>' +
-      '<div class="outline-files-strip">';
-    for (var fk = 0; fk < fKeys.length; fk++) {
-      var fnKey = fKeys[fk];
-      filesHeaderHtml +=
-        '<button type="button" class="outline-file-pill' + (fnKey === TypstVFS.activeFile ? ' active' : '') + '" data-vfs-switch="' + escapeHtml(fnKey) + '">' +
-          escapeHtml(fnKey) +
-        '</button>';
-    }
-    filesHeaderHtml += '</div><div class="side-section-header" style="margin-top:6px;"><span>Structure</span></div>';
     var items = this.lastCompile.outline || [];
-    var oHtml = filesHeaderHtml;
-    if (items.length === 0) {
-      oHtml += '<div class="side-empty">No headings or blocks</div>';
-    } else {
-      for (var i = 0; i < items.length; i++) {
-        var it = items[i];
-        var cls = it.kind === 'heading'
-          ? ('outline-lvl-' + Math.min(3, it.level || 1))
-          : ('outline-kind-' + it.kind);
-        var badge = it.kind === 'heading' ? ('H' + it.level) : it.kind.slice(0, 3).toUpperCase();
-        oHtml +=
-          '<div class="outline-item ' + cls + '" data-outline-offset="' + it.offset + '">' +
-            '<span class="outline-badge">' + badge + '</span>' +
-            '<span class="outline-title">' + escapeHtml(it.title) + '</span>' +
-          '</div>';
+    var outlineSignature = TypstVFS.activeFile + '|' + fKeys.join('|') + '|' + items.map(function(it) {
+      return [it.kind, it.level, it.offset, it.title].join(':');
+    }).join('|');
+    if (this._outlineSignature !== outlineSignature) {
+      this._outlineSignature = outlineSignature;
+      var oHtml = '<div class="side-section-header"><span>Documents</span></div><div class="outline-files-strip">';
+      for (var fk = 0; fk < fKeys.length; fk++) {
+        var fnKey = fKeys[fk];
+        oHtml += '<button type="button" class="outline-file-pill' + (fnKey === TypstVFS.activeFile ? ' active' : '') + '" data-vfs-switch="' + escapeHtml(fnKey) + '">' +
+          icon('file') + '<span>' + escapeHtml(fnKey) + '</span></button>';
       }
+      oHtml += '</div><div class="side-section-header outline-structure-title"><span>Structure</span></div>';
+      if (items.length === 0) {
+        oHtml += '<div class="side-empty">No headings or blocks</div>';
+      } else {
+        for (var i = 0; i < items.length; i++) {
+          var it = items[i];
+          var cls = it.kind === 'heading' ? ('outline-lvl-' + Math.min(3, it.level || 1)) : ('outline-kind-' + it.kind);
+          var badge = it.kind === 'heading' ? ('H' + it.level) : it.kind.slice(0, 3).toUpperCase();
+          oHtml += '<button type="button" class="outline-item ' + cls + '" data-outline-offset="' + it.offset + '" style="--outline-index:' + Math.min(i, 10) + '">' +
+            '<span class="outline-badge">' + badge + '</span>' +
+            '<span class="outline-title">' + escapeHtml(it.title) + '</span></button>';
+        }
+      }
+      outlinePane.innerHTML = oHtml;
     }
-    outlinePane.innerHTML = oHtml;
+    var outlineItems = outlinePane.querySelectorAll('[data-outline-offset]');
+    var activeOutlineIndex = -1;
+    var head = this.cursors[0] ? this.cursors[0].head : 0;
+    for (var oi = 0; oi < outlineItems.length; oi++) {
+      var itemOffset = parseInt(outlineItems[oi].getAttribute('data-outline-offset'), 10);
+      if (itemOffset <= head) {
+        activeOutlineIndex = oi;
+      } else break;
+    }
+    for (var aj = 0; aj < outlineItems.length; aj++) {
+      var isActive = aj === activeOutlineIndex;
+      outlineItems[aj].classList.toggle('active', isActive);
+      outlineItems[aj].setAttribute('aria-current', isActive ? 'true' : 'false');
+    }
   }
 
   // 3. Errors & Warnings Panel
@@ -307,13 +419,13 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
   if (errHost) {
     var allDiags = TypstWasmBridge.getAllDiagnostics();
     if (allDiags.length === 0) {
-      errHost.innerHTML = '<div class="side-empty-ok">✓ No errors or warnings</div>';
+      errHost.innerHTML = '<div class="side-empty-ok">' + icon('check') + 'No errors or warnings</div>';
     } else {
       errHost.innerHTML = allDiags.map(function(d) {
         var sev = d.severity === 'warning' ? 'warning' : 'error';
         var locStr = (d.file || TypstVFS.activeFile) + ' · Ln ' + ((d.line || 0) + 1) + ', Col ' + ((d.character || 0) + 1);
         return (
-          '<div class="err-panel-card ' + sev + '" data-err-jump-offset="' + (d.offset || 0) + '" data-err-jump-file="' + escapeHtml(d.file || TypstVFS.activeFile) + '">' +
+          '<div class="err-panel-card ' + sev + '" data-severity="' + sev + '" data-err-jump-offset="' + (d.offset || 0) + '" data-err-jump-file="' + escapeHtml(d.file || TypstVFS.activeFile) + '">' +
             '<div class="err-panel-meta">' +
               '<span class="err-sev-pill ' + sev + '">' + sev.toUpperCase() + '</span>' +
               '<span class="err-loc">' + escapeHtml(locStr) + '</span>' +
@@ -326,25 +438,66 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
     }
   }
 
-  // 4. Workspace File Tree Tab
+  // 4. Hierarchical workspace file tree with per-file actions
   var fileListEl = document.getElementById('fileTreeList');
   if (fileListEl) {
-    var fNames = Object.keys(TypstVFS.files);
-    var fHtml = '';
-    var svgDocIcon = '<svg class="file-icon-svg" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>';
-    var svgImgIcon = '<svg class="file-icon-svg" viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>';
-    var svgDlIcon = '<svg viewBox="0 0 24 24" width="12" height="12" stroke="currentColor" stroke-width="2" fill="none"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>';
-    for (var f = 0; f < fNames.length; f++) {
-      var fn = fNames[f];
-      var fObj = TypstVFS.files[fn];
-      var isAct = fn === TypstVFS.activeFile;
-      fHtml +=
-        '<div class="file-row' + (isAct ? ' active' : '') + '" data-vfs-file="' + escapeHtml(fn) + '">' +
-          '<span class="file-row-name">' + (fObj.kind === 'image' ? svgImgIcon : svgDocIcon) + '<span>' + escapeHtml(fn) + '</span></span>' +
-          '<button type="button" class="side-btn icon-only-btn" data-vfs-download="' + escapeHtml(fn) + '" title="Download file">' + svgDlIcon + '</button>' +
-        '</div>';
+    var fileTreeSignature = TypstVFS.activeFile + '|' + Object.keys(TypstVFS.directories || {}).sort().join('|') + '|' + Object.keys(TypstVFS.files).sort().join('|');
+    if (this._fileTreeSignature === fileTreeSignature) {
+      var currentRows = fileListEl.querySelectorAll('[data-vfs-file]');
+      for (var cr = 0; cr < currentRows.length; cr++) {
+        currentRows[cr].classList.toggle('active', currentRows[cr].getAttribute('data-vfs-file') === TypstVFS.activeFile);
+      }
+    } else {
+    this._fileTreeSignature = fileTreeSignature;
+    var root = { dirs: {}, files: [] };
+    function ensureNode(path) {
+      var node = root;
+      if (!path) return node;
+      var parts = path.split('/');
+      for (var i = 0; i < parts.length; i++) {
+        if (!node.dirs[parts[i]]) node.dirs[parts[i]] = { dirs: {}, files: [] };
+        node = node.dirs[parts[i]];
+      }
+      return node;
     }
-    fileListEl.innerHTML = fHtml;
+    Object.keys(TypstVFS.directories || {}).forEach(function(dir) {
+      if (dir) ensureNode(dir);
+    });
+    Object.keys(TypstVFS.files).forEach(function(path) {
+      var parts = path.split('/');
+      var fileName = parts.pop();
+      ensureNode(parts.join('/')).files.push({ name: fileName, path: path, entry: TypstVFS.files[path] });
+    });
+    var menuSeq = 0;
+    function renderTree(node, depth) {
+      var html = '';
+      var dirNames = Object.keys(node.dirs).sort();
+      for (var d = 0; d < dirNames.length; d++) {
+        var dirName = dirNames[d];
+        html += '<div class="file-tree-folder" style="--tree-depth:' + depth + '">' + icon('folder') + '<span>' + escapeHtml(dirName) + '</span></div>';
+        html += renderTree(node.dirs[dirName], depth + 1);
+      }
+      node.files.sort(function(a, b) { return a.name.localeCompare(b.name); });
+      for (var f = 0; f < node.files.length; f++) {
+        var item = node.files[f];
+        var isAct = item.path === TypstVFS.activeFile;
+        var menuId = 'fileMenu-' + (++menuSeq);
+        var triggerId = menuId + '-trigger';
+        html += '<div class="file-row' + (isAct ? ' active' : '') + '" data-vfs-file="' + escapeHtml(item.path) + '" style="--tree-depth:' + depth + '">' +
+          '<span class="file-row-name">' + icon(item.entry.kind === 'image' ? 'image' : 'file') + '<span title="' + escapeHtml(item.path) + '">' + escapeHtml(item.name) + '</span></span>' +
+          '<button type="button" class="side-icon-btn file-menu-trigger" id="' + triggerId + '" data-file-menu="' + escapeHtml(item.path) + '" aria-label="Actions for ' + escapeHtml(item.name) + '" aria-haspopup="menu" aria-expanded="false" popovertarget="' + menuId + '">' + icon('more') + '</button>' +
+          '<div class="side-popover" id="' + menuId + '" popover="auto">' +
+            '<div focusgroup="menu nomemory" aria-labelledby="' + triggerId + '">' +
+              '<button type="button" class="side-menu-item" data-vfs-rename="' + escapeHtml(item.path) + '">' + icon('rename') + '<span>Rename</span></button>' +
+              '<button type="button" class="side-menu-item" data-vfs-download="' + escapeHtml(item.path) + '">' + icon('download') + '<span>Download</span></button>' +
+            '</div>' +
+          '</div>' +
+        '</div>';
+      }
+      return html;
+    }
+    fileListEl.innerHTML = renderTree(root, 0) || '<div class="side-empty">No files yet</div>';
+    }
   }
 
   // 5. Universe Packages
@@ -1168,26 +1321,43 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'open-folder') {
-    self.syncToVFS();
-    TypstVFS.openNativeDirectory(function(loadedFile) {
+    var flushBeforeOpen = this.flushAutosave();
+    if (!TypstVFS.directoryHandle && TypstVFS.pendingDirectoryHandle) {
+      try {
+        var reconnected = await TypstVFS.connectNativeDirectory();
+        await flushBeforeOpen;
+        if (reconnected) {
+          await saveDirectoryHandle(TypstVFS.directoryHandle);
+          this.openSidebarTab('files');
+          this.scheduleAutosave();
+          showToast('Reconnected folder: ' + TypstVFS.directoryName);
+          return;
+        }
+      } catch (err) {
+        await flushBeforeOpen;
+        if (err && err.name === 'AbortError') return;
+      }
+    }
+    var openPromise = TypstVFS.openNativeDirectory(async function(loadedFile) {
+      await saveDirectoryHandle(TypstVFS.directoryHandle);
       self.switchToFile(loadedFile, { skipSync: true });
       self.openSidebarTab('files');
+      self.scheduleAutosave();
       TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(syncErr) {
         console.warn('Tinymist workspace sync failed:', syncErr);
       });
     });
+    await flushBeforeOpen;
+    await openPromise;
+    return;
+  }
+  if (action === 'save-zip') {
+    await this.saveDocumentZip();
     return;
   }
   if (action === 'save-typ') {
-    this.syncToVFS();
-    var wroteNative = await TypstVFS.saveToNativeHandle(TypstVFS.activeFile, this.rawSource);
-    if (wroteNative) {
-      showToast('Saved ' + TypstVFS.activeFile);
-    } else {
-      var typBlob = new Blob([this.rawSource], { type: 'text/plain;charset=utf-8' });
-      this.downloadBlob(typBlob, TypstVFS.activeFile || EditorConfig.files.defaultMain);
-      showToast('Downloaded ' + (TypstVFS.activeFile || EditorConfig.files.defaultMain));
-    }
+    var saveResult = await this.flushAutosave();
+    showToast(saveResult && (saveResult.saved > 0 || saveResult.privateSaved) ? ('Saved ' + TypstVFS.activeFile) : 'Could not save ' + TypstVFS.activeFile);
     return;
   }
   if (action === 'save-pdf-tab') {

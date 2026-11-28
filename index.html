@@ -50,8 +50,8 @@
                                 ><span class="menu-kbd">⌘O</span>
                             </button>
                             <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="save-typ">
-                                <span>Save</span><span class="menu-kbd">⌘S</span>
+                            <button class="menu-item" data-action="save-zip">
+                                <span>Save ZIP</span><span class="menu-kbd">⌘S</span>
                             </button>
                             <div class="menu-item has-submenu">
                                 <span>Page Setup</span>
@@ -371,6 +371,8 @@
                         title="Open Errors Panel"
                     ></span>
 
+                    <span id="saveStatus" class="save-status" data-state="saving" role="status" aria-live="polite">Opening workspace…</span>
+
                     <div class="mode-switch" role="group" aria-label="Editor Mode">
                         <span class="mode-switch-indicator" aria-hidden="true"></span>
                         <button
@@ -416,7 +418,7 @@
                                 <span>PDF</span><span class="menu-kbd">⇧⌘S</span>
                             </button>
                             <button class="menu-item" data-action="save-typ">
-                                <span>Typst (.typ)</span><span class="menu-kbd">⌘S</span>
+                                <span>Typst (.typ)</span>
                             </button>
                             <button class="menu-item" data-action="export-svg">
                                 <span>SVG</span>
@@ -670,52 +672,69 @@
         <!-- Main Workspace, Toggleable Sidebar & Hidden Debug Drawer -->
         <div class="main-area">
             <aside class="left-sidebar" id="leftSidebar" aria-hidden="true">
-                <div class="sidebar-tabs">
-                    <button class="sidebar-tab active" data-side-tab="thumbs">
-                        Pages
+                <div class="sidebar-tabs" role="tablist" aria-label="Workspace panels">
+                    <button class="sidebar-tab active" id="sidebar-tab-thumbs" data-side-tab="thumbs" role="tab" aria-selected="true" tabindex="0">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+                        <span class="sidebar-tab-label">Pages</span>
                     </button>
-                    <button class="sidebar-tab" data-side-tab="outline">
-                        Outline
+                    <button class="sidebar-tab" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="false" tabindex="-1">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+                        <span class="sidebar-tab-label">Outline</span>
                     </button>
-                    <button class="sidebar-tab" data-side-tab="errors">
-                        Errors<span class="tab-count-badge" id="errorsCountTabBadge"></span>
+                    <button class="sidebar-tab" id="sidebar-tab-errors" data-side-tab="errors" role="tab" aria-selected="false" tabindex="-1">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 17h.01"/></svg>
+                        <span class="sidebar-tab-label">Errors<span class="tab-count-badge" id="errorsCountTabBadge"></span></span>
                     </button>
-                    <button class="sidebar-tab" data-side-tab="files">
-                        Files
+                    <button class="sidebar-tab" id="sidebar-tab-files" data-side-tab="files" role="tab" aria-selected="false" tabindex="-1">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                        <span class="sidebar-tab-label">Files</span>
                     </button>
-                    <button class="sidebar-tab" data-side-tab="packages">
-                        Universe
+                    <button class="sidebar-tab" id="sidebar-tab-packages" data-side-tab="packages" role="tab" aria-selected="false" tabindex="-1">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></svg>
+                        <span class="sidebar-tab-label">Universe</span>
                     </button>
                 </div>
 
-                <div class="sidebar-pane active" id="sidePane-thumbs"></div>
-                <div class="sidebar-pane" id="sidePane-outline"></div>
-                <div class="sidebar-pane" id="sidePane-errors">
+                <div class="sidebar-pane active" id="sidePane-thumbs" role="tabpanel" aria-labelledby="sidebar-tab-thumbs"></div>
+                <div class="sidebar-pane" id="sidePane-outline" role="tabpanel" aria-labelledby="sidebar-tab-outline"></div>
+                <div class="sidebar-pane" id="sidePane-errors" role="tabpanel" aria-labelledby="sidebar-tab-errors">
                     <div class="side-section-header">
                         <span>Errors &amp; Warnings</span>
                     </div>
                     <div id="errorsListHost"></div>
                 </div>
 
-                <div class="sidebar-pane" id="sidePane-files">
+                <div class="sidebar-pane" id="sidePane-files" role="tabpanel" aria-labelledby="sidebar-tab-files">
                     <div class="side-section-header">
                         <span>Files</span>
                         <div class="side-header-actions">
-                            <button class="side-btn" id="btnSideOpenFolder" title="Open Folder">
-                                Folder
+                            <button type="button" class="side-icon-btn" id="btnSideUploadFile" title="Upload files" aria-label="Upload files">
+                                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
                             </button>
-                            <button class="side-btn" id="btnSideUploadFile" title="Upload File">
-                                Upload
+                            <button type="button" class="side-icon-btn" id="btnSideOpenFolder" title="Open folder" aria-label="Open folder">
+                                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
                             </button>
-                            <button class="side-btn" id="btnSideNewFile" title="New .typ File">
-                                + New
+                            <button type="button" class="side-icon-btn side-menu-trigger" id="btnSideNewFile" title="New" aria-label="New file or folder" aria-haspopup="menu" aria-expanded="false" popovertarget="newEntryMenu">
+                                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M12 12v6M9 15h6"/></svg>
                             </button>
+                            <div class="side-popover" id="newEntryMenu" popover="auto">
+                                <div focusgroup="menu nomemory" aria-labelledby="btnSideNewFile">
+                                    <button type="button" class="side-menu-item" data-new-entry="file">
+                                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>
+                                        <span>File</span>
+                                    </button>
+                                    <button type="button" class="side-menu-item" data-new-entry="folder">
+                                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/></svg>
+                                        <span>Folder</span>
+                                    </button>
+                                </div>
+                            </div>
                         </div>
                     </div>
                     <div id="fileTreeList"></div>
                 </div>
 
-                <div class="sidebar-pane" id="sidePane-packages">
+                <div class="sidebar-pane" id="sidePane-packages" role="tabpanel" aria-labelledby="sidebar-tab-packages">
                     <div class="side-section-header">
                         <span>Packages</span>
                         <button class="side-btn" id="btnRefreshUniverse" title="Sync Index">
@@ -864,14 +883,15 @@
         <!-- New File Modal -->
         <div class="modal-backdrop" id="newFileModal">
             <div class="modal-card">
-                <div class="modal-title">New File</div>
+                <div class="modal-title" id="newFileModalTitle">New File</div>
                 <input
                     type="text"
                     class="modal-input"
                     id="newFileNameInput"
-                    placeholder="section.typ"
+                    placeholder="chapters/01/intro.typ"
                     value=""
                 />
+                <div class="modal-hint" id="newFileModalHint">Use / to create nested folders.</div>
                 <div class="modal-actions">
                     <button class="side-btn" id="btnCancelNewFile">Cancel</button>
                     <button class="side-btn modal-primary-btn" id="btnConfirmNewFile">Create</button>

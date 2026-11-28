@@ -1228,7 +1228,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       if (k === 's') {
         e.preventDefault();
         if (e.shiftKey) self.executeAction('save-pdf-tab');
-        else self.executeAction('save-typ');
+        else self.executeAction('save-zip');
         return;
       }
       if (k === 'p') {

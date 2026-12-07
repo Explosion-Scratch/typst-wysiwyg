@@ -20,6 +20,10 @@ var TypstVFS = {
   _privateHandles: {},
   _writeQueue: Promise.resolve(),
   _lastNativeError: null,
+  localMode: false,
+  localApi: null,
+  _localETags: {},
+  _localBaseSources: {},
 
   initDefault: function() {
     this.directories = {};
@@ -31,6 +35,106 @@ var TypstVFS = {
       handle: null,
       bytes: null
     };
+  },
+
+  bytesToDataUrl: function(bytes, mime) {
+    return new Promise(function(resolve, reject) {
+      var reader = new FileReader();
+      reader.onload = function() { resolve(reader.result); };
+      reader.onerror = function() { reject(reader.error || new Error('Could not read image data.')); };
+      reader.readAsDataURL(new Blob([bytes], { type: mime || 'application/octet-stream' }));
+    });
+  },
+
+  loadLocalWorkspace: async function(snapshot, api) {
+    this.localMode = true;
+    this.localApi = api || this.localApi;
+    if (!this.localApi) throw new Error('Local workspace API is not connected.');
+    var files = {};
+    var etags = {};
+    var baseSources = {};
+    for (var i = 0; i < snapshot.files.length; i++) {
+      var meta = snapshot.files[i];
+      var result = await this.localApi.readFile(meta.path);
+      var kind = meta.kind || this.detectFileKind(meta.path, meta.mime);
+      var content = '';
+      var bytes = result.data;
+      if (kind === 'text') {
+        content = new TextDecoder().decode(bytes);
+        if (content.indexOf(String.fromCharCode(0)) !== -1) kind = 'binary';
+      } else if (kind === 'image') {
+        content = await this.bytesToDataUrl(bytes, meta.mime);
+      }
+      files[meta.path] = {
+        name: meta.path,
+        kind: kind,
+        mime: meta.mime || (kind === 'image' ? 'image/png' : 'text/plain'),
+        content: content,
+        bytes: kind === 'text' ? null : bytes,
+        handle: null
+      };
+      etags[meta.path] = meta.hash;
+      if (kind === 'text') baseSources[meta.path] = content;
+    }
+
+    var activeFile = snapshot.activeFile || '';
+    if (!activeFile || !files[activeFile] || !/\.typ$/i.test(activeFile)) {
+      activeFile = Object.keys(files).sort().find(function(name) { return /\.typ$/i.test(name); }) || '';
+    }
+    if (!activeFile) {
+      activeFile = EditorConfig.files.defaultMain;
+      var created = await this.localApi.writeFile(activeFile, EditorDefaults.initialSource, { create: true });
+      files[activeFile] = {
+        name: activeFile,
+        kind: 'text',
+        mime: 'text/plain; charset=utf-8',
+        content: EditorDefaults.initialSource,
+        bytes: null,
+        handle: null
+      };
+      etags[activeFile] = created.file.hash;
+      baseSources[activeFile] = EditorDefaults.initialSource;
+    }
+
+    this.files = files;
+    this.directories = {};
+    var dirs = Array.isArray(snapshot.directories) ? snapshot.directories : [];
+    for (var d = 0; d < dirs.length; d++) this.directories[dirs[d]] = true;
+    Object.keys(this.files).forEach(function(name) { TypstVFS.registerDirectories(name); });
+    this.activeFile = activeFile;
+    this.directoryHandle = null;
+    this.pendingDirectoryHandle = null;
+    this.directoryName = snapshot.name || '';
+    this._localETags = etags;
+    this._localBaseSources = baseSources;
+    this._nativeSignatures = {};
+    this._privateSignatures = {};
+    this._syncedSignatures = {};
+    Object.keys(this.files).forEach(function(name) {
+      TypstVFS._nativeSignatures[name] = TypstVFS.getFileSignature(TypstVFS.files[name]);
+    });
+    return activeFile;
+  },
+
+  markLocalSynced: function(name, meta) {
+    var clean = this.normalizePath(name);
+    if (!clean) return;
+    if (meta && meta.hash) this._localETags[clean] = meta.hash;
+    var entry = this.getFile(clean, null, false);
+    if (entry) {
+      this._nativeSignatures[clean] = this.getFileSignature(entry);
+      if (entry.kind === 'text') this._localBaseSources[clean] = entry.content;
+    }
+  },
+
+  forgetLocalFile: function(name) {
+    var clean = this.normalizePath(name);
+    if (!clean) return;
+    delete this._localETags[clean];
+    delete this._localBaseSources[clean];
+    delete this._nativeSignatures[clean];
+    delete this._privateSignatures[clean];
+    delete this._syncedSignatures['/' + clean];
   },
 
   normalizePath: function(name) {
@@ -61,9 +165,12 @@ var TypstVFS = {
     this.directoryHandle = handle || null;
     this.directoryName = handle && handle.name ? handle.name : '';
     this._nativeSignatures = {};
+    this._localETags = {};
+    this._localBaseSources = {};
   },
 
   connectNativeDirectory: async function() {
+    if (this.localMode) return null;
     if (this.directoryHandle) return this.directoryHandle;
     if (this.pendingDirectoryHandle) {
       try {
@@ -83,10 +190,10 @@ var TypstVFS = {
 
   getFileSignature: function(entry) {
     if (!entry) return '';
-    if (entry.kind !== 'image') {
+    var bytes = entry.bytes || (entry.kind === 'image' ? this.dataUrlToBytes(entry.content) : null);
+    if (!bytes && entry.kind !== 'image') {
       return 't:' + (typeof entry.content === 'string' ? entry.content.length + ':' + entry.content : '');
     }
-    var bytes = entry.bytes || this.dataUrlToBytes(entry.content);
     var length = bytes ? bytes.byteLength : String(entry.content || '').length;
     // ponytail: FNV-1a is sufficient for cache invalidation; use SHA-256 if collisions matter.
     var hash = 2166136261;
@@ -344,6 +451,19 @@ var TypstVFS = {
     var entry = this.getFile(name) || { kind: 'text', content: content };
     var signature = this.getFileSignature(entry);
     var clean = this.normalizePath(name);
+    if (this.localMode && this.localApi) {
+      try {
+        var etag = this._localETags[clean] ? '"' + this._localETags[clean] + '"' : '';
+        var localResult = await this.localApi.writeFile(clean, bytes || content, { etag: etag, create: !etag });
+        this.markLocalSynced(clean, localResult.file);
+        this._lastNativeError = null;
+        return { native: true, privateSaved: false, error: null };
+      } catch (err) {
+        this._lastNativeError = err;
+        console.warn('Local workspace save failed for ' + clean + ':', err);
+        return { native: false, privateSaved: false, error: err };
+      }
+    }
     var native = false;
     var privateSaved = false;
     var error = null;
@@ -373,15 +493,21 @@ var TypstVFS = {
   saveDirtyToFileSystem: async function() {
     var self = this;
     var names = Object.keys(this.files);
-    var result = { saved: 0, failed: 0, native: true, privateSaved: true, error: null };
+    var result = { saved: 0, failed: 0, native: true, privateSaved: true, error: null, failedPaths: [] };
     for (var i = 0; i < names.length; i++) {
       var name = names[i];
       var entry = this.files[name];
       var signature = this.getFileSignature(entry);
-      if (this._nativeSignatures[name] === signature && this._privateSignatures[name] === signature) continue;
+      var alreadySaved = this.localMode
+        ? this._nativeSignatures[name] === signature
+        : (this._nativeSignatures[name] === signature && this._privateSignatures[name] === signature);
+      if (alreadySaved) continue;
       var saved = await self.saveToFileSystem(name, entry.content, entry.bytes);
       if (saved.native || saved.privateSaved) result.saved++;
-      else result.failed++;
+      else {
+        result.failed++;
+        result.failedPaths.push(name);
+      }
       result.native = result.native && saved.native;
       result.privateSaved = result.privateSaved && saved.privateSaved;
       result.error = result.error || saved.error || self._lastNativeError;
@@ -391,6 +517,11 @@ var TypstVFS = {
   },
 
   saveZipToNative: async function(name, bytes) {
+    if (this.localMode && this.localApi) {
+      var localZip = await this.localApi.writeFile(name, bytes);
+      this.markLocalSynced(name, localZip.file);
+      return true;
+    }
     if (this.directoryHandle) {
       var dir = await this.getNativeDirectoryHandle(name);
       var handle = await dir.getFileHandle(this.normalizePath(name).split('/').pop(), { create: true });
@@ -403,6 +534,13 @@ var TypstVFS = {
   },
 
   createNativeFile: async function(name, content) {
+    if (this.localMode && this.localApi) {
+      var clean = this.normalizePath(name);
+      var created = await this.localApi.writeFile(clean, content, { create: true });
+      this.putFile(clean, content, 'text');
+      this.markLocalSynced(clean, created.file);
+      return;
+    }
     if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function' && !this.directoryHandle) {
       await this.connectNativeDirectory();
     }
@@ -429,6 +567,13 @@ var TypstVFS = {
   },
 
   createNativeFolder: async function(name) {
+    if (this.localMode && this.localApi) {
+      var clean = this.normalizePath(name);
+      await this.localApi.createDirectory(clean);
+      var parts = clean.split('/');
+      for (var i = 0; i < parts.length; i++) this.directories[parts.slice(0, i + 1).join('/')] = true;
+      return;
+    }
     if (typeof window !== 'undefined' && typeof window.showDirectoryPicker === 'function' && !this.directoryHandle) {
       await this.connectNativeDirectory();
     }
@@ -463,6 +608,20 @@ var TypstVFS = {
     var entry = this.getFile(oldName, null, false);
     if (!entry || !newName || newName === oldName) return newName || oldName;
     if (this.files[newName]) throw new Error('A file with that name already exists.');
+    if (this.localMode && this.localApi) {
+      var renamedETag = this._localETags[oldName];
+      var renamedBase = this._localBaseSources[oldName];
+      await this.localApi.renameFile(oldName, newName);
+      delete this.files[oldName];
+      entry.name = newName;
+      this.files[newName] = entry;
+      this.registerDirectories(newName);
+      this.markFileChanged(newName);
+      this.forgetLocalFile(oldName);
+      this.markLocalSynced(newName, { hash: renamedETag });
+      if (typeof renamedBase === 'string') this._localBaseSources[newName] = renamedBase;
+      return newName;
+    }
     var oldHandle = entry.handle;
     if (this.directoryHandle && oldHandle && typeof oldHandle.move === 'function') {
       var newDir = await this.getNativeDirectoryHandle(newName);
@@ -573,6 +732,8 @@ var TypstVFS = {
     this.registerDirectories(this.activeFile);
     this._nativeSignatures = {};
     this._privateSignatures = {};
+    this._localETags = {};
+    this._localBaseSources = {};
   },
 
   notifyDirectoryOpened: function(state, label, onLoaded) {
@@ -622,6 +783,10 @@ var TypstVFS = {
   },
 
   openNativeDirectory: async function(onLoaded) {
+    if (this.localMode) {
+      showToast('Workspace folder: ' + (this.directoryName || 'current folder'));
+      return;
+    }
     if (typeof window.showDirectoryPicker === 'function') {
       var previousFiles = Object.assign({}, this.files);
       var previousDirectoryHandle = this.directoryHandle;

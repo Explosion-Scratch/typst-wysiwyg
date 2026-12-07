@@ -88,8 +88,8 @@ function captureSnapshot(editor) {
     version: 1,
     persistedAt: Date.now(),
     activeFile: TypstVFS.activeFile,
-    files: serializeFiles(),
-    directories: Object.assign({}, TypstVFS.directories),
+    files: TypstVFS.localMode ? null : serializeFiles(),
+    directories: TypstVFS.localMode ? null : Object.assign({}, TypstVFS.directories),
     directoryName: TypstVFS.directoryName || '',
     lastSavedAt: editor.lastSavedAt || 0,
     editor: {
@@ -135,28 +135,35 @@ async function restoreSession(editor) {
   var snapshot = await readRecord('session').catch(function() { return null; });
   var mirror = readMirror();
   if (mirror && mirror.version === 1 && (!snapshot || (mirror.persistedAt || 0) > (snapshot.persistedAt || 0))) snapshot = mirror;
-  if (!snapshot || snapshot.version !== 1 || !snapshot.files) return false;
+  var localMode = Boolean(TypstVFS.localMode);
+  if (!snapshot || snapshot.version !== 1 || (!localMode && !snapshot.files)) return false;
 
-  var restoredFiles = snapshot.files;
-  var restoredActive = restoredFiles[snapshot.activeFile]
-    ? snapshot.activeFile
-    : (Object.keys(restoredFiles).find(function(name) { return /\.typ$/i.test(name); }) || EditorConfig.files.defaultMain);
-  if (!restoredFiles[restoredActive] || restoredFiles[restoredActive].kind !== 'text') return false;
+  var activeEntry;
+  if (!localMode) {
+    var restoredFiles = snapshot.files;
+    var restoredActive = restoredFiles[snapshot.activeFile]
+      ? snapshot.activeFile
+      : (Object.keys(restoredFiles).find(function(name) { return /\.typ$/i.test(name); }) || EditorConfig.files.defaultMain);
+    if (!restoredFiles[restoredActive] || restoredFiles[restoredActive].kind !== 'text') return false;
 
-  TypstVFS.files = restoredFiles;
-  Object.keys(TypstVFS.files).forEach(function(name) {
-    var entry = TypstVFS.files[name];
-    if (entry.bytes && !(entry.bytes instanceof Uint8Array)) entry.bytes = new Uint8Array(Object.values(entry.bytes));
-  });
-  TypstVFS.directories = snapshot.directories || {};
-  TypstVFS.directoryName = snapshot.directoryName || '';
-  TypstVFS.activeFile = restoredActive;
-  var activeEntry = TypstVFS.files[restoredActive];
+    TypstVFS.files = restoredFiles;
+    Object.keys(TypstVFS.files).forEach(function(name) {
+      var entry = TypstVFS.files[name];
+      if (entry.bytes && !(entry.bytes instanceof Uint8Array)) entry.bytes = new Uint8Array(Object.values(entry.bytes));
+    });
+    TypstVFS.directories = snapshot.directories || {};
+    TypstVFS.directoryName = snapshot.directoryName || '';
+    TypstVFS.activeFile = restoredActive;
+    activeEntry = TypstVFS.files[restoredActive];
+  } else {
+    activeEntry = TypstVFS.getFile(TypstVFS.activeFile, null, false);
+    if (!activeEntry || activeEntry.kind !== 'text') return false;
+  }
   var activeLabel = document.getElementById('activeFileNameLabel');
   if (activeLabel) activeLabel.textContent = '/ ' + activeEntry.name;
 
   var state = snapshot.editor || {};
-  editor.rawSource = typeof state.rawSource === 'string' ? state.rawSource : activeEntry.content;
+  editor.rawSource = !localMode && typeof state.rawSource === 'string' ? state.rawSource : activeEntry.content;
   editor.cursors = Array.isArray(state.cursors) && state.cursors.length ? state.cursors : [{ anchor: 0, head: 0, preferredX: null }];
   editor.cursors = editor.cursors.map(function(cursor) {
     return {
@@ -165,8 +172,8 @@ async function restoreSession(editor) {
       preferredX: cursor.preferredX ?? null
     };
   });
-  editor.undoStack = Array.isArray(state.undoStack) ? state.undoStack : [];
-  editor.redoStack = Array.isArray(state.redoStack) ? state.redoStack : [];
+  editor.undoStack = !localMode && Array.isArray(state.undoStack) ? state.undoStack : [];
+  editor.redoStack = !localMode && Array.isArray(state.redoStack) ? state.redoStack : [];
   editor.viewMode = ['wysiwyg', 'source', 'svg'].includes(state.viewMode) ? state.viewMode : 'wysiwyg';
   editor.svgViewMode = editor.viewMode === 'svg';
   editor.zoomFactor = typeof state.zoomFactor === 'number' ? state.zoomFactor : null;
@@ -186,21 +193,24 @@ async function restoreSession(editor) {
   }
   if (snapshot.ui && snapshot.ui.activeSideTab) editor.openSidebarTab(snapshot.ui.activeSideTab, false);
 
-  var handleRecord = await readRecord('directoryHandle').catch(function() { return null; });
-  if (handleRecord && handleRecord.handle) {
-    TypstVFS.pendingDirectoryHandle = handleRecord.handle;
-    try {
-      var permission = await handleRecord.handle.queryPermission({ mode: 'readwrite' });
-      TypstVFS.directoryHandle = permission === 'granted' ? handleRecord.handle : null;
-    } catch (_) {
-      TypstVFS.directoryHandle = handleRecord.handle;
+  if (!localMode) {
+    var handleRecord = await readRecord('directoryHandle').catch(function() { return null; });
+    if (handleRecord && handleRecord.handle) {
+      TypstVFS.pendingDirectoryHandle = handleRecord.handle;
+      try {
+        var permission = await handleRecord.handle.queryPermission({ mode: 'readwrite' });
+        TypstVFS.directoryHandle = permission === 'granted' ? handleRecord.handle : null;
+      } catch (_) {
+        TypstVFS.directoryHandle = handleRecord.handle;
+      }
     }
+    if (globalThis.navigator?.storage?.persist) navigator.storage.persist().catch(function() {});
   }
-  if (globalThis.navigator?.storage?.persist) navigator.storage.persist().catch(function() {});
   return true;
 }
 
 function saveDirectoryHandle(handle) {
+  if (TypstVFS.localMode) return Promise.resolve(false);
   return writeRecord('directoryHandle', { handle: handle || null }).catch(function(err) {
     console.warn('Could not remember the workspace folder:', err);
     return false;

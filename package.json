@@ -6,7 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:web": "vite build",
+    "build:binary": "make build-macos-universal",
     "test": "node --test",
+    "test:all": "npm test && go test ./...",
     "preview": "vite preview"
   },
   "dependencies": {

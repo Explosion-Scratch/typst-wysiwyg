@@ -2,6 +2,7 @@
 // Extracted from new.html lines 2670-2735.
 
 import { EditorConfig } from './config.js';
+import { TypstVFS } from './vfs.js';
 
 /*************************************************************************
  * 4. REAL TYPST UNIVERSE PACKAGE REGISTRY (packages.typst.org)
@@ -19,7 +20,8 @@ var TypstUniverseRegistry = {
     if (statusEl) statusEl.textContent = 'Syncing…';
 
     try {
-      var resp = await fetch(EditorConfig.cdn.universeIndexUrl);
+      var registryUrl = TypstVFS.localMode ? '/api/universe' : EditorConfig.cdn.universeIndexUrl;
+      var resp = await fetch(registryUrl, { credentials: 'same-origin' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       var data = await resp.json();
       var map = {};

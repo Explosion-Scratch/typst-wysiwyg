@@ -215,6 +215,9 @@ TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
   var isOpen = forceOpen !== undefined ? forceOpen : !sb.classList.contains('open');
   sb.classList.toggle('open', isOpen);
   sb.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+  requestAnimationFrame(function() {
+    document.querySelector('.sidebar-tabs')?.dispatchEvent(new Event('segmented:refresh'));
+  });
   if (this.workspaceEl) {
     this.workspaceEl.classList.toggle('sidebar-open', isOpen);
   }
@@ -1321,6 +1324,10 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'open-folder') {
+    if (TypstVFS.localMode) {
+      showToast('Workspace folder: ' + (TypstVFS.directoryName || 'current folder'));
+      return;
+    }
     var flushBeforeOpen = this.flushAutosave();
     if (!TypstVFS.directoryHandle && TypstVFS.pendingDirectoryHandle) {
       try {
@@ -1357,7 +1364,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   }
   if (action === 'save-typ') {
     var saveResult = await this.flushAutosave();
-    showToast(saveResult && (saveResult.saved > 0 || saveResult.privateSaved) ? ('Saved ' + TypstVFS.activeFile) : 'Could not save ' + TypstVFS.activeFile);
+    showToast(saveResult && (saveResult.saved > 0 || saveResult.native || saveResult.privateSaved || saveResult.failed === 0) ? ('Saved ' + TypstVFS.activeFile) : 'Could not save ' + TypstVFS.activeFile);
     return;
   }
   if (action === 'save-pdf-tab') {

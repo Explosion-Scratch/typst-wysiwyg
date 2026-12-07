@@ -14,6 +14,10 @@ function resetVfs() {
   TypstVFS._syncedSignatures = {};
   TypstVFS._nativeSignatures = {};
   TypstVFS._privateSignatures = {};
+  TypstVFS._localETags = {};
+  TypstVFS._localBaseSources = {};
+  TypstVFS.localMode = false;
+  TypstVFS.localApi = null;
   TypstVFS._tempFileSeq = 0;
   TypstVFS.initDefault();
 }
@@ -395,4 +399,84 @@ test('include statements become renderable function blocks with a navigation tar
   assert.ok(includeNode);
   assert.equal(includeNode.fnName, 'include');
   assert.equal(includeNode.includePath, 'sections/part.typ');
+});
+
+test('desktop workspaces load from the local API and save with ETags', async () => {
+  resetVfs();
+  const sources = {
+    'main.typ': '= Main\n',
+    'chapters/part.typ': '= Part\n',
+  };
+  const writes = [];
+  const api = {
+    async readFile(path) {
+      return {
+        data: new TextEncoder().encode(sources[path]),
+        meta: { path, hash: 'hash-' + path, mime: 'text/plain' },
+      };
+    },
+    async writeFile(path, content, options) {
+      writes.push({ path, content, options });
+      return { file: { path, hash: 'saved-' + path } };
+    },
+  };
+  const active = await TypstVFS.loadLocalWorkspace({
+    name: 'project',
+    activeFile: 'main.typ',
+    directories: ['chapters'],
+    files: Object.keys(sources).map((path) => ({
+      path,
+      kind: 'text',
+      mime: 'text/plain',
+      hash: 'hash-' + path,
+      size: sources[path].length,
+      mtimeMs: 1,
+    })),
+  }, api);
+
+  assert.equal(active, 'main.typ');
+  assert.equal(TypstVFS.localMode, true);
+  assert.equal(TypstVFS.files['chapters/part.typ'].content, '= Part\n');
+  assert.equal(TypstVFS._localETags['main.typ'], 'hash-main.typ');
+
+  TypstVFS.files['main.typ'].content = '= Updated\n';
+  TypstVFS.markFileChanged('main.typ');
+  const result = await TypstVFS.saveDirtyToFileSystem();
+
+  assert.equal(result.failed, 0);
+  assert.equal(result.native, true);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].path, 'main.typ');
+  assert.equal(writes[0].content, '= Updated\n');
+  assert.equal(writes[0].options.etag, '"hash-main.typ"');
+  assert.equal(TypstVFS._localETags['main.typ'], 'saved-main.typ');
+});
+
+test('desktop file creation and rename use the local API', async () => {
+  resetVfs();
+  const calls = [];
+  TypstVFS.localMode = true;
+  TypstVFS.localApi = {
+    async writeFile(path, content, options) {
+      calls.push(['write', path, content, options]);
+      return { file: { path, hash: 'new-hash' } };
+    },
+    async createDirectory(path) {
+      calls.push(['mkdir', path]);
+      return { revision: 2 };
+    },
+    async renameFile(from, to) {
+      calls.push(['rename', from, to]);
+      return { revision: 3 };
+    },
+  };
+
+  await TypstVFS.createNativeFile('chapters/new.typ', '= New\n');
+  await TypstVFS.createNativeFolder('empty/folder');
+  assert.equal(await TypstVFS.renameWorkspaceFile('chapters/new.typ', 'chapters/renamed.typ'), 'chapters/renamed.typ');
+
+  assert.equal(TypstVFS.files['chapters/new.typ'], undefined);
+  assert.equal(TypstVFS.files['chapters/renamed.typ'].content, '= New\n');
+  assert.equal(TypstVFS.directories['empty/folder'], true);
+  assert.deepEqual(calls.map((call) => call[0]), ['write', 'mkdir', 'rename']);
 });

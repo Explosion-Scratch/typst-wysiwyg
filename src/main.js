@@ -6,8 +6,11 @@ import { TypstWYSIWYGEditor } from './editor.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 import './editor-input.js';
 import './editor-sidebar.js';
-import { initModeSwitch } from './mode-switch.js';
+import { initModeSwitch, initSidebarTabs } from './mode-switch.js';
 import { mirrorSession, restoreSession } from './session-store.js';
+import { LocalWorkspaceAPI } from './local-api.js';
+import { WorkspaceSync } from './workspace-sync.js';
+import { TypstPackageCache } from './package-cache.js';
 import { initSidebarMenus } from './sidebar-menu.js';
 import './styles.css';
 
@@ -22,8 +25,24 @@ var editor = new TypstWYSIWYGEditor({
   sourceModeContainer: document.getElementById('sourceModeContainer')
 });
 
+var localApi = new LocalWorkspaceAPI();
+var localSnapshot = await localApi.connect();
+if (localSnapshot) {
+  TypstPackageCache.configure(localApi);
+  await TypstVFS.loadLocalWorkspace(localSnapshot, localApi);
+}
+
 editor._restoring = true;
-await restoreSession(editor);
+var restoredSession = await restoreSession(editor);
+if (TypstVFS.localMode && !restoredSession) {
+  var activeEntry = TypstVFS.getFile(TypstVFS.activeFile, null, false);
+  if (activeEntry) {
+    editor.rawSource = activeEntry.content;
+    editor.cursors = [{ anchor: 0, head: 0, preferredX: null }];
+    editor.undoStack = [];
+    editor.redoStack = [];
+  }
+}
 
 var restoredMode = editor.viewMode;
 editor.viewMode = 'wysiwyg';
@@ -34,9 +53,11 @@ editor.updateResponsiveScale();
 editor._restoring = false;
 editor.scheduleAutosave();
 if (editor.lastSavedAt) {
-  var savedTime = new Date(editor.lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  editor.setSaveStatus('Last saved ' + savedTime, TypstVFS.directoryHandle ? 'saved' : 'local');
+  editor.updateLastSavedStatus(TypstVFS.localMode || TypstVFS.directoryHandle ? '' : ' in browser');
 }
+setInterval(function() {
+  editor.refreshLastSavedStatus();
+}, 30000);
 requestAnimationFrame(function() {
   if (editor.workspaceEl) editor.workspaceEl.scrollTop = editor._restoreScrollTop || 0;
   if (restoredMode === 'source' && editor._sourceCm && editor._sourceCm.view) {
@@ -45,7 +66,32 @@ requestAnimationFrame(function() {
 });
 
 initModeSwitch();
+initSidebarTabs();
 initSidebarMenus();
+
+var workspaceSync = null;
+if (TypstVFS.localMode && localApi) {
+  workspaceSync = new WorkspaceSync(localApi, editor, {
+    onFilesChanged: function() {
+      editor.updateSidebarPanes();
+      TypstWasmBridge.invalidateDocumentCache();
+      TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(err) {
+        console.warn('Tinymist workspace sync failed:', err);
+      });
+      TypstPackageCache.refresh().catch(function(err) {
+        console.warn('Typst package prefetch failed:', err);
+      });
+    }
+  });
+  editor._workspaceSync = workspaceSync;
+  document.getElementById('btnReloadWorkspace').addEventListener('click', function() {
+    workspaceSync.reloadConflict();
+  });
+  document.getElementById('btnKeepWorkspace').addEventListener('click', function() {
+    workspaceSync.keepMine();
+  });
+  workspaceSync.start();
+}
 
 TypstCompletionEngine.onAsyncUpdate = function(allowAutoOpen) {
   editor.updateLspPopup(false, Boolean(allowAutoOpen));
@@ -60,6 +106,14 @@ TypstWasmBridge.onUpdateCallback = function() {
 };
 TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.updateSidebarPanes();
+};
+if (TypstVFS.localMode) {
+  await TypstPackageCache.prefetch();
+}
+TypstPackageCache.onReady = function() {
+  TypstWasmBridge.invalidateSnippetCache();
+  TypstWasmBridge.invalidateDocumentCache();
+  editor.render(true);
 };
 TypstWasmBridge.init(function() {
   TypstVFS._syncedSignatures = {};
@@ -91,7 +145,7 @@ document.addEventListener('keydown', function(event) {
   if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 's') {
     event.preventDefault();
     event.stopPropagation();
-    editor.saveDocumentZip();
+    editor.executeAction('save-typ');
   }
 }, true);
 
@@ -104,6 +158,17 @@ if (editor.workspaceEl) editor.workspaceEl.addEventListener('scroll', queueScrol
 document.addEventListener('pointerup', function() { editor.scheduleSessionSave(); }, { passive: true });
 document.addEventListener('keyup', function() { editor.scheduleSessionSave(); }, { passive: true });
 window.addEventListener('pagehide', function() {
+  if (TypstVFS.localMode && localApi) {
+    editor.syncToVFS();
+    var entry = TypstVFS.getFile(TypstVFS.activeFile, null, false);
+    var hash = TypstVFS._localETags[TypstVFS.activeFile];
+    if (entry && entry.kind === 'text') {
+      localApi.writeFile(entry.name, editor.rawSource, {
+        etag: hash ? '"' + hash + '"' : '',
+        keepalive: true
+      }).catch(function() {});
+    }
+  }
   mirrorSession(editor);
   editor.flushSessionSave();
 });
@@ -515,6 +580,8 @@ document.getElementById('btnSideUploadFile').addEventListener('click', function(
       var stagedFiles = Object.assign({}, TypstVFS.files);
       var state = await TypstVFS.importFiles(files, stagedFiles);
       TypstVFS.files = stagedFiles;
+      Object.keys(state.directories || {}).forEach(function(dir) { TypstVFS.directories[dir] = true; });
+      state.paths.forEach(function(path) { TypstVFS.registerDirectories(path); });
       TypstWasmBridge.invalidateSnippetCache();
       TypstWasmBridge.invalidateDocumentCache();
       TypstCompletionEngine.syncAllWorkspaceFiles().catch(function(err) {

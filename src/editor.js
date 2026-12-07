@@ -4,6 +4,8 @@ import { TypstBidirectionalTranspiler } from './transpiler.js';
 import { TypstSyntaxHighlighter } from './highlight.js';
 import { TypstCompletionEngine } from './completion.js';
 import { TypstVFS } from './vfs.js';
+import { TypstPackageCache } from './package-cache.js';
+import { lastSavedStatusText } from './save-status.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 import { createTypstCodeEditor } from './code-editor.js';
 import { createZip } from './zip.js';
@@ -151,9 +153,25 @@ TypstWYSIWYGEditor.prototype.syncToVFS = function() {
 TypstWYSIWYGEditor.prototype.setSaveStatus = function(text, state, detail) {
   var status = document.getElementById('saveStatus');
   if (!status) return;
+  this._showingRelativeSave = String(text).startsWith('Last saved');
   status.textContent = text;
   status.dataset.state = state || 'saved';
   status.title = detail || text;
+};
+
+TypstWYSIWYGEditor.prototype.updateLastSavedStatus = function(location) {
+  if (!this.lastSavedAt) return false;
+  location = location || '';
+  this._saveLocation = location;
+  var absolute = new Date(this.lastSavedAt).toLocaleString();
+  this.setSaveStatus(lastSavedStatusText(this.lastSavedAt, location), location ? 'local' : 'saved', absolute);
+  this._showingRelativeSave = true;
+  return true;
+};
+
+TypstWYSIWYGEditor.prototype.refreshLastSavedStatus = function() {
+  if (!this._showingRelativeSave) return false;
+  return this.updateLastSavedStatus(this._saveLocation || '');
 };
 
 TypstWYSIWYGEditor.prototype.scheduleSessionSave = function() {
@@ -197,11 +215,17 @@ TypstWYSIWYGEditor.prototype.autosaveToFileSystem = function() {
       var result = await TypstVFS.saveDirtyToFileSystem();
       if (result.failed > 0) {
         self.setSaveStatus('Save failed', 'error', result.error?.message || String(result.error || 'Some files could not be saved.'));
-      } else if (result.saved > 0 || result.privateSaved) {
+        if (result.error?.status === 409 && self._workspaceSync) {
+          self._workspaceSync.handleSaveConflict(result.error, result.failedPaths?.[0] || TypstVFS.activeFile);
+        }
+      } else if (result.saved > 0 || result.native || result.privateSaved) {
         self.lastSavedAt = Date.now();
-        var time = new Date(self.lastSavedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-        var location = result.native ? '' : ' in browser';
-        self.setSaveStatus('Last saved' + location + ' ' + time, result.native ? 'saved' : 'local', result.native ? 'Saved to the connected folder' : 'Saved to private browser storage; open a folder to sync to disk');
+        self.updateLastSavedStatus(result.native ? '' : ' in browser');
+      }
+      if (TypstVFS.localMode) {
+        TypstPackageCache.refresh().catch(function(err) {
+          console.warn('Typst package prefetch failed:', err);
+        });
       }
       await self.flushSessionSave();
       return result;
@@ -378,7 +402,7 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateSourceModeEditor = function() {
         self.applyHeadingLevel(lvl);
       },
       onSave: function() {
-        self.executeAction('save-zip');
+        self.executeAction('save-typ');
       },
     });
   }

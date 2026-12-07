@@ -1,9 +1,11 @@
-import { $typst, TypstSnippet } from '@myriaddreamin/typst.ts/dist/esm/contrib/all-in-one-lite.mjs';
+import { $typst, TypstSnippet, preloadRemoteFonts } from '@myriaddreamin/typst.ts/dist/esm/contrib/all-in-one-lite.mjs';
 import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url';
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
 import { EditorConfig, showToast } from './config.js';
 import { TypstVFS } from './vfs.js';
 import { positionToOffset } from './tinymist/client.js';
+import { typstFontUrls } from './fonts.js';
+import { TypstPackageCache } from './package-cache.js';
 
 if (typeof window !== 'undefined') {
   window.$typst = $typst;
@@ -307,10 +309,15 @@ var TypstWasmBridge = {
     (async function() {
       try {
         if (!self._initOptionsApplied) {
-          if (typeof $typst.use === 'function' && TypstSnippet && typeof TypstSnippet.fetchPackageRegistry === 'function') {
-            $typst.use(TypstSnippet.fetchPackageRegistry());
+          if (typeof $typst.use === 'function' && TypstSnippet) {
+            if (TypstVFS.localMode) {
+              $typst.use(...TypstPackageCache.providers());
+            } else if (typeof TypstSnippet.fetchPackageRegistry === 'function') {
+              $typst.use(TypstSnippet.fetchPackageRegistry());
+            }
           }
           $typst.setCompilerInitOptions({
+            beforeBuild: [preloadRemoteFonts(typstFontUrls, { assets: false })],
             getModule: function() { return compilerWasmUrl; },
           });
           $typst.setRendererInitOptions({

@@ -1,0 +1,16 @@
+export const typstFontUrls = [
+  '/fonts/LinLibertine_R.ttf',
+  '/fonts/LinLibertine_RB.ttf',
+  '/fonts/LinLibertine_RBI.ttf',
+  '/fonts/LinLibertine_RI.ttf',
+  '/fonts/NewCMMath-Book.otf',
+  '/fonts/NewCMMath-Regular.otf',
+  '/fonts/NewCM10-Regular.otf',
+  '/fonts/NewCM10-Bold.otf',
+  '/fonts/NewCM10-Italic.otf',
+  '/fonts/NewCM10-BoldItalic.otf',
+  '/fonts/DejaVuSansMono.ttf',
+  '/fonts/DejaVuSansMono-Bold.ttf',
+  '/fonts/DejaVuSansMono-Oblique.ttf',
+  '/fonts/DejaVuSansMono-BoldOblique.ttf',
+];

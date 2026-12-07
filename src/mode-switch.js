@@ -1,12 +1,13 @@
-export function initModeSwitch() {
-  const modeSwitch = document.querySelector('.mode-switch');
-  if (!modeSwitch) return;
+function initSegmentedSwitch(root, buttonSelector, prefix, indicatorSelector) {
+  if (!root) return null;
 
-  const indicator = modeSwitch.querySelector('.mode-switch-indicator');
-  const buttons = Array.from(modeSwitch.querySelectorAll('.mode-switch-btn'));
-  if (!indicator || buttons.length === 0) return;
+  const indicator = root.querySelector(indicatorSelector);
+  const buttons = Array.from(root.querySelectorAll(buttonSelector));
+  if (!indicator || buttons.length === 0) return null;
 
-  const getSelectedButton = () => buttons.find((button) => button.classList.contains('active')) || buttons[0];
+  const getSelectedButton = () => buttons.find((button) =>
+    button.classList.contains('active') || button.getAttribute('aria-selected') === 'true'
+  ) || buttons[0];
   let selectedButton = getSelectedButton();
   let hoveredButton = null;
   let resizeFrame = 0;
@@ -14,20 +15,20 @@ export function initModeSwitch() {
   function moveIndicatorTo(button, animate = true) {
     if (!button) return;
 
-    const switchRect = modeSwitch.getBoundingClientRect();
+    const switchRect = root.getBoundingClientRect();
     const buttonRect = button.getBoundingClientRect();
-    const x = buttonRect.left - switchRect.left - modeSwitch.clientLeft;
+    const x = buttonRect.left - switchRect.left - root.clientLeft;
 
-    if (!animate) modeSwitch.classList.add('is-resizing');
+    if (!animate) root.classList.add('is-resizing');
 
-    indicator.style.setProperty('--mode-indicator-x', `${x}px`);
-    indicator.style.setProperty('--mode-indicator-width', `${buttonRect.width}px`);
+    indicator.style.setProperty('--' + prefix + '-indicator-x', `${x}px`);
+    indicator.style.setProperty('--' + prefix + '-indicator-width', `${buttonRect.width}px`);
     buttons.forEach((item) => item.classList.toggle('is-indicated', item === button));
 
     if (!animate) {
       indicator.getBoundingClientRect();
       cancelAnimationFrame(resizeFrame);
-      resizeFrame = requestAnimationFrame(() => modeSwitch.classList.remove('is-resizing'));
+      resizeFrame = requestAnimationFrame(() => root.classList.remove('is-resizing'));
     }
   }
 
@@ -39,7 +40,7 @@ export function initModeSwitch() {
     });
   });
 
-  modeSwitch.addEventListener('pointerleave', () => {
+  root.addEventListener('pointerleave', () => {
     hoveredButton = null;
     moveIndicatorTo(selectedButton);
   });
@@ -55,7 +56,7 @@ export function initModeSwitch() {
   buttons.forEach((button) => {
     selectionObserver.observe(button, {
       attributes: true,
-      attributeFilter: ['class']
+      attributeFilter: ['class', 'aria-selected'],
     });
   });
 
@@ -64,9 +65,22 @@ export function initModeSwitch() {
       cancelAnimationFrame(resizeFrame);
       moveIndicatorTo(hoveredButton || selectedButton, false);
     });
-    resizeObserver.observe(modeSwitch);
+    resizeObserver.observe(root);
   }
 
+  root.addEventListener('segmented:refresh', () => {
+    moveIndicatorTo(hoveredButton || selectedButton, false);
+  });
+
   moveIndicatorTo(selectedButton, false);
-  requestAnimationFrame(() => modeSwitch.classList.add('is-ready'));
+  requestAnimationFrame(() => root.classList.add('is-ready'));
+  return () => moveIndicatorTo(selectedButton, false);
+}
+
+export function initModeSwitch() {
+  return initSegmentedSwitch(document.querySelector('.mode-switch'), '.mode-switch-btn', 'mode', '.mode-switch-indicator');
+}
+
+export function initSidebarTabs() {
+  return initSegmentedSwitch(document.querySelector('.sidebar-tabs'), '.sidebar-tab', 'sidebar', '.sidebar-tab-indicator');
 }

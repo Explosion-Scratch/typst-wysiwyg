@@ -17,4 +17,7 @@ export default defineConfig({
     ],
   },
   assetsInclude: ['**/*.wasm'],
+  build: {
+    reportCompressedSize: false,
+  },
 });

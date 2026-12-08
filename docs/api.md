@@ -1,10 +1,9 @@
 # Local HTTP API
 
-The binary starts an authenticated server on loopback by default. It prints the browser URL and bearer token at startup.
+The binary starts an authenticated server on loopback by default. It prints the browser URL at startup; the random token travels inside that URL and is never printed on its own.
 
 ```text
 Open: http://127.0.0.1:54321/?token=<random-token>
-API token: <random-token>
 ```
 
 The tokenized URL exchanges the query token for an HttpOnly, SameSite=Strict cookie and redirects to `/`. API clients can instead send:

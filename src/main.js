@@ -51,7 +51,11 @@ editor.bindEditorEvents();
 editor.render();
 editor.updateResponsiveScale();
 editor._restoring = false;
-editor.scheduleAutosave();
+if (TypstVFS.hasDirtyFiles()) {
+  editor.scheduleAutosave();
+} else if (!editor.refreshLastSavedStatus()) {
+  editor.setSaveStatus(TypstVFS.localMode ? 'Folder connected' : 'Ready', 'saved');
+}
 if (editor.lastSavedAt) {
   editor.updateLastSavedStatus(TypstVFS.localMode || TypstVFS.directoryHandle ? '' : ' in browser');
 }
@@ -98,6 +102,7 @@ TypstCompletionEngine.onAsyncUpdate = function(allowAutoOpen) {
 };
 TypstCompletionEngine.onDiagnosticsUpdate = function(diags) {
   TypstWasmBridge.setLspDiagnostics(diags);
+  editor.syncSourceDiagnostics();
   editor.updateSidebarPanes();
   editor.updateDebugInspector();
 };
@@ -105,6 +110,7 @@ TypstWasmBridge.onUpdateCallback = function() {
   editor.render(true);
 };
 TypstWasmBridge.onDiagnosticsChangeCallback = function() {
+  editor.syncSourceDiagnostics();
   editor.updateSidebarPanes();
 };
 if (TypstVFS.localMode) {
@@ -138,8 +144,20 @@ if (document.fonts && document.fonts.ready) {
 
 window.addEventListener('resize', function() {
   editor.updateResponsiveScale();
+  editor.updateFileActiveIndicator(false);
+  var lspPopup = document.getElementById('lspPopup');
+  if (lspPopup && lspPopup.classList.contains('open')) editor.updateLspPopup(false);
   editor.scheduleSessionSave();
 });
+
+if (editor.hiddenInput) {
+  editor.hiddenInput.addEventListener('focus', function() {
+    if (!editor._activeInlineCm && editor.viewMode === 'wysiwyg') {
+      editor.cursorEngine.renderCarets(editor.cursors);
+      editor.cursorEngine.resetCaretBlink();
+    }
+  });
+}
 
 document.addEventListener('keydown', function(event) {
   if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 's') {
@@ -151,6 +169,10 @@ document.addEventListener('keydown', function(event) {
 
 var scrollSaveTimer = 0;
 function queueScrollSessionSave() {
+  var lspPopup = document.getElementById('lspPopup');
+  if (lspPopup && lspPopup.classList.contains('open')) {
+    editor.updateLspPopup(false);
+  }
   clearTimeout(scrollSaveTimer);
   scrollSaveTimer = setTimeout(function() { editor.scheduleSessionSave(); }, 150);
 }
@@ -162,7 +184,9 @@ window.addEventListener('pagehide', function() {
     editor.syncToVFS();
     var entry = TypstVFS.getFile(TypstVFS.activeFile, null, false);
     var hash = TypstVFS._localETags[TypstVFS.activeFile];
-    if (entry && entry.kind === 'text') {
+    var baseSrc = TypstVFS._localBaseSources[TypstVFS.activeFile];
+    var alreadySavingSame = TypstVFS.isLocalWriteInFlight(TypstVFS.activeFile) && editor._lastAutosaveSource === editor.rawSource;
+    if (entry && entry.kind === 'text' && editor.rawSource !== baseSrc && !alreadySavingSame) {
       localApi.writeFile(entry.name, editor.rawSource, {
         etag: hash ? '"' + hash + '"' : '',
         keepalive: true
@@ -176,7 +200,9 @@ document.addEventListener('visibilitychange', function() {
   if (document.visibilityState !== 'hidden') return;
   mirrorSession(editor);
   editor.flushSessionSave();
-  editor.autosaveToFileSystem();
+  if (editor._autosaveTimer || TypstVFS.hasDirtyFiles()) {
+    editor.flushAutosave();
+  }
 });
 
 if (typeof ResizeObserver !== 'undefined') {
@@ -198,6 +224,35 @@ if (typeof ResizeObserver !== 'undefined') {
 document.getElementById('compilerBadge').addEventListener('click', function() {
   editor.openSidebarTab('errors');
 });
+
+// Subtle page number jump input in bottom status bar
+var footerPageInput = document.getElementById('footerPageInput');
+if (footerPageInput) {
+  var commitPageJump = function() {
+    var total = Math.max(1, TypstWasmBridge.pageCount || 1);
+    var parsed = parseInt(footerPageInput.value, 10);
+    if (!isNaN(parsed) && parsed >= 1) {
+      editor.jumpToPage(Math.min(total, parsed));
+    } else {
+      editor.updateFooterStats();
+    }
+  };
+  footerPageInput.addEventListener('focus', function() {
+    footerPageInput.select();
+  });
+  footerPageInput.addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitPageJump();
+      footerPageInput.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      editor.updateFooterStats();
+      footerPageInput.blur();
+    }
+  });
+  footerPageInput.addEventListener('blur', commitPageJump);
+}
 
 // Topbar Menu Accelerators (Hover-switchable + Click-to-pin without toggling closed after hover)
 var topMenuWraps = document.querySelectorAll('.menu-wrap[data-top-menu]');
@@ -415,7 +470,6 @@ if (fontSizeSelect) {
     var val = fontSizeSelect.value;
     if (val) {
       editor.executeAction('set-font-size', val);
-      fontSizeSelect.value = '';
     }
     if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
       editor.hiddenInput.focus();
@@ -676,6 +730,71 @@ document.getElementById('btnCloseDebug').addEventListener('click', function() {
   document.getElementById('debugDrawer').classList.remove('open');
   editor.updateResponsiveScale();
 });
+
+// Resizable Left Sidebar
+(function initSidebarResizer() {
+  var sidebar = document.getElementById('leftSidebar');
+  var resizer = document.getElementById('sidebarResizer');
+  if (!sidebar || !resizer) return;
+
+  function applySidebarWidth(px) {
+    var maxW = Math.min(480, Math.round(window.innerWidth * 0.65));
+    var clamped = Math.max(148, Math.min(maxW, Math.round(px)));
+    sidebar.style.setProperty('--sidebar-width', clamped + 'px');
+    sidebar.dataset.sidebarWidth = String(clamped);
+    resizer.setAttribute('aria-valuenow', String(clamped));
+    editor.updateResponsiveScale();
+    editor.updateFileActiveIndicator(false);
+    document.querySelector('.sidebar-tabs')?.dispatchEvent(new Event('segmented:refresh'));
+  }
+
+  var dragging = false;
+  var dragStartX = 0;
+  var dragStartWidth = 0;
+
+  resizer.addEventListener('pointerdown', function(e) {
+    if (!sidebar.classList.contains('open')) return;
+    e.preventDefault();
+    dragging = true;
+    dragStartX = e.clientX;
+    dragStartWidth = sidebar.getBoundingClientRect().width;
+    resizer.classList.add('dragging');
+    resizer.setPointerCapture?.(e.pointerId);
+  });
+
+  window.addEventListener('pointermove', function(e) {
+    if (!dragging) return;
+    applySidebarWidth(dragStartWidth + (e.clientX - dragStartX));
+  });
+
+  function stopDrag(e) {
+    if (!dragging) return;
+    dragging = false;
+    resizer.classList.remove('dragging');
+    if (e && e.pointerId !== undefined) resizer.releasePointerCapture?.(e.pointerId);
+    editor.scheduleSessionSave();
+  }
+  window.addEventListener('pointerup', stopDrag);
+  window.addEventListener('pointercancel', stopDrag);
+
+  resizer.addEventListener('dblclick', function() {
+    sidebar.style.removeProperty('--sidebar-width');
+    delete sidebar.dataset.sidebarWidth;
+    editor.updateResponsiveScale();
+    editor.updateFileActiveIndicator(false);
+    document.querySelector('.sidebar-tabs')?.dispatchEvent(new Event('segmented:refresh'));
+    editor.scheduleSessionSave();
+  });
+
+  resizer.addEventListener('keydown', function(e) {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    var step = e.shiftKey ? 32 : 12;
+    var curW = sidebar.getBoundingClientRect().width || 240;
+    applySidebarWidth(curW + (e.key === 'ArrowRight' ? step : -step));
+    editor.scheduleSessionSave();
+  });
+})();
 document.querySelector('.debug-tabs').addEventListener('click', function(e) {
   var btn = e.target.closest ? e.target.closest('[data-debug-tab]') : null;
   if (!btn) return;

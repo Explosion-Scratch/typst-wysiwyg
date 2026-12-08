@@ -50,8 +50,10 @@ function writeRecord(key, value) {
 function mirrorSnapshot(snapshot) {
   try {
     localStorage.setItem(MIRROR_KEY, JSON.stringify(snapshot));
+    return true;
   } catch (err) {
     console.warn('Workspace localStorage mirror failed:', err);
+    return false;
   }
 }
 
@@ -107,6 +109,7 @@ function captureSnapshot(editor) {
     },
     ui: {
       sidebarOpen: Boolean(document.getElementById('leftSidebar')?.classList.contains('open')),
+      sidebarWidth: parseInt(document.getElementById('leftSidebar')?.dataset.sidebarWidth || '', 10) || null,
       activeSideTab: activeTab ? activeTab.getAttribute('data-side-tab') : 'outline'
     }
   };
@@ -116,10 +119,12 @@ function saveSnapshot(snapshot) {
   var stable = typeof structuredClone === 'function'
     ? structuredClone(snapshot)
     : JSON.parse(JSON.stringify(snapshot));
-  mirrorSnapshot(stable);
-  return writeRecord('session', stable).catch(function(err) {
+  var mirrored = mirrorSnapshot(stable);
+  return writeRecord('session', stable).then(function(idbSaved) {
+    return Boolean(idbSaved || mirrored);
+  }).catch(function(err) {
     console.warn('Workspace IndexedDB save failed:', err);
-    return false;
+    return mirrored;
   });
 }
 
@@ -190,6 +195,11 @@ async function restoreSession(editor) {
     sidebar.classList.toggle('open', open);
     sidebar.setAttribute('aria-hidden', open ? 'false' : 'true');
     editor.workspaceEl?.classList.toggle('sidebar-open', open);
+    var savedWidth = Number(snapshot.ui && snapshot.ui.sidebarWidth);
+    if (Number.isFinite(savedWidth) && savedWidth >= 148 && savedWidth <= 480) {
+      sidebar.style.setProperty('--sidebar-width', savedWidth + 'px');
+      sidebar.dataset.sidebarWidth = String(Math.round(savedWidth));
+    }
   }
   if (snapshot.ui && snapshot.ui.activeSideTab) editor.openSidebarTab(snapshot.ui.activeSideTab, false);
 

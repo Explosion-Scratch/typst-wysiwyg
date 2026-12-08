@@ -4,14 +4,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-VERSION="${VERSION:-$(node -p "require('./package.json').version")}"
+VERSION="${VERSION:-$(bun -p "require('./package.json').version")}"
 OUT_DIR="$ROOT/build/universal"
 BINARY="$ROOT/bin/typst-wysiwyg"
 
-npm ci
-npm test
+bun install
+bun test
 go test ./...
-npm run build
+bun run build
 
 mkdir -p "$OUT_DIR" "$ROOT/bin"
 for arch in arm64 amd64; do
@@ -19,8 +19,9 @@ for arch in arm64 amd64; do
     -tags embed \
     -trimpath \
     -ldflags "-s -w -X main.version=$VERSION" \
-    -o "$OUT_DIR/typst-wysiwyg-$arch" .
+    -o "$OUT_DIR/typst-wysiwyg-$arch" . &
 done
+wait
 
 lipo -create \
   "$OUT_DIR/typst-wysiwyg-arm64" \

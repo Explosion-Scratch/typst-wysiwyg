@@ -1,6 +1,3 @@
-// *************************************************************************/
-// Extracted from new.html lines 4625-4684.
-
 import { TypstScopeEvaluator } from './scope.js';
 import { escapeHtml } from './config.js';
 
@@ -8,7 +5,7 @@ import { escapeHtml } from './config.js';
  * 9. TYPST SYNTAX HIGHLIGHTER & EXPRESSION-SAFE UNIT SCRUBBER
  *************************************************************************/
 var TypstSyntaxHighlighter = {
-  tokenRegex: /^(\s*={1,6}\s+[^\n]*)|(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)(?![a-zA-Z0-9_-]))|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|([a-zA-Z_][a-zA-Z0-9_-]*(?=\s*:))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)|(-?\d+(?:\.\d+)?)|(\$[^$\n]*\$?)|([#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)|(\s+)|([^\s#\(\)\[\]\{\}:,+=\-\*\/<>|"']+)/gm,
+  tokenRegex: /^(\s*={1,6}\s+[^\n]*)|(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|("(?:\\.|[^"\\\n])*")|(#?<[a-zA-Z_][a-zA-Z0-9_.:-]*>|@[a-zA-Z_][a-zA-Z0-9_.:-]*)|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)(?![a-zA-Z0-9_-]))|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|([a-zA-Z_][a-zA-Z0-9_-]*(?=\s*:))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)(?![a-zA-Z0-9_])|(0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|-?\d+(?:\.\d+)?)(?![a-zA-Z0-9_])|(\$)|([#\(\)\[\]\{\}:.,+=\-\*\/<>|"']+)|(\s+)|([^\s#\(\)\[\]\{\}:.,+=\-\*\/<>|"']+)/gm,
 
   // Checks whether a unit token in rawCode is part of a binary expression like `2pt + col`
   isCompoundUnitExpression: function(rawCode, matchIndex, matchLen) {
@@ -76,6 +73,9 @@ var TypstSyntaxHighlighter = {
     var out = '';
     var re = new RegExp(this.tokenRegex.source, 'gm');
     var m;
+    var modeStack = [];
+    var afterCall = false;
+    var afterCallParen = false;
     while ((m = re.exec(rawCode)) !== null) {
       var tok = m[0];
       var tStart = absStart + m.index;
@@ -83,11 +83,17 @@ var TypstSyntaxHighlighter = {
       var cls = 't-run';
       var extraAttrs = '';
       var swatchHtml = '';
+      var topMode = modeStack.length ? modeStack[modeStack.length - 1] : 'root';
+      var inContentText = topMode === 'content';
 
       if (m[1]) {
         cls = 'tok-heading';
+        afterCall = false;
+        afterCallParen = false;
       } else if (m[2]) {
         cls = 'tok-comment';
+        afterCall = false;
+        afterCallParen = false;
       } else if (m[3]) {
         var cleanFn = tok.replace(/^#/, '');
         var hexInside = cleanFn.match(/^rgb\(\s*["'](#[0-9a-fA-F]{3,8})["']\s*\)$/);
@@ -125,39 +131,113 @@ var TypstSyntaxHighlighter = {
             swatchHtml +
             '<span class="' + innerCls + '" data-seg-start="' + (tStart + argStartIdx) + '" data-seg-end="' + (tStart + closeParenIdx) + '" data-seg-kind="' + kind + '">' + escapeHtml(innerPart) + '</span>' +
             '<span class="tok-sym" data-seg-start="' + (tStart + closeParenIdx) + '" data-seg-end="' + tEnd + '" data-seg-kind="' + kind + '">' + escapeHtml(suffixPart) + '</span>';
+          afterCall = false;
+          afterCallParen = true;
           continue;
         }
         cls = 'tok-fn';
+        afterCall = false;
+        afterCallParen = false;
       } else if (m[4]) {
-        cls = 'tok-str';
-        if (/^["']#[0-9a-fA-F]{3,8}["']$/.test(tok)) {
+        cls = inContentText ? 't-run' : 'tok-str';
+        if (!inContentText && /^"#[0-9a-fA-F]{3,8}"$/.test(tok)) {
           var hexVal = tok.slice(1, -1);
           var parsedCol = TypstScopeEvaluator.parseHexColor(hexVal);
           swatchHtml = '<span class="color-swatch" style="background:' + escapeHtml(parsedCol.css) + '" data-color-start="' + (tStart + 1) + '" data-color-end="' + (tEnd - 1) + '" data-color-mode="hex" data-color-hex="' + escapeHtml(hexVal) + '" title="Pick color (' + escapeHtml(hexVal) + ')"></span>';
         }
+        afterCall = false;
+        afterCallParen = false;
       } else if (m[5]) {
-        cls = 'tok-kw';
+        cls = 'tok-label';
+        afterCall = false;
+        afterCallParen = false;
       } else if (m[6]) {
-        cls = 'tok-fn';
+        var kwStartsCode = tok.startsWith('#');
+        cls = (!inContentText || kwStartsCode) ? 'tok-kw' : 't-run';
+        afterCall = false;
+        afterCallParen = false;
       } else if (m[7]) {
-        cls = 'tok-param';
-      } else if (m[8] !== undefined && m[9] !== undefined) {
-        var isCompound = this.isCompoundUnitExpression(rawCode, m.index, tok.length);
-        cls = 'tok-num unit-scrub';
-        extraAttrs =
-          ' data-unit-start="' + tStart + '"' +
-          ' data-unit-end="' + tEnd + '"' +
-          ' data-unit-val="' + escapeHtml(m[8]) + '"' +
-          ' data-unit-suffix="' + escapeHtml(m[9]) + '"' +
-          (isCompound ? ' data-unit-compound="true"' : '') +
-          ' title="Drag up/down to scrub (' + escapeHtml(tok) + '), hold Shift for 0.1 steps"';
-      } else if (m[10]) {
-        cls = 'tok-num';
+        var fnStartsCode = tok.startsWith('#') || topMode === 'code-paren' || topMode === 'code-brace' || topMode === 'root';
+        cls = fnStartsCode ? 'tok-fn' : 't-run';
+        afterCall = fnStartsCode;
+        afterCallParen = false;
+      } else if (m[8]) {
+        cls = inContentText ? 't-run' : 'tok-param';
+        afterCall = false;
+        afterCallParen = false;
+      } else if (m[9] !== undefined && m[10] !== undefined) {
+        if (inContentText) {
+          cls = 't-run';
+        } else {
+          var isCompound = this.isCompoundUnitExpression(rawCode, m.index, tok.length);
+          cls = 'tok-num unit-scrub';
+          extraAttrs =
+            ' data-unit-start="' + tStart + '"' +
+            ' data-unit-end="' + tEnd + '"' +
+            ' data-unit-val="' + escapeHtml(m[9]) + '"' +
+            ' data-unit-suffix="' + escapeHtml(m[10]) + '"' +
+            (isCompound ? ' data-unit-compound="true"' : '') +
+            ' title="Drag up/down to scrub (' + escapeHtml(tok) + '), hold Shift for 0.1 steps"';
+        }
+        afterCall = false;
+        afterCallParen = false;
       } else if (m[11]) {
-        cls = 'tok-math';
+        cls = inContentText ? 't-run' : 'tok-num';
+        afterCall = false;
+        afterCallParen = false;
       } else if (m[12]) {
+        cls = 'tok-math';
+        afterCall = false;
+        afterCallParen = false;
+      } else if (m[13]) {
         cls = 'tok-sym';
+        for (var si = 0; si < tok.length; si++) {
+          var sch = tok[si];
+          var curTop = modeStack.length ? modeStack[modeStack.length - 1] : 'root';
+          if (sch === '(') {
+            if (afterCall || curTop === 'code-paren' || curTop === 'code-brace' || curTop === 'root') {
+              modeStack.push('code-paren');
+            }
+            afterCall = false;
+            afterCallParen = false;
+          } else if (sch === ')') {
+            if (curTop === 'code-paren') {
+              modeStack.pop();
+              afterCallParen = true;
+            } else {
+              afterCallParen = false;
+            }
+            afterCall = false;
+          } else if (sch === '{') {
+            if (curTop !== 'content' || tok[si - 1] === '#') {
+              modeStack.push('code-brace');
+            }
+            afterCall = false;
+            afterCallParen = false;
+          } else if (sch === '}') {
+            if (curTop === 'code-brace') modeStack.pop();
+            afterCall = false;
+            afterCallParen = false;
+          } else if (sch === '[') {
+            if (afterCall || afterCallParen || curTop === 'code-paren' || curTop === 'code-brace' || tok[si - 1] === '#') {
+              modeStack.push('content');
+            }
+            afterCall = false;
+            afterCallParen = false;
+          } else if (sch === ']') {
+            if (curTop === 'content') modeStack.pop();
+            afterCall = false;
+            afterCallParen = false;
+          } else if (sch !== '#') {
+            afterCall = false;
+            afterCallParen = false;
+          }
+        }
       } else if (m[14]) {
+        // whitespace preserves afterCall / afterCallParen
+      } else if (m[15]) {
+        afterCall = false;
+        afterCallParen = false;
         var cleanIdent = tok.replace(/^#/, '');
         if (Object.prototype.hasOwnProperty.call(TypstScopeEvaluator.namedColors, cleanIdent)) {
           var namedHex = TypstScopeEvaluator.namedColors[cleanIdent];

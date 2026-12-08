@@ -80,8 +80,9 @@ func TestServerAuthStaticFilesAndWorkspaceAPI(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || string(data) != "console.log('ok')" {
 		t.Fatalf("static response = %d %q", resp.StatusCode, data)
 	}
-	if !strings.Contains(resp.Header.Get("Content-Security-Policy"), "wasm-unsafe-eval") {
-		t.Fatalf("missing CSP: %q", resp.Header.Get("Content-Security-Policy"))
+	csp := resp.Header.Get("Content-Security-Policy")
+	if !strings.Contains(csp, "wasm-unsafe-eval") || !strings.Contains(csp, "default-src 'self' blob:") || !strings.Contains(csp, "frame-src 'self' blob:") {
+		t.Fatalf("unexpected CSP: %q", csp)
 	}
 }
 

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { packageKey, scanPackageSpecs } from '../src/package-specs.js';
+import { TypstVFS } from '../src/vfs.js';
 import { EditorDefaults } from '../src/config.js';
 
 test('package scanning finds preview imports across text files and deduplicates them', () => {
@@ -33,4 +34,20 @@ test('package scanning ignores malformed and non-preview specs', () => {
     },
   });
   assert.deepEqual(specs, [{ namespace: 'preview', name: 'good', version: '1.2.3' }]);
+});
+
+test('package cache refresh does not fire onReady when packages are already cached', async () => {
+  globalThis.window = globalThis.window || globalThis;
+  const { TypstPackageCache } = await import('../src/package-cache.js');
+  TypstVFS.files = {
+    'main.typ': { kind: 'text', content: '#import "@preview/fletcher:0.5.8": *' },
+  };
+  TypstPackageCache.packageBytes = new Map([['preview/fletcher@0.5.8', new Uint8Array([1, 2, 3])]]);
+  TypstPackageCache.loading = new Map();
+  let readyCalls = 0;
+  TypstPackageCache.onReady = () => { readyCalls++; };
+  const newlyLoaded = await TypstPackageCache.refresh();
+  assert.equal(newlyLoaded, false);
+  assert.equal(readyCalls, 0);
+  TypstPackageCache.onReady = null;
 });

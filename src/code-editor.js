@@ -9,12 +9,15 @@ import {
   Decoration,
   ViewPlugin,
   WidgetType,
+  tooltips,
 } from '@codemirror/view';
 import {
   defaultKeymap,
   history,
   historyKeymap,
   indentWithTab,
+  undo as cmUndo,
+  redo as cmRedo,
 } from '@codemirror/commands';
 import {
   StreamLanguage,
@@ -29,6 +32,7 @@ import {
   startCompletion,
 } from '@codemirror/autocomplete';
 import { searchKeymap, openSearchPanel, highlightSelectionMatches } from '@codemirror/search';
+import { linter, setDiagnostics } from '@codemirror/lint';
 import { tags } from '@lezer/highlight';
 
 import { TypstScopeEvaluator } from './scope.js';
@@ -44,12 +48,39 @@ const TYPST_KEYWORDS = new Set([
   'for', 'while', 'in', 'return', 'break', 'continue', 'and', 'or',
   'not', 'true', 'false', 'none', 'auto', 'as',
 ]);
+const TYPST_STMT_KEYWORDS = new Set([
+  'let', 'set', 'show', 'import', 'include', 'context', 'if', 'for', 'while', 'return',
+]);
 
 const typstStreamLanguage = StreamLanguage.define({
   startState() {
-    return { blockCommentDepth: 0 };
+    return {
+      blockCommentDepth: 0,
+      stack: [],
+      afterCall: false,
+      afterCallParen: false,
+      afterDot: false,
+    };
+  },
+  copyState(state) {
+    return {
+      blockCommentDepth: state.blockCommentDepth,
+      stack: state.stack.slice(),
+      afterCall: state.afterCall,
+      afterCallParen: state.afterCallParen,
+      afterDot: state.afterDot,
+    };
   },
   token(stream, state) {
+    if (stream.sol()) {
+      const topMode = state.stack.length ? state.stack[state.stack.length - 1] : 'markup';
+      if (topMode === 'code-stmt' && !/^\s*(?:else\b|\.|,|\[|\(|;)/.test(stream.string)) {
+        state.stack.pop();
+      }
+    }
+    const mode = state.stack.length ? state.stack[state.stack.length - 1] : 'markup';
+    const isMarkup = mode === 'markup' || mode === 'content';
+
     if (state.blockCommentDepth > 0) {
       while (!stream.eol()) {
         if (stream.match('/*')) state.blockCommentDepth++;
@@ -61,7 +92,10 @@ const typstStreamLanguage = StreamLanguage.define({
       return 'comment';
     }
 
-    if (stream.sol() && stream.match(/^\s*={1,6}\s+.*$/)) {
+    if (isMarkup && stream.sol() && stream.match(/^\s*={1,6}\s+.*$/)) {
+      state.afterCall = false;
+      state.afterCallParen = false;
+      state.afterDot = false;
       return 'heading';
     }
 
@@ -69,11 +103,17 @@ const typstStreamLanguage = StreamLanguage.define({
 
     if (stream.match('//')) {
       stream.skipToEnd();
+      state.afterCall = false;
+      state.afterCallParen = false;
+      state.afterDot = false;
       return 'comment';
     }
 
     if (stream.match('/*')) {
       state.blockCommentDepth = 1;
+      state.afterCall = false;
+      state.afterCallParen = false;
+      state.afterDot = false;
       while (!stream.eol()) {
         if (stream.match('/*')) state.blockCommentDepth++;
         else if (stream.match('*/')) {
@@ -84,44 +124,34 @@ const typstStreamLanguage = StreamLanguage.define({
       return 'comment';
     }
 
-    if (stream.peek() === '"') {
+    const wasAfterCall = state.afterCall;
+    const wasAfterCallParen = state.afterCallParen;
+    const wasAfterDot = state.afterDot;
+    state.afterCall = false;
+    state.afterCallParen = false;
+    state.afterDot = false;
+
+    if (stream.peek() === '\\') {
       stream.next();
-      while (!stream.eol()) {
-        const ch = stream.next();
-        if (ch === '\\') stream.next();
-        else if (ch === '"') break;
-      }
-      return 'string';
+      if (!stream.eol()) stream.next();
+      return 'escape';
     }
 
     if (stream.peek() === '$') {
       stream.next();
-      while (!stream.eol()) {
-        const ch = stream.next();
-        if (ch === '\\') stream.next();
-        else if (ch === '$') break;
-      }
+      if (mode === 'math') state.stack.pop();
+      else state.stack.push('math');
       return 'atom';
     }
 
-    if (stream.peek() === '*') {
+    if (!isMarkup && stream.peek() === '"') {
       stream.next();
       while (!stream.eol()) {
         const ch = stream.next();
-        if (ch === '\\') stream.next();
-        else if (ch === '*') break;
+        if (ch === '\\') { if (!stream.eol()) stream.next(); }
+        else if (ch === '"') break;
       }
-      return 'strong';
-    }
-
-    if (stream.peek() === '_') {
-      stream.next();
-      while (!stream.eol()) {
-        const ch = stream.next();
-        if (ch === '\\') stream.next();
-        else if (ch === '_') break;
-      }
-      return 'emphasis';
+      return 'string';
     }
 
     if (stream.peek() === '`') {
@@ -132,32 +162,156 @@ const typstStreamLanguage = StreamLanguage.define({
       return 'monospace';
     }
 
-    if (stream.match(/^<[a-zA-Z_][a-zA-Z0-9_:-]*>/)) return 'labelName';
-    if (stream.match(/^@[a-zA-Z_][a-zA-Z0-9_:-]*/)) return 'labelName';
+    if (stream.match(/^#?<[a-zA-Z_][a-zA-Z0-9_.:-]*>/)) return 'labelName';
+    if (stream.match(/^@[a-zA-Z_][a-zA-Z0-9_.:-]*/)) return 'labelName';
 
-    if (stream.match(/^-?\d+(?:\.\d+)?(?:pt|mm|cm|in|em|%|deg|rad|fr)?\b/)) {
-      return 'number';
+    if (stream.match('#{')) {
+      state.stack.push('code-brace');
+      return 'punctuation';
+    }
+    if (stream.match('#(')) {
+      state.stack.push('code-paren');
+      return 'punctuation';
+    }
+    if (stream.match('#[')) {
+      state.stack.push('content');
+      return 'punctuation';
     }
 
     if (stream.match(/^#[a-zA-Z_][a-zA-Z0-9_-]*/)) {
       const word = stream.current().slice(1);
-      if (TYPST_KEYWORDS.has(word)) return 'keyword';
-      if (stream.peek() === '(' || stream.peek() === '[') return 'function';
+      if (TYPST_KEYWORDS.has(word)) {
+        if (TYPST_STMT_KEYWORDS.has(word) || word === 'else') {
+          state.stack.push('code-stmt');
+        }
+        return 'keyword';
+      }
+      if (stream.peek() === '.') {
+        state.afterDot = true;
+        return 'variableName';
+      }
+      if (/^\s*[\(\[]/.test(stream.string.slice(stream.pos))) {
+        state.afterCall = true;
+        return 'variableName.function';
+      }
       return 'variableName';
     }
 
-    if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*:)/)) {
+    if (wasAfterDot && stream.match(/^[a-zA-Z_][a-zA-Z0-9_-]*/)) {
+      if (stream.peek() === '.') {
+        state.afterDot = true;
+        return 'propertyName';
+      }
+      if (/^\s*[\(\[]/.test(stream.string.slice(stream.pos))) {
+        state.afterCall = true;
+        return 'variableName.function';
+      }
       return 'propertyName';
     }
 
-    if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_-]*/)) {
-      const word = stream.current();
-      if (TYPST_KEYWORDS.has(word)) return 'keyword';
-      if (stream.peek() === '(' || stream.peek() === '[') return 'function';
-      return 'variableName';
+    if (stream.peek() === '.' && (!isMarkup || wasAfterCallParen || wasAfterDot)) {
+      stream.next();
+      state.afterDot = true;
+      return 'punctuation';
     }
 
-    if (stream.match(/^[=+\-*/<>!&|:,;.()[\]{}#]+/)) {
+    if (!isMarkup) {
+      if (stream.match(/^(?:0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|-?\d+(?:\.\d+)?(?:e[+-]?\d+)?)(?:pt|mm|cm|in|em|%|deg|rad|fr)?(?![a-zA-Z0-9_])/)) {
+        return 'number';
+      }
+      if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*:)/)) {
+        return 'propertyName';
+      }
+      if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_-]*/)) {
+        const word = stream.current();
+        if (TYPST_KEYWORDS.has(word)) return 'keyword';
+        if (stream.peek() === '.') {
+          state.afterDot = true;
+          return 'variableName';
+        }
+        if (/^\s*[\(\[]/.test(stream.string.slice(stream.pos))) {
+          state.afterCall = true;
+          return 'variableName.function';
+        }
+        return mode === 'math' ? 'atom' : 'variableName';
+      }
+    }
+
+    if (mode === 'content' && stream.peek() === ']') {
+      stream.next();
+      state.stack.pop();
+      return 'punctuation';
+    }
+
+    if (stream.peek() === '(') {
+      stream.next();
+      if (wasAfterCall || !isMarkup) {
+        state.stack.push('code-paren');
+      }
+      return 'punctuation';
+    }
+
+    if (stream.peek() === ')') {
+      stream.next();
+      if (mode === 'code-paren') {
+        state.stack.pop();
+        state.afterCallParen = true;
+      }
+      return 'punctuation';
+    }
+
+    if (stream.peek() === '{' && !isMarkup) {
+      stream.next();
+      state.stack.push('code-brace');
+      return 'punctuation';
+    }
+
+    if (stream.peek() === '}' && mode === 'code-brace') {
+      stream.next();
+      state.stack.pop();
+      return 'punctuation';
+    }
+
+    if (stream.peek() === ';' && mode === 'code-stmt') {
+      stream.next();
+      state.stack.pop();
+      return 'punctuation';
+    }
+
+    if (stream.peek() === '[' && (wasAfterCall || wasAfterCallParen || !isMarkup)) {
+      stream.next();
+      state.stack.push('content');
+      return 'punctuation';
+    }
+
+    if (isMarkup) {
+      const prevChar = stream.pos > 0 ? stream.string[stream.pos - 1] : '';
+      const atWordBoundary = stream.pos === 0 || /[\s([{"']/.test(prevChar);
+      const restOfLine = stream.string.slice(stream.pos + 1);
+      if (atWordBoundary && stream.peek() === '*' && restOfLine.length > 0 && !/^\s/.test(restOfLine) && /(?:^|[^\\])\*/.test(restOfLine)) {
+        stream.next();
+        while (!stream.eol()) {
+          const ch = stream.next();
+          if (ch === '\\') { if (!stream.eol()) stream.next(); }
+          else if (ch === '*') break;
+        }
+        return 'strong';
+      }
+      if (atWordBoundary && stream.peek() === '_' && restOfLine.length > 0 && !/^\s/.test(restOfLine) && /(?:^|[^\\])_/.test(restOfLine)) {
+        stream.next();
+        while (!stream.eol()) {
+          const ch = stream.next();
+          if (ch === '\\') { if (!stream.eol()) stream.next(); }
+          else if (ch === '_') break;
+        }
+        return 'emphasis';
+      }
+      if (stream.match(/^[a-zA-Z_][a-zA-Z0-9_-]*/)) {
+        return null;
+      }
+    }
+
+    if (stream.match(/^[=+\-*/<>!&|:,;.()[\]{}#_^~]+/)) {
       return 'punctuation';
     }
 
@@ -181,6 +335,7 @@ const typstHighlightStyle = HighlightStyle.define([
   { tag: tags.punctuation, color: '#64748b' },
   { tag: tags.labelName, color: '#0284c7' },
   { tag: tags.variableName, color: '#191919' },
+  { tag: tags.escape, color: '#64748b' },
 ]);
 
 function createTypstTheme(isFullSource) {
@@ -249,6 +404,58 @@ function createTypstTheme(isFullSource) {
       maxHeight: '260px',
       overflowY: 'auto',
       lineHeight: '1.45',
+    },
+    '.cm-lintRange-error': {
+      backgroundImage:
+        'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%276%27 height=%273%27 viewBox=%270 0 6 3%27%3E%3Cpath d=%27M0 2.3 Q1.5 0.5 3 2.3 T6 2.3%27 fill=%27none%27 stroke=%27%23dc2626%27 stroke-width=%271.15%27 stroke-linecap=%27round%27/%3E%3C/svg%3E")',
+      backgroundPosition: 'left bottom',
+      backgroundRepeat: 'repeat-x',
+      backgroundColor: 'rgba(220, 38, 38, 0.06)',
+      textDecoration: 'none',
+      paddingBottom: '1px',
+      borderRadius: '2px',
+    },
+    '.cm-lintRange-warning': {
+      backgroundImage:
+        'url("data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 width=%276%27 height=%273%27 viewBox=%270 0 6 3%27%3E%3Cpath d=%27M0 2.3 Q1.5 0.5 3 2.3 T6 2.3%27 fill=%27none%27 stroke=%27%23d97706%27 stroke-width=%271.15%27 stroke-linecap=%27round%27/%3E%3C/svg%3E")',
+      backgroundPosition: 'left bottom',
+      backgroundRepeat: 'repeat-x',
+      backgroundColor: 'rgba(217, 119, 6, 0.06)',
+      textDecoration: 'none',
+      paddingBottom: '1px',
+      borderRadius: '2px',
+    },
+    '.cm-lintRange-info': {
+      backgroundImage: 'none',
+      borderBottom: '1px dotted #2563eb',
+    },
+    '.cm-tooltip-lint': {
+      padding: '0',
+      overflow: 'hidden',
+    },
+    '.cm-diagnostic': {
+      padding: '8px 10px',
+      borderLeft: 'none',
+      fontFamily: 'var(--font-sans)',
+      fontSize: '12px',
+      lineHeight: '1.4',
+    },
+    '.cm-diagnostic-error': {
+      backgroundColor: '#fef2f2',
+      color: '#191919',
+    },
+    '.cm-diagnostic-warning': {
+      backgroundColor: '#fffbeb',
+      color: '#191919',
+    },
+    '.cm-lint-tip-msg': {
+      fontWeight: '500',
+      color: '#191919',
+    },
+    '.cm-lint-tip-hint': {
+      marginTop: '4px',
+      fontSize: '11px',
+      color: '#6b6b6b',
     },
     '.cm-tooltip-autocomplete > ul': {
       fontFamily: 'var(--font-mono)',
@@ -356,7 +563,7 @@ class ColorSwatchWidget extends WidgetType {
 function buildColorSwatchDecorations(view) {
   const builder = [];
   const doc = view.state.doc;
-  const re = /(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|(["']#[0-9a-fA-F]{3,8}["'])/g;
+  const re = /(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|(["']#[0-9a-fA-F]{3,8}["'])|(#([a-zA-Z]+)\b)/g;
 
   for (const { from, to } of view.visibleRanges) {
     const text = doc.sliceString(from, to);
@@ -395,6 +602,15 @@ function buildColorSwatchDecorations(view) {
             widget: new ColorSwatchWidget(parsed.css, hexVal, absStart + 1, absStart + tok.length - 1, 'hex'),
             side: -1,
           }).range(absStart + 1),
+        );
+      } else if (m[3] && Object.prototype.hasOwnProperty.call(TypstScopeEvaluator.namedColors, m[4])) {
+        const namedHex = TypstScopeEvaluator.namedColors[m[4]];
+        const parsedNamed = TypstScopeEvaluator.parseHexColor(namedHex);
+        builder.push(
+          Decoration.widget({
+            widget: new ColorSwatchWidget(parsedNamed.css, namedHex, absStart, absStart + tok.length, 'expr'),
+            side: -1,
+          }).range(absStart),
         );
       }
     }
@@ -481,7 +697,18 @@ const semanticDecosField = StateField.define({
     for (const e of tr.effects) {
       if (e.is(setSemanticDecosEffect)) return e.value;
     }
-    return tr.docChanged ? decos.map(tr.changes) : decos;
+    if (!tr.docChanged) return decos;
+    let mapped = decos.map(tr.changes);
+    tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
+      const fFrom = Math.max(0, fromB - 1);
+      const fTo = Math.min(tr.newDoc.length, toB + 1);
+      mapped = mapped.update({
+        filterFrom: fFrom,
+        filterTo: fTo,
+        filter: (from, to) => to < fromB || from > toB,
+      });
+    });
+    return mapped;
   },
   provide: (f) => EditorView.decorations.from(f),
 });
@@ -495,12 +722,20 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
           this._timer = null;
           this._seq = 0;
           this._destroyed = false;
-          this.scheduleFetch(view, 40);
+          const lsp = getTinymistLsp();
+          if (lsp && lsp.isReady()) {
+            this.scheduleFetch(view, 0);
+          } else if (lsp && lsp.ready) {
+            lsp.ready.then(() => {
+              if (!this._destroyed) this.scheduleFetch(view, 0);
+            }).catch(() => {});
+          }
         }
 
         update(update) {
           if (update.docChanged) {
-            this.scheduleFetch(update.view, 140);
+            this._seq++;
+            this.scheduleFetch(update.view, 70);
           }
         }
 
@@ -523,6 +758,7 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
 
           const seq = ++this._seq;
           const fullText = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
+          const blockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
           const uri = fileUriFor(TypstVFS.activeFile);
           try {
             await lsp.syncDocument(uri, fullText);
@@ -531,8 +767,11 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
             });
             if (this._destroyed || seq !== this._seq || !res || !Array.isArray(res.data)) return;
 
+            const currentFull = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
+            const currentBlockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
+            if (currentFull !== fullText || currentBlockStart !== blockStart) return;
+
             const data = res.data;
-            const blockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
             const docLen = view.state.doc.length;
             const marks = [];
             let line = 0;
@@ -557,6 +796,7 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
               if (lFrom < 0 || lTo > docLen || lTo <= lFrom) continue;
 
               const tName = legend.tokenTypes[typeIdx] || '';
+              if (tName === 'text' && !modMask) continue;
               const safeType = tName.replace(/[^a-zA-Z0-9_-]/g, '-');
               const modClasses = [];
               if (Array.isArray(legend.tokenModifiers)) {
@@ -567,7 +807,9 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
                 }
               }
               const cls = ('cm-sem-' + safeType + ' ' + modClasses.join(' ')).trim();
-              marks.push(Decoration.mark({ class: cls }).range(lFrom, lTo));
+              if (cls) {
+                marks.push(Decoration.mark({ class: cls }).range(lFrom, lTo));
+              }
             }
 
             if (!this._destroyed && seq === this._seq) {
@@ -593,6 +835,8 @@ export function createTypstCodeEditor(opts) {
     onSelectionChange,
     onExitUp,
     onExitDown,
+    onExitLeft,
+    onExitRight,
     onEscape,
     onSave,
     onSetHeadingLevel,
@@ -677,6 +921,32 @@ export function createTypstCodeEditor(opts) {
         return false;
       },
     },
+    {
+      key: 'ArrowLeft',
+      run: (cmView) => {
+        if (!isFullSource && onExitLeft) {
+          const sel = cmView.state.selection.main;
+          if (sel.empty && sel.head === 0) {
+            onExitLeft();
+            return true;
+          }
+        }
+        return false;
+      },
+    },
+    {
+      key: 'ArrowRight',
+      run: (cmView) => {
+        if (!isFullSource && onExitRight) {
+          const sel = cmView.state.selection.main;
+          if (sel.empty && sel.head === cmView.state.doc.length) {
+            onExitRight();
+            return true;
+          }
+        }
+        return false;
+      },
+    },
   ];
 
   const extensions = [
@@ -721,6 +991,7 @@ export function createTypstCodeEditor(opts) {
       activateOnTyping: true,
       icons: true,
     }),
+    ...(isFullSource ? [] : [tooltips({ parent: document.body, position: 'fixed' })]),
     createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource }),
     keymap.of([
       ...extraKeymaps,
@@ -749,7 +1020,27 @@ export function createTypstCodeEditor(opts) {
   ];
 
   if (isFullSource) {
-    extensions.push(lineNumbers(), highlightActiveLineGutter());
+    extensions.push(lineNumbers(), highlightActiveLineGutter(), linter(null));
+  }
+
+  function expandDiagnosticRange(doc, rawFrom, rawTo) {
+    const len = doc.length;
+    if (len === 0) return { from: 0, to: 0 };
+    let from = Math.max(0, Math.min(len, rawFrom || 0));
+    let to = Math.max(from, Math.min(len, rawTo || from));
+    if (to > from) return { from, to };
+    const line = doc.lineAt(from);
+    const rest = line.text.slice(from - line.from);
+    const tokenMatch = rest.match(/^(?:#?[a-zA-Z_][a-zA-Z0-9_-]*|[^\s]+)/);
+    if (tokenMatch && tokenMatch[0].length > 0) {
+      to = Math.min(line.to, from + tokenMatch[0].length);
+    } else if (from < line.to) {
+      to = from + 1;
+    } else if (line.from < line.to) {
+      from = Math.max(line.from, from - 1);
+      to = line.to;
+    }
+    return { from, to };
   }
 
   const state = EditorState.create({
@@ -770,7 +1061,9 @@ export function createTypstCodeEditor(opts) {
       const targetLen = String(text || '').length;
       const safeAnchor = anchorOffset !== undefined ? Math.max(0, Math.min(targetLen, anchorOffset)) : undefined;
       const safeHead = headOffset !== undefined ? Math.max(0, Math.min(targetLen, headOffset)) : safeAnchor;
-      if (cur === text && safeAnchor === undefined) return;
+      const mainSel = view.state.selection.main;
+      const sameSel = safeAnchor === undefined || (mainSel.anchor === safeAnchor && mainSel.head === safeHead);
+      if (cur === text && sameSel) return;
       suppressEvents = true;
       try {
         view.dispatch({
@@ -804,6 +1097,39 @@ export function createTypstCodeEditor(opts) {
         suppressEvents = false;
       }
     },
+    setDiagnostics: (items) => {
+      if (!isFullSource) return;
+      const doc = view.state.doc;
+      const cmDiags = (items || []).map((d) => {
+        const range = expandDiagnosticRange(doc, d.offset, d.endOffset);
+        const sev = d.severity === 'warning' ? 'warning' : (d.severity === 'info' || d.severity === 'hint' ? 'info' : 'error');
+        const msg = String(d.message || 'Typst error');
+        const hint = d.hint ? String(d.hint) : '';
+        return {
+          from: range.from,
+          to: range.to,
+          severity: sev,
+          message: msg,
+          renderMessage: () => {
+            const wrap = document.createElement('div');
+            const msgEl = document.createElement('div');
+            msgEl.className = 'cm-lint-tip-msg';
+            msgEl.textContent = msg;
+            wrap.appendChild(msgEl);
+            if (hint) {
+              const hintEl = document.createElement('div');
+              hintEl.className = 'cm-lint-tip-hint';
+              hintEl.textContent = hint;
+              wrap.appendChild(hintEl);
+            }
+            return wrap;
+          },
+        };
+      });
+      view.dispatch(setDiagnostics(view.state, cmDiags));
+    },
+    undo: () => cmUndo(view),
+    redo: () => cmRedo(view),
     openFind: () => openSearchPanel(view),
     triggerCompletion: () => startCompletion(view),
     focus: () => view.focus(),
@@ -817,3 +1143,5 @@ export function createTypstCodeEditor(opts) {
     },
   };
 }
+
+export { typstStreamLanguage };

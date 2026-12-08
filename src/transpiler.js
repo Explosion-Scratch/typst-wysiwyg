@@ -1,6 +1,3 @@
-// *************************************************************************/
-// Extracted from new.html lines 3315-4184.
-
 import { EditorConfig } from './config.js';
 import { TypstScopeEvaluator } from './scope.js';
 
@@ -11,12 +8,12 @@ var TypstBidirectionalTranspiler = {
   findBalancedClose: function(src, openIdx, openChar, closeChar, maxEnd) {
     var limit = maxEnd !== undefined ? maxEnd : src.length;
     var depth = 0;
-    var inQuote = null;
+    var inQuote = false;
     for (var i = openIdx; i < limit; i++) {
       var ch = src[i];
       if (inQuote) {
         if (ch === '\\') { i++; continue; }
-        if (ch === inQuote) inQuote = null;
+        if (ch === '"') inQuote = false;
       } else {
         if (ch === '/' && src[i + 1] === '/') {
           var nl = src.indexOf('\n', i + 2);
@@ -24,8 +21,20 @@ var TypstBidirectionalTranspiler = {
           i = nl;
           continue;
         }
-        if (ch === '"' || ch === "'") {
-          inQuote = ch;
+        if (ch === '/' && src[i + 1] === '*') {
+          var bc = src.indexOf('*/', i + 2);
+          if (bc === -1 || bc + 2 > limit) break;
+          i = bc + 1;
+          continue;
+        }
+        if (ch === '"') {
+          inQuote = true;
+        } else if (ch === '$' && openChar !== '$') {
+          var mClose = this.findMathClose(src, i + 1, limit);
+          if (mClose !== -1 && mClose < limit) {
+            i = mClose;
+            continue;
+          }
         } else if (ch === openChar) {
           depth++;
         } else if (ch === closeChar) {
@@ -37,16 +46,156 @@ var TypstBidirectionalTranspiler = {
     return -1;
   },
 
+  // Finds the closing '$' for a Typst math span starting after the opening '$'.
+  // Handles escapes (\$), comments (//, /* */), strings ("..."), and embedded
+  // #code(...) / #[...] / func(...)[...] content blocks containing nested $...$.
+  findMathClose: function(src, innerStart, maxEnd) {
+    var limit = maxEnd !== undefined ? maxEnd : src.length;
+    var self = this;
+
+    var scanContentBlock = function(openBrkIdx) {
+      var depth = 0;
+      var k = openBrkIdx;
+      while (k < limit) {
+        var ch = src[k];
+        if (ch === '\\') {
+          k += 2;
+          continue;
+        }
+        if (ch === '/' && src[k + 1] === '/') {
+          var nl = src.indexOf('\n', k + 2);
+          if (nl === -1 || nl >= limit) return limit;
+          k = nl + 1;
+          continue;
+        }
+        if (ch === '/' && src[k + 1] === '*') {
+          var bc = src.indexOf('*/', k + 2);
+          if (bc === -1 || bc + 2 > limit) return limit;
+          k = bc + 2;
+          continue;
+        }
+        if (ch === '[') {
+          depth++;
+          k++;
+          continue;
+        }
+        if (ch === ']') {
+          depth--;
+          if (depth === 0) return k;
+          k++;
+          continue;
+        }
+        if (ch === '$') {
+          var nestedClose = self.findMathClose(src, k + 1, limit);
+          if (nestedClose === -1) return -1;
+          k = nestedClose + 1;
+          continue;
+        }
+        k++;
+      }
+      return -1;
+    };
+
+    var i = innerStart;
+    while (i < limit) {
+      var ch = src[i];
+      if (ch === '\\') {
+        i += 2;
+        continue;
+      }
+      if (ch === '/' && src[i + 1] === '/') {
+        var nl = src.indexOf('\n', i + 2);
+        if (nl === -1 || nl >= limit) break;
+        i = nl + 1;
+        continue;
+      }
+      if (ch === '/' && src[i + 1] === '*') {
+        var bc = src.indexOf('*/', i + 2);
+        if (bc === -1 || bc + 2 > limit) break;
+        i = bc + 2;
+        continue;
+      }
+      if (ch === '"') {
+        i++;
+        while (i < limit) {
+          if (src[i] === '\\') { i += 2; continue; }
+          if (src[i] === '"') { i++; break; }
+          i++;
+        }
+        continue;
+      }
+      if (ch === '$') {
+        return i;
+      }
+      if (ch === '#') {
+        if (src[i + 1] === '[') {
+          var cbHash = scanContentBlock(i + 1);
+          if (cbHash === -1) return -1;
+          i = cbHash + 1;
+          continue;
+        }
+        if (src[i + 1] === '{' || src[i + 1] === '(') {
+          var openC = src[i + 1];
+          var closeC = openC === '{' ? '}' : ')';
+          var endCode = this.findBalancedClose(src, i + 1, openC, closeC, limit);
+          if (endCode === -1) return -1;
+          i = endCode + 1;
+          continue;
+        }
+        var fnM = src.slice(i, limit).match(/^#[a-zA-Z_][a-zA-Z0-9_-]*/);
+        if (fnM) {
+          var cur = i + fnM[0].length;
+          if (cur < limit && src[cur] === '(') {
+            var cp = this.findBalancedClose(src, cur, '(', ')', limit);
+            if (cp === -1) return -1;
+            cur = cp + 1;
+          }
+          var ws = cur;
+          while (ws < limit && (src[ws] === ' ' || src[ws] === '\t')) ws++;
+          if (ws < limit && src[ws] === '[') {
+            var cbFn = scanContentBlock(ws);
+            if (cbFn === -1) return -1;
+            cur = cbFn + 1;
+          }
+          i = cur;
+          continue;
+        }
+      }
+      if (/[a-zA-Z_]/.test(ch)) {
+        var idM = src.slice(i, limit).match(/^[a-zA-Z_][a-zA-Z0-9_-]*/);
+        if (idM) {
+          var afterId = i + idM[0].length;
+          if (afterId < limit && src[afterId] === '(') {
+            var idCp = this.findBalancedClose(src, afterId, '(', ')', limit);
+            if (idCp !== -1) {
+              var idWs = idCp + 1;
+              while (idWs < limit && (src[idWs] === ' ' || src[idWs] === '\t')) idWs++;
+              if (idWs < limit && src[idWs] === '[') {
+                var idCb = scanContentBlock(idWs);
+                if (idCb !== -1) {
+                  i = idCb + 1;
+                  continue;
+                }
+              }
+            }
+          }
+        }
+      }
+      i++;
+    }
+    return -1;
+  },
+
   scanCodeStatementEnd: function(src, startPos, rangeEnd) {
     var depthParen = 0, depthBracket = 0, depthBrace = 0;
-    var inQuote = null;
+    var inQuote = false;
     var i = startPos;
 
     while (i < rangeEnd) {
       var ch = src[i];
       if (inQuote) {
         if (ch === '\\') { i += 2; continue; }
-        if (ch === inQuote) inQuote = null;
+        if (ch === '"') inQuote = false;
         i++;
         continue;
       }
@@ -55,8 +204,8 @@ var TypstBidirectionalTranspiler = {
         i = (nl === -1 || nl > rangeEnd) ? rangeEnd : nl;
         continue;
       }
-      if (ch === '"' || ch === "'") {
-        inQuote = ch;
+      if (ch === '"') {
+        inQuote = true;
       } else if (ch === '(') depthParen++;
       else if (ch === ')') depthParen = Math.max(0, depthParen - 1);
       else if (ch === '[') depthBracket++;
@@ -71,14 +220,42 @@ var TypstBidirectionalTranspiler = {
     return rangeEnd;
   },
 
-  matchFunctionCallAt: function(src, pos, rangeEnd) {
+  scanBrokenBlockEnd: function(src, callStart, firstLineEnd, rangeEnd) {
+    var lineStartOfCall = src.lastIndexOf('\n', Math.max(0, callStart - 1)) + 1;
+    var baseIndent = callStart - lineStartOfCall;
+    var pos = firstLineEnd < rangeEnd && src[firstLineEnd] === '\n' ? firstLineEnd + 1 : firstLineEnd;
+    var lastIncludedEnd = firstLineEnd;
+
+    while (pos < rangeEnd) {
+      var nl = src.indexOf('\n', pos);
+      var lEnd = (nl === -1 || nl > rangeEnd) ? rangeEnd : nl;
+      var line = src.slice(pos, lEnd);
+      var trim = line.trim();
+      if (trim === '') break;
+      var indent = line.match(/^(\s*)/)[1].length;
+      if (indent <= baseIndent) {
+        if (/^[)\]}]/.test(trim)) {
+          lastIncludedEnd = lEnd;
+          pos = lEnd < rangeEnd && src[lEnd] === '\n' ? lEnd + 1 : lEnd;
+          continue;
+        }
+        break;
+      }
+      lastIncludedEnd = lEnd;
+      pos = lEnd < rangeEnd && src[lEnd] === '\n' ? lEnd + 1 : lEnd;
+    }
+    return lastIncludedEnd;
+  },
+
+  matchFunctionCallAt: function(src, pos, rangeEnd, allowMultilineHeal) {
     var limit = rangeEnd !== undefined ? rangeEnd : src.length;
     var sub = src.slice(pos, limit);
-    var m = sub.match(/^#([a-zA-Z_][a-zA-Z0-9_-]*)/);
+    var m = sub.match(/^#([a-zA-Z_][a-zA-Z0-9_-]*(?:\.[a-zA-Z_][a-zA-Z0-9_-]*)*)(?=\s*[\(\[])|^#([a-zA-Z_][a-zA-Z0-9_-]*)/);
     if (!m) return null;
 
-    var fnName = m[1];
-    var cur = pos + m[0].length;
+    var fnName = m[1] || m[2];
+    var fullMatchLen = (m[1] ? m[1].length : m[2].length) + 1;
+    var cur = pos + fullMatchLen;
     var argsStart = -1, argsEnd = -1, argsStr = '';
     var healedParen = false;
 
@@ -88,9 +265,10 @@ var TypstBidirectionalTranspiler = {
       if (closeParen === -1) {
         var lineEnd = src.indexOf('\n', cur);
         if (lineEnd === -1 || lineEnd > limit) lineEnd = limit;
-        argsEnd = lineEnd;
-        argsStr = src.slice(argsStart + 1, lineEnd);
-        cur = lineEnd;
+        var brokenEnd = allowMultilineHeal ? this.scanBrokenBlockEnd(src, pos, lineEnd, limit) : lineEnd;
+        argsEnd = brokenEnd;
+        argsStr = src.slice(argsStart + 1, brokenEnd);
+        cur = brokenEnd;
         healedParen = true;
       } else {
         argsEnd = closeParen + 1;
@@ -103,7 +281,7 @@ var TypstBidirectionalTranspiler = {
     while (wsCursor < limit && (src[wsCursor] === ' ' || src[wsCursor] === '\t')) wsCursor++;
 
     var bodyStart = -1, bodyEnd = -1, hasBody = false, healedBracket = false;
-    if (wsCursor < limit && src[wsCursor] === '[') {
+    if (!healedParen && wsCursor < limit && src[wsCursor] === '[') {
       var closeBracket = this.findBalancedClose(src, wsCursor, '[', ']', limit);
       hasBody = true;
       bodyStart = wsCursor + 1;
@@ -111,8 +289,11 @@ var TypstBidirectionalTranspiler = {
         bodyEnd = closeBracket;
         cur = closeBracket + 1;
       } else {
-        bodyEnd = limit;
-        cur = limit;
+        var bLineEnd = src.indexOf('\n', wsCursor);
+        if (bLineEnd === -1 || bLineEnd > limit) bLineEnd = limit;
+        var bBrokenEnd = allowMultilineHeal ? this.scanBrokenBlockEnd(src, pos, bLineEnd, limit) : limit;
+        bodyEnd = bBrokenEnd;
+        cur = bBrokenEnd;
         healedBracket = true;
       }
     }
@@ -447,9 +628,6 @@ var TypstBidirectionalTranspiler = {
     };
     while (i < nodes.length) {
       var n = nodes[i];
-      if (n.type === 'container-block' && n.children) {
-        n.children = this.groupConsecutiveCodeNodes(n.children, activeCursorOffsets);
-      }
       if (n.type === 'directive' || n.type === 'comment-line') {
         var groupItems = [n];
         var j = i + 1;
@@ -566,41 +744,33 @@ var TypstBidirectionalTranspiler = {
 
       // 3. Standalone Display Math Block ($ ... $ on its own line or multi-line $ ... $)
       if (trimmedLine.startsWith('$')) {
-        var closeDollarIdx = src.indexOf('$', contentPos + 1);
-        var isStandaloneSingleLine = trimmedLine.endsWith('$') && trimmedLine.length >= 2 && trimmedLine.slice(1, -1).indexOf('$') === -1;
-        var isStandaloneMultiLine = false;
-        var blockMathEnd = lineEnd;
-        var mathClosePos = contentPos + trimmedLine.length;
-
-        if (!isStandaloneSingleLine && closeDollarIdx !== -1 && closeDollarIdx < rangeEnd) {
+        var closeDollarIdx = this.findMathClose(src, contentPos + 1, rangeEnd);
+        if (closeDollarIdx !== -1 && closeDollarIdx < rangeEnd) {
           var afterCloseNl = src.indexOf('\n', closeDollarIdx + 1);
           var closeLineEnd = (afterCloseNl === -1 || afterCloseNl > rangeEnd) ? rangeEnd : afterCloseNl;
           var trailingAfterClose = src.slice(closeDollarIdx + 1, closeLineEnd).trim();
-          if (trailingAfterClose === '') {
-            isStandaloneMultiLine = true;
-            mathClosePos = closeDollarIdx + 1;
-            blockMathEnd = closeLineEnd;
+          var trailingIsLabel = /^<[a-zA-Z_][a-zA-Z0-9_.:-]*>(?:\s*\/\/.*)?$/.test(trailingAfterClose);
+          if (trailingAfterClose === '' || trailingIsLabel) {
+            var mathOpen = contentPos;
+            var mathClosePos = closeDollarIdx + 1;
+            var blockMathEnd = trailingIsLabel ? mathClosePos : closeLineEnd;
+            var mSrc = src.slice(mathOpen + 1, mathClosePos - 1);
+            if (outline) {
+              outline.push({ kind: 'equation', level: 2, title: mSrc.trim().replace(/\s+/g, ' ').slice(0, 42) || 'Equation', offset: mathOpen });
+            }
+            nodes.push({
+              type: 'block-math',
+              start: pos,
+              callStart: mathOpen,
+              innerStart: mathOpen + 1,
+              innerEnd: mathClosePos - 1,
+              end: blockMathEnd,
+              mathSrc: mSrc
+            });
+            if (intermediateParts) intermediateParts.push(src.slice(pos, blockMathEnd));
+            pos = blockMathEnd < rangeEnd && src[blockMathEnd] === '\n' ? blockMathEnd + 1 : blockMathEnd;
+            continue;
           }
-        }
-
-        if (isStandaloneSingleLine || isStandaloneMultiLine) {
-          var mathOpen = contentPos;
-          var mSrc = src.slice(mathOpen + 1, mathClosePos - 1);
-          if (outline) {
-            outline.push({ kind: 'equation', level: 2, title: mSrc.trim().replace(/\s+/g, ' ').slice(0, 42) || 'Equation', offset: mathOpen });
-          }
-          nodes.push({
-            type: 'block-math',
-            start: pos,
-            callStart: mathOpen,
-            innerStart: mathOpen + 1,
-            innerEnd: mathClosePos - 1,
-            end: blockMathEnd,
-            mathSrc: mSrc
-          });
-          if (intermediateParts) intermediateParts.push(src.slice(pos, blockMathEnd));
-          pos = blockMathEnd < rangeEnd && src[blockMathEnd] === '\n' ? blockMathEnd + 1 : blockMathEnd;
-          continue;
         }
       }
 
@@ -687,10 +857,30 @@ var TypstBidirectionalTranspiler = {
         }
 
 
-        var fnCall = this.matchFunctionCallAt(src, contentPos, rangeEnd);
+        var fnCall = this.matchFunctionCallAt(src, contentPos, rangeEnd, true);
         if (fnCall) {
           var fn = fnCall.fnName;
           var parsedArgs = TypstScopeEvaluator.parseArgsAndCells(fnCall.argsStr, fnCall.argsStart + 1, scope);
+
+          if (fnCall.healed) {
+            heals.push({ type: 'unclosed-call', at: fnCall.callStart, fix: 'Check for a missing closing bracket or parenthesis' });
+            nodes.push({
+              type: 'typst-wasm-block',
+              fnName: fn,
+              incomplete: true,
+              healed: true,
+              start: pos,
+              callStart: fnCall.callStart,
+              headerEnd: fnCall.headerEnd,
+              end: fnCall.callEnd,
+              raw: src.slice(fnCall.callStart, fnCall.callEnd)
+            });
+            if (intermediateParts) intermediateParts.push(src.slice(pos, fnCall.callEnd));
+            var afterHealedFn = fnCall.callEnd;
+            while (afterHealedFn < rangeEnd && (src[afterHealedFn] === ' ' || src[afterHealedFn] === '\t')) afterHealedFn++;
+            pos = (afterHealedFn < rangeEnd && src[afterHealedFn] === '\n') ? afterHealedFn + 1 : afterHealedFn;
+            continue;
+          }
 
           // Render procedural / library / layout / diagram / pseudocode blocks directly with real Typst WASM!
           var isRealTypstBlockFn = (
@@ -802,161 +992,43 @@ var TypstBidirectionalTranspiler = {
             continue;
           }
 
-          // Support #block(text(weight: 700, 1.75em, "CS280...")) with positional args
-          if ((fn === 'block' || fn === 'align' || fn === 'rect' || fn === 'showybox') && !fnCall.hasBody && fnCall.hasArgs) {
-            var qStr = null;
-            var nestedStyles = [];
-            if (parsedArgs._nestedCalls.length > 0) {
-              var nc = parsedArgs._nestedCalls[0];
-              if (nc.fnName === 'text') {
-                if (nc.args.weight) nestedStyles.push('font-weight:' + nc.args.weight.value);
-                if (nc.args.size) nestedStyles.push('font-size:' + nc.args.size.css);
-                if (nc.args.fill) nestedStyles.push('color:' + nc.args.fill.css);
-                if (nc.args.style && nc.args.style.value === 'italic') nestedStyles.push('font-style:italic');
-                for (var pi = 0; pi < nc.args._pos.length; pi++) {
-                  if (nc.args._pos[pi].type === 'length') nestedStyles.push('font-size:' + nc.args._pos[pi].css);
-                  else if (nc.args._pos[pi].type === 'color') nestedStyles.push('color:' + nc.args._pos[pi].css);
-                }
-                if (nc.args._quotedStrings.length > 0) {
-                  qStr = nc.args._quotedStrings[nc.args._quotedStrings.length - 1];
-                }
-              }
-            } else if (parsedArgs._quotedStrings.length > 0) {
-              qStr = parsedArgs._quotedStrings[parsedArgs._quotedStrings.length - 1];
-            }
-
-            if (qStr) {
-              nodes.push({
-                type: 'func-quoted-block',
-                fnName: fn,
-                styleCss: nestedStyles.join(';'),
-                start: pos,
-                callStart: fnCall.callStart,
-                headerEnd: qStr.quoteStart,
-                quoteStart: qStr.quoteStart,
-                textStart: qStr.textStart,
-                textEnd: qStr.textEnd,
-                quoteEnd: qStr.quoteEnd,
-                end: fnCall.callEnd,
-                text: qStr.text
-              });
-              if (intermediateParts) intermediateParts.push(lineRaw);
-              pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-              continue;
-            }
-          }
-
-          // Any multi-line or block function with [...] body (e.g. #align, #rect, #block, #pseudocode-list, #figure, etc.)
-          var isInlineOnlyFn = (fn === 'text' || fn === 'underline' || fn === 'h' || fn === 'box' || fn === 'comment');
-          if (fnCall.hasBody && (!isInlineOnlyFn || fnCall.callEnd === lineEnd)) {
-            if (!isInlineOnlyFn) {
-              var isEditableContainer = (fn === 'align' || fn === 'rect' || fn === 'block');
-              if (!isEditableContainer) {
-                if (fn === 'figure' && outline) {
-                  outline.push({ kind: 'figure', level: 2, title: 'Figure (' + (fnCall.argsStr || 'block') + ')', offset: fnCall.callStart });
-                }
-                nodes.push({
-                  type: 'typst-wasm-block',
-                  fnName: fn,
-                  start: pos,
-                  callStart: fnCall.callStart,
-                  headerEnd: fnCall.headerEnd,
-                  end: fnCall.callEnd,
-                  raw: src.slice(fnCall.callStart, fnCall.callEnd)
-                });
-                if (intermediateParts) intermediateParts.push(src.slice(pos, fnCall.callEnd));
-                var afterWasmContainer = fnCall.callEnd;
-                while (afterWasmContainer < rangeEnd && (src[afterWasmContainer] === ' ' || src[afterWasmContainer] === '\t')) afterWasmContainer++;
-                pos = (afterWasmContainer < rangeEnd && src[afterWasmContainer] === '\n') ? afterWasmContainer + 1 : afterWasmContainer;
-                continue;
-              }
-
-              var childInter = [];
-              var innerStart = fnCall.bodyStart;
-              var innerEnd = fnCall.bodyEnd;
-              if (innerStart < innerEnd && src[innerStart] === '\n') innerStart++;
-              if (innerEnd > innerStart && src[innerEnd - 1] === '\n') innerEnd--;
-
-              var children = this.parseBlockRange(src, innerStart, innerEnd, scope, heals, childInter, outline, activeCursorOffsets);
-              nodes.push({
-                type: 'container-block',
-                fnName: fn,
-                args: parsedArgs,
-                argsRaw: fnCall.argsStr,
-                hasArgs: fnCall.hasArgs,
-                start: pos,
-                callStart: fnCall.callStart,
-                headerEnd: fnCall.headerEnd,
-                bodyStart: fnCall.bodyStart,
-                bodyEnd: fnCall.bodyEnd,
-                end: fnCall.callEnd,
-                children: children
-              });
-              if (intermediateParts) {
-                intermediateParts.push('#' + fn + (fnCall.hasArgs ? '(' + fnCall.argsStr + ')' : '') + '[\n' + childInter.join('\n') + '\n]');
-              }
-              var afterCall = fnCall.callEnd;
-              while (afterCall < rangeEnd && (src[afterCall] === ' ' || src[afterCall] === '\t')) afterCall++;
-              pos = (afterCall < rangeEnd && src[afterCall] === '\n') ? afterCall + 1 : afterCall;
-              continue;
-            }
-          }
-
-          if (fn === 'v' && fnCall.hasArgs) {
-            var vLen = (parsedArgs._pos[0] && parsedArgs._pos[0].css) ? parsedArgs._pos[0].css : fnCall.argsStr.trim();
-            nodes.push({
-              type: 'vspace',
-              amount: vLen,
-              argsStart: fnCall.argsStart + 1,
-              argsEnd: fnCall.argsEnd - 1,
-              start: pos,
-              callStart: fnCall.callStart,
-              end: lineEnd,
-              raw: lineRaw.trim()
-            });
-            if (intermediateParts) intermediateParts.push(lineRaw);
-            pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-            continue;
-          }
-
-          if (fn === 'line' && fnCall.hasArgs) {
-            var lengthCss = (parsedArgs.length && parsedArgs.length.css) ? parsedArgs.length.css : '100%';
-            var strokeCss = '0.8pt solid #000000';
-            if (parsedArgs.stroke) {
-              if (parsedArgs.stroke.type === 'stroke') strokeCss = parsedArgs.stroke.css;
-              else if (parsedArgs.stroke.type === 'color') strokeCss = '1pt solid ' + parsedArgs.stroke.css;
-              else strokeCss = parsedArgs.stroke.css + ' solid #000000';
-            }
-            nodes.push({
-              type: 'line-el',
-              lengthCss: lengthCss,
-              strokeCss: strokeCss,
-              start: pos,
-              callStart: fnCall.callStart,
-              end: lineEnd,
-              raw: lineRaw.trim()
-            });
-            if (intermediateParts) intermediateParts.push(lineRaw);
-            pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-            continue;
-          }
+          // Route complex Typst blocks (including #align, #block, #rect, #quote, #pad) to
+          // real WASM preview + inline CodeMirror code editing instead of CSS emulation.
+          var isComplexBlockFn = (
+            fn === 'align' || fn === 'block' || fn === 'rect' || fn === 'quote' ||
+            fn === 'pad' || fn === 'showybox' || fn === 'figure' || fn === 'grid' ||
+            fn === 'columns' || fn === 'layout' || fn === 'context' || fn === 'diagram' ||
+            fn === 'canvas' || fn === 'pseudocode' || fn === 'pseudocode-list'
+          );
+          var isInlineOnlyFn = /^(?:text|underline|h|box|strike|highlight|super|sub|smallcaps|strong|emph|overline|link|footnote|comment)$/.test(fn);
           var afterFnInlineCheck = fnCall.callEnd;
           var fnRestOnLine = src.slice(afterFnInlineCheck, lineEnd).trim();
-          if (fnRestOnLine !== '' && !fnRestOnLine.startsWith('//') && src.slice(fnCall.callStart, fnCall.callEnd).indexOf('\n') === -1) {
+          var fnRestIsLabelOrComment = fnRestOnLine === '' || fnRestOnLine.startsWith('//') || /^<[a-zA-Z_][a-zA-Z0-9_.:-]*>(?:\s*\/\/.*)?$/.test(fnRestOnLine);
+          if (!fnRestIsLabelOrComment && src.slice(fnCall.callStart, fnCall.callEnd).indexOf('\n') === -1) {
             // Fall through to paragraph inline parser when inline markup follows on the same line
-          } else if (!/^#(text|underline|h|box|comment)\b/.test(trimmedLine) && (fnCall.hasArgs || fnCall.hasBody)) {
+          } else if (!isInlineOnlyFn && (fnCall.hasBody || fnCall.hasArgs || isComplexBlockFn)) {
+            if (fn === 'figure' && outline) {
+              outline.push({ kind: 'figure', level: 2, title: 'Figure (' + (fnCall.argsStr || 'block') + ')', offset: fnCall.callStart });
+            } else if (fn === 'quote' && outline) {
+              outline.push({ kind: 'figure', level: 2, title: '#quote block', offset: fnCall.callStart });
+            }
+            var afterFnCall = fnCall.callEnd;
+            while (afterFnCall < rangeEnd && (src[afterFnCall] === ' ' || src[afterFnCall] === '\t')) afterFnCall++;
+            var blockEnd = (!fnCall.hasBody && fnRestOnLine === '') ? afterFnCall : fnCall.callEnd;
+            var hasPositionalBody = parsedArgs._pos.length >= 2 || parsedArgs._cells.length > 0 || /^[^,()]+,\s*[^\s)]/.test(fnCall.argsStr);
+            var awaitingBody = !fnCall.hasBody && !hasPositionalBody && (!fnCall.hasArgs || fn === 'align' || fn === 'pad');
             nodes.push({
               type: 'typst-wasm-block',
               fnName: fn,
+              incomplete: awaitingBody ? true : undefined,
+              awaitingBody: awaitingBody ? true : undefined,
               start: pos,
               callStart: fnCall.callStart,
-              headerEnd: fnCall.headerEnd,
-              end: fnCall.callEnd,
-              raw: src.slice(fnCall.callStart, fnCall.callEnd)
+              headerEnd: fnCall.hasBody ? (fnCall.bodyStart - 1) : blockEnd,
+              end: blockEnd,
+              raw: src.slice(fnCall.callStart, blockEnd)
             });
-            if (intermediateParts) intermediateParts.push(src.slice(pos, fnCall.callEnd));
-            var afterFnCall = fnCall.callEnd;
-            while (afterFnCall < rangeEnd && (src[afterFnCall] === ' ' || src[afterFnCall] === '\t')) afterFnCall++;
+            if (intermediateParts) intermediateParts.push(src.slice(pos, blockEnd));
             pos = (afterFnCall < rangeEnd && src[afterFnCall] === '\n') ? afterFnCall + 1 : afterFnCall;
             continue;
           }
@@ -964,7 +1036,7 @@ var TypstBidirectionalTranspiler = {
 
         var restAfterHash = src.slice(contentPos, lineEnd);
         var ctrlInlineFollow = /^#(\{|\(|if\b|for\b|while\b)/.test(restAfterHash);
-        if (!ctrlInlineFollow && !/^#(text|underline|h|box|comment)\b/.test(trimmedLine) && (!fnCall || (!fnCall.hasBody && !scope.vars[fnCall.fnName] && !scope.fns[fnCall.fnName]))) {
+        if (!ctrlInlineFollow && !/^#(text|underline|h|box|strike|highlight|super|sub|smallcaps|strong|emph|overline|link|footnote|comment)\b/.test(trimmedLine) && (!fnCall || (!fnCall.hasBody && !scope.vars[fnCall.fnName] && !scope.fns[fnCall.fnName]))) {
           var exprEnd = this.scanCodeStatementEnd(src, contentPos, rangeEnd);
           nodes.push({
             type: 'directive',
@@ -1119,6 +1191,28 @@ var TypstBidirectionalTranspiler = {
     while (i < end) {
       var ch = src[i];
 
+      if (ch === '\\' && i + 1 < end) {
+        i += 2;
+        continue;
+      }
+
+      if (ch === '<') {
+        var lblMatch = src.slice(i, end).match(/^<([a-zA-Z_][a-zA-Z0-9_.:-]*)>/);
+        if (lblMatch) {
+          flushPlain(i);
+          tokens.push({
+            type: 'label',
+            name: lblMatch[1],
+            raw: lblMatch[0],
+            start: i,
+            end: i + lblMatch[0].length
+          });
+          i += lblMatch[0].length;
+          plainStart = i;
+          continue;
+        }
+      }
+
       if (ch === '/' && src[i + 1] === '/') {
         flushPlain(i);
         tokens.push({
@@ -1232,6 +1326,7 @@ var TypstBidirectionalTranspiler = {
             tokens.push({
               type: 'var-ref',
               varName: chain.ident,
+              valType: valObj.type,
               displayValue: String(valObj.value !== undefined ? valObj.value : valObj.css),
               start: i,
               end: chain.end
@@ -1252,7 +1347,7 @@ var TypstBidirectionalTranspiler = {
 
       if (ch === '$') {
         flushPlain(i);
-        var closeDollar = src.indexOf('$', i + 1);
+        var closeDollar = this.findMathClose(src, i + 1, end);
         if (closeDollar !== -1 && closeDollar < end) {
           var mathInner = src.slice(i + 1, closeDollar);
           tokens.push({

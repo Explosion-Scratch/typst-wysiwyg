@@ -1,5 +1,5 @@
 import { EditorConfig } from './config.js';
-import { TypstWasmBridge } from './wasm-bridge.js';
+import { TypstBidirectionalTranspiler } from './transpiler.js';
 
 function TypstBidirectionalCursor(pageEl, contentEl, selectionLayerEl, caretLayerEl) {
   this.pageEl = pageEl;
@@ -96,15 +96,31 @@ TypstBidirectionalCursor.prototype.buildVisualLines = function() {
   var vlineEls = this.contentEl.querySelectorAll('.vline');
   var lines = [];
   var rowTol = EditorConfig.hitTest.rowGroupTolerancePx * scale;
+  var singleLineMaxH = EditorConfig.hitTest.defaultLineHeightPx * scale * 1.45;
 
   for (var i = 0; i < vlineEls.length; i++) {
     var vl = vlineEls[i];
-    if (vl.querySelector('.vline')) continue;
     if (vl.closest && vl.closest('.cm-editor')) continue;
+    if (vl.querySelector && vl.querySelector('.vline')) continue;
     var r = vl.getBoundingClientRect();
     var s = parseInt(vl.getAttribute('data-line-start'), 10);
     var e = parseInt(vl.getAttribute('data-line-end'), 10);
     if (isNaN(s) || isNaN(e) || r.height <= 0) continue;
+
+    // Fast path: non-wrapped single-line .vline needs zero child getClientRects() calls.
+    if (r.height <= singleLineMaxH) {
+      lines.push({
+        el: vl,
+        top: (r.top - pageRect.top) / scale,
+        bottom: (r.bottom - pageRect.top) / scale,
+        left: (r.left - pageRect.left) / scale,
+        right: (r.right - pageRect.left) / scale,
+        midY: ((r.top + r.bottom) / 2 - pageRect.top) / scale,
+        start: s,
+        end: e
+      });
+      continue;
+    }
 
     var subRows = [];
     var segEls = vl.querySelectorAll('[data-seg-start]');
@@ -186,10 +202,18 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
       chosen = seg;
       if (offset === seg.end && i + 1 < segs.length && segs[i + 1].start === offset) {
         var nextSeg = segs[i + 1];
-        if (seg.kind === 'run' && (nextSeg.kind === 'bracket-close' || nextSeg.kind === 'pill')) {
+        var nextIsBreak = nextSeg.kind === 'softbreak' || (nextSeg.el && nextSeg.el.classList && nextSeg.el.classList.contains('t-softbreak'));
+        if (nextIsBreak) {
           chosen = seg;
-        } else if (seg.kind !== 'chip-inner' && nextSeg.kind !== 'bracket-close') {
+        } else if (seg.kind === 'run' && (nextSeg.kind === 'bracket-close' || nextSeg.kind === 'pill')) {
+          chosen = seg;
+        } else if (seg.kind === 'bracket-open' && (nextSeg.kind === 'run' || nextSeg.kind === 'pill')) {
           chosen = nextSeg;
+        } else if (seg.kind !== 'chip-inner' && nextSeg.kind !== 'bracket-close') {
+          var nextRect = nextSeg.el && nextSeg.el.getBoundingClientRect ? nextSeg.el.getBoundingClientRect() : null;
+          if (!nextRect || nextRect.height > 1 || nextSeg.kind === 'pill') {
+            chosen = nextSeg;
+          }
         }
       }
       break;
@@ -215,62 +239,106 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
   var height = defLineH;
 
   if (chosen) {
+    var getHostVlineRect = function(el) {
+      var vlineHost = el && el.closest ? el.closest('.vline') : null;
+      return vlineHost && vlineHost.getBoundingClientRect ? vlineHost.getBoundingClientRect() : null;
+    };
+    var isUsableRect = function(r) {
+      return Boolean(r && r.height > 1 && !(r.left === 0 && r.top === 0 && r.width === 0));
+    };
+    var resolveEmptyElRect = function(el) {
+      var elR = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+      if (isUsableRect(elR)) return { rect: elR, isExact: true };
+      var prevEl = el && el.previousElementSibling;
+      var prevR = prevEl && prevEl.getBoundingClientRect ? prevEl.getBoundingClientRect() : null;
+      if (isUsableRect(prevR)) {
+        return { rect: { left: prevR.right, right: prevR.right, top: prevR.top, bottom: prevR.bottom, height: prevR.height }, isExact: false };
+      }
+      var nextEl = el && el.nextElementSibling;
+      var nextR = nextEl && nextEl.getBoundingClientRect ? nextEl.getBoundingClientRect() : null;
+      if (isUsableRect(nextR)) {
+        return { rect: { left: nextR.left, right: nextR.left, top: nextR.top, bottom: nextR.bottom, height: nextR.height }, isExact: false };
+      }
+      var parentEl = el && el.parentElement;
+      if (parentEl && (!parentEl.classList || !parentEl.classList.contains('vline'))) {
+        var parR = parentEl.getBoundingClientRect ? parentEl.getBoundingClientRect() : null;
+        if (isUsableRect(parR)) {
+          var padL = 0;
+          if (typeof getComputedStyle === 'function') {
+            padL = parseFloat(getComputedStyle(parentEl).paddingLeft) || 0;
+          }
+          var xAnchor = parR.left + padL;
+          return { rect: { left: xAnchor, right: xAnchor, top: parR.top, bottom: parR.bottom, height: parR.height }, isExact: false };
+        }
+      }
+      var hostR = getHostVlineRect(el);
+      if (isUsableRect(hostR)) return { rect: hostR, isExact: false };
+      return null;
+    };
+    var applyRectFallback = function(el, fallbackRight) {
+      var resolved = resolveEmptyElRect(el);
+      if (!resolved || !resolved.rect) return;
+      var r = resolved.rect;
+      clientX = (fallbackRight && resolved.isExact && r.width > 0) ? r.right : r.left;
+      clientY = r.top;
+      var rawH = r.height || defLineH;
+      height = resolved.isExact ? rawH : Math.min(rawH, defLineH * 1.45);
+    };
     if ((chosen.kind === 'run' || chosen.kind === 'chip-inner') && chosen.textNode) {
       var nodeVal = chosen.textNode.nodeValue || '';
       var localOff = Math.max(0, Math.min(nodeVal.length, offset - chosen.start));
       if (nodeVal.length === 0) {
-        var vlineHost = chosen.el.closest ? chosen.el.closest('.vline') : null;
-        var emptyElR = chosen.el.getBoundingClientRect();
-        var hostR = vlineHost ? vlineHost.getBoundingClientRect() : emptyElR;
-        clientX = emptyElR.left;
-        clientY = emptyElR.height > 2 ? emptyElR.top : hostR.top;
-        height = emptyElR.height > 2 ? emptyElR.height : (hostR.height || defLineH);
+        applyRectFallback(chosen.el, false);
       } else if (localOff > 0 && localOff === nodeVal.length && nodeVal[localOff - 1] !== '\n') {
         this._sharedRange.setStart(chosen.textNode, localOff - 1);
         this._sharedRange.setEnd(chosen.textNode, localOff);
         var endRects = this._sharedRange.getClientRects();
-        if (endRects.length > 0 && endRects[endRects.length - 1].height > 0) {
-          var er = endRects[endRects.length - 1];
-          clientX = er.right;
-          clientY = er.top;
-          height = er.height || defLineH;
+        var lastEr = endRects.length > 0 ? endRects[endRects.length - 1] : null;
+        if (isUsableRect(lastEr)) {
+          clientX = lastEr.right;
+          clientY = lastEr.top;
+          height = lastEr.height || defLineH;
         } else {
-          var fbRect = chosen.el.getBoundingClientRect();
-          clientX = fbRect.right;
-          clientY = fbRect.top;
-          height = fbRect.height || defLineH;
+          applyRectFallback(chosen.el, true);
         }
-      } else {
+      } else if (localOff < nodeVal.length) {
         this._sharedRange.setStart(chosen.textNode, localOff);
         this._sharedRange.setEnd(chosen.textNode, localOff + 1);
         var charRects = this._sharedRange.getClientRects();
-        if (charRects.length > 0 && charRects[0].height > 0) {
+        if (isUsableRect(charRects[0])) {
           clientX = charRects[0].left;
           clientY = charRects[0].top;
           height = charRects[0].height || defLineH;
         } else {
-          var elR = chosen.el.getBoundingClientRect();
-          clientX = elR.left;
-          clientY = elR.top;
-          height = elR.height || defLineH;
+          applyRectFallback(chosen.el, false);
         }
+      } else {
+        applyRectFallback(chosen.el, false);
       }
     } else {
-      var elRect = chosen.el.getBoundingClientRect();
-      if (chosen.end > chosen.start) {
-        var frac = Math.max(0, Math.min(1, (offset - chosen.start) / (chosen.end - chosen.start)));
-        clientX = elRect.left + frac * elRect.width;
+      var elRect = chosen.el.getBoundingClientRect ? chosen.el.getBoundingClientRect() : null;
+      if (isUsableRect(elRect)) {
+        if (chosen.end > chosen.start) {
+          var frac = Math.max(0, Math.min(1, (offset - chosen.start) / (chosen.end - chosen.start)));
+          clientX = elRect.left + frac * elRect.width;
+        } else {
+          clientX = elRect.left;
+        }
+        clientY = elRect.top;
+        height = elRect.height || defLineH;
       } else {
-        clientX = elRect.left;
+        applyRectFallback(chosen.el, false);
       }
-      clientY = elRect.top;
-      height = elRect.height || defLineH;
     }
   }
 
+  var pageModelW = (this.pageEl && this.pageEl.offsetWidth) || EditorConfig.page.widthPx;
   var y = (clientY - pageRect.top) / scale;
   var x = (clientX - pageRect.left) / scale;
-  var unscaledH = height / scale;
+  if (!Number.isFinite(x) || x < -4) x = EditorConfig.page.paddingH;
+  if (x > pageModelW - 2) x = pageModelW - 2;
+  if (!Number.isFinite(y) || y < 0) y = EditorConfig.page.paddingV;
+  var unscaledH = Number.isFinite(height) && height > 0 ? (height / scale) : EditorConfig.hitTest.defaultLineHeightPx;
   var caretMidModelY = y + unscaledH / 2;
 
   var vlineIdx = 0;
@@ -373,8 +441,22 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
       var len = txt.length;
       var isChip = seg.kind === 'chip-inner';
       if (len === 0) {
-        var emptyRect = seg.el.getBoundingClientRect();
-        considerCandidate(seg.start, emptyRect.left, emptyRect.top, emptyRect.bottom, isChip);
+        var emptyRect = seg.el.getBoundingClientRect ? seg.el.getBoundingClientRect() : null;
+        if (!emptyRect || emptyRect.height <= 1) {
+          var prevSib = seg.el.previousElementSibling;
+          var prevSibR = prevSib && prevSib.getBoundingClientRect ? prevSib.getBoundingClientRect() : null;
+          var parEl = seg.el.parentElement;
+          var parR = parEl && parEl.getBoundingClientRect ? parEl.getBoundingClientRect() : null;
+          if (prevSibR && prevSibR.height > 1) {
+            emptyRect = { left: prevSibR.right, top: prevSibR.top, bottom: prevSibR.bottom };
+          } else if (parR && parR.height > 1) {
+            var pPad = (typeof getComputedStyle === 'function') ? (parseFloat(getComputedStyle(parEl).paddingLeft) || 0) : 0;
+            emptyRect = { left: parR.left + pPad, top: parR.top, bottom: parR.bottom };
+          }
+        }
+        if (emptyRect) {
+          considerCandidate(seg.start, emptyRect.left, emptyRect.top, emptyRect.bottom, isChip);
+        }
       } else {
         for (var k = 0; k < len; k++) {
           this._sharedRange.setStart(seg.textNode, k);
@@ -392,9 +474,9 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
       }
     } else if (seg.kind === 'pill') {
       var pillRect = seg.el.getBoundingClientRect();
-      var withinPillY = rowCheckY >= pillRect.top - tol && rowCheckY <= pillRect.bottom + tol;
-      var withinPillX = clientX >= pillRect.left - tol && clientX <= pillRect.right + tol;
-      if (withinPillY && withinPillX) {
+      var withinPillY = rowCheckY >= pillRect.top && rowCheckY <= pillRect.bottom;
+      var withinPillX = clientX >= pillRect.left && clientX <= pillRect.right;
+      if (withinPillY && withinPillX && seg.el.getAttribute) {
         var explicitFocus = parseInt(seg.el.getAttribute('data-focus-offset'), 10);
         if (!isNaN(explicitFocus)) {
           return explicitFocus;
@@ -647,6 +729,285 @@ function matchClusterToDiagramTarget(clusters, chosenCluster, targets, hxFrac) {
   return Math.round(bestTarget.bodyStart + hxFrac * (bestTarget.bodyEnd - bestTarget.bodyStart));
 }
 
+var MATH_UNICODE_TO_TYPST = {
+  'α': 'alpha', 'β': 'beta', 'γ': 'gamma', 'δ': 'delta', 'ε': 'epsilon', 'ϵ': 'epsilon',
+  'ζ': 'zeta', 'η': 'eta', 'θ': 'theta', 'ϑ': 'theta', 'ι': 'iota', 'κ': 'kappa',
+  'λ': 'lambda', 'μ': 'mu', 'ν': 'nu', 'ξ': 'xi', 'π': 'pi', 'ϖ': 'pi',
+  'ρ': 'rho', 'ϱ': 'rho', 'σ': 'sigma', 'ς': 'sigma', 'τ': 'tau', 'υ': 'upsilon',
+  'φ': 'phi', 'ϕ': 'phi', 'χ': 'chi', 'ψ': 'psi', 'ω': 'omega',
+  'Γ': 'Gamma', 'Δ': 'Delta', 'Θ': 'Theta', 'Λ': 'Lambda', 'Ξ': 'Xi', 'Π': 'Pi',
+  'Σ': 'Sigma', 'Υ': 'Upsilon', 'Φ': 'Phi', 'Ψ': 'Psi', 'Ω': 'Omega',
+  '∑': 'sum', '∏': 'prod', '∫': 'integral', '∮': 'integral.cont', '∞': 'infinity',
+  '≤': '<=', '≥': '>=', '≠': '!=', '≈': 'approx', '≡': 'equiv',
+  '×': 'times', '·': 'dot', '−': '-', '÷': '/', '±': 'plus.minus', '∓': 'minus.plus',
+  '→': '->', '←': '<-', '⇒': '=>', '⇐': '<=', '⇔': '<=>', '↦': '|->',
+  '∈': 'in', '∉': 'in.not', '⊂': 'subset', '⊆': 'subset.eq', '∪': 'union', '∩': 'sect',
+  '∧': 'and', '∨': 'or', '¬': 'not', '∀': 'forall', '∃': 'exists',
+  '∂': 'diff', '∇': 'nabla', '√': 'sqrt', '∅': 'nothing', '∘': 'circle.small', '⋯': 'dots.c', '…': '...'
+};
+
+var MATH_SYMBOL_ALIASES = {
+  'int': '∫', 'integral': '∫', 'oo': '∞', 'inf': '∞', 'infinity': '∞',
+  'pm': '±', 'mp': '∓', 'dots': '...', 'cdots': '⋯', 'partial': '∂',
+  'backslash': '\\', 'slash': '/', 'arrow.r': '→', 'arrow.l': '←',
+  'arrow.r.double': '⇒', 'lt.eq': '<=', 'gt.eq': '>=', 'tilde': '~'
+};
+
+var MATH_STRUCTURAL_FNS = {
+  frac: true, binom: true, vec: true, mat: true, cases: true, lr: true,
+  abs: true, norm: true, floor: true, ceil: true, sqrt: true, root: true,
+  hat: true, tilde: true, bar: true, acute: true, grave: true, dot: true, ddot: true,
+  bold: true, italic: true, cal: true, bb: true, upright: true, serif: true,
+  sans: true, mono: true, frak: true, op: true, limits: true, scripts: true,
+  display: true, inline: true, script: true, sscript: true, cancel: true,
+  overline: true, underline: true, overbrace: true, underbrace: true,
+  overset: true, underset: true, stack: true, accent: true, attach: true, stretch: true
+};
+
+function normalizeGlyphText(rawText) {
+  if (!rawText) return '';
+  var norm = String(rawText).replace(/\u00a0/g, ' ').normalize('NFKD').trim();
+  // Strip combining accents stacked on glyphs (e.g., from hat/tilde/dot)
+  norm = norm.replace(/[\u0300-\u036f]/g, '');
+  return norm;
+}
+
+function tokenizeMathSourceUnits(mathSrc, mathStart) {
+  var units = [];
+  var i = 0;
+  var len = mathSrc.length;
+  var twoOps = ['|->', '<=>', '->' , '<-', '=>', '<=', '>=', '!=', '==', ':='];
+
+  while (i < len) {
+    var ch = mathSrc[i];
+    if (/\s/.test(ch) || ch === '_' || ch === '^' || ch === '&' || ch === '\\') {
+      i++;
+      continue;
+    }
+    if (ch === '/' && mathSrc[i + 1] === '/') {
+      var nl = mathSrc.indexOf('\n', i);
+      if (nl === -1) break;
+      i = nl + 1;
+      continue;
+    }
+    if (ch === '"') {
+      var qStart = i + 1;
+      var qEnd = qStart;
+      while (qEnd < len && mathSrc[qEnd] !== '"') {
+        if (mathSrc[qEnd] === '\\' && qEnd + 1 < len) qEnd += 2;
+        else qEnd++;
+      }
+      for (var qi = qStart; qi < qEnd; qi++) {
+        if (/\s/.test(mathSrc[qi])) continue;
+        units.push({ start: mathStart + qi, end: mathStart + qi + 1, matchKey: mathSrc[qi] });
+      }
+      i = Math.min(len, qEnd + 1);
+      continue;
+    }
+    var matchedOp = '';
+    for (var oi = 0; oi < twoOps.length; oi++) {
+      if (mathSrc.startsWith(twoOps[oi], i)) {
+        matchedOp = twoOps[oi];
+        break;
+      }
+    }
+    if (matchedOp) {
+      units.push({ start: mathStart + i, end: mathStart + i + matchedOp.length, matchKey: matchedOp });
+      i += matchedOp.length;
+      continue;
+    }
+    if (/[a-zA-Z]/.test(ch)) {
+      var wordStart = i;
+      while (i < len && /[a-zA-Z0-9.]/.test(mathSrc[i])) i++;
+      var word = mathSrc.slice(wordStart, i).replace(/\.+$/, '');
+      if (i > wordStart + word.length) i = wordStart + word.length;
+      var lookWs = i;
+      while (lookWs < len && /\s/.test(mathSrc[lookWs])) lookWs++;
+      var isFnCall = mathSrc[lookWs] === '(';
+      if (isFnCall && MATH_STRUCTURAL_FNS[word]) {
+        // Wrapper functions like frac(...) do not emit their own text glyph
+        continue;
+      }
+      var isSingleGlyphSym = false;
+      for (var gk in MATH_UNICODE_TO_TYPST) {
+        if (MATH_UNICODE_TO_TYPST[gk] === word) {
+          isSingleGlyphSym = true;
+          break;
+        }
+      }
+      if (MATH_SYMBOL_ALIASES[word] || isSingleGlyphSym || word.length === 1) {
+        units.push({ start: mathStart + wordStart, end: mathStart + i, matchKey: word });
+      } else {
+        // Rendered letter-by-letter (e.g. sin, optv, ker, im)
+        for (var wi = 0; wi < word.length; wi++) {
+          units.push({
+            start: mathStart + wordStart + wi,
+            end: mathStart + wordStart + wi + 1,
+            matchKey: word[wi]
+          });
+        }
+      }
+      continue;
+    }
+    if (/[0-9]/.test(ch)) {
+      units.push({ start: mathStart + i, end: mathStart + i + 1, matchKey: ch });
+      i++;
+      continue;
+    }
+    if (ch === ',' || ch === ';' || ch === '(' || ch === ')' || ch === '[' || ch === ']' || ch === '{' || ch === '}' || ch === '+' || ch === '-' || ch === '*' || ch === '/' || ch === '=' || ch === '<' || ch === '>' || ch === '|' || ch === ':' || ch === '!' || ch === '\'' || ch === '.') {
+      // Commas inside frac(a, b) or args are structural, not visible glyphs, unless rendered literally
+      units.push({
+        start: mathStart + i,
+        end: mathStart + i + 1,
+        matchKey: ch,
+        optional: ch === ',' || ch === '(' || ch === ')'
+      });
+      i++;
+      continue;
+    }
+    units.push({ start: mathStart + i, end: mathStart + i + 1, matchKey: ch });
+    i++;
+  }
+  return units;
+}
+
+function glyphMatchesUnit(normGlyph, unitKey) {
+  if (!normGlyph || !unitKey) return false;
+  if (normGlyph === unitKey) return true;
+  var mapped = MATH_UNICODE_TO_TYPST[normGlyph];
+  if (mapped && (mapped === unitKey || unitKey.indexOf(mapped + '.') === 0)) return true;
+  if (MATH_SYMBOL_ALIASES[unitKey] === normGlyph) return true;
+  if (normGlyph === '−' && unitKey === '-') return true;
+  if (normGlyph === '∗' && unitKey === '*') return true;
+  if (normGlyph === '⁄' && unitKey === '/') return true;
+  if (unitKey === 'in' && normGlyph === '∈') return true;
+  if (unitKey === 'pi' && normGlyph === 'π') return true;
+  return false;
+}
+
+function alignMathGlyphsToSource(boxes, mathSrc, mathStart, chosenBoxIdx, clientX) {
+  var glyphIndices = [];
+  for (var i = 0; i < boxes.length; i++) {
+    var norm = normalizeGlyphText(boxes[i].text);
+    if (norm) glyphIndices.push({ boxIdx: i, norm: norm });
+  }
+  if (glyphIndices.length === 0) return null;
+
+  var units = tokenizeMathSourceUnits(mathSrc, mathStart);
+  if (units.length === 0) return null;
+
+  var G = glyphIndices.length;
+  var U = units.length;
+  // Lightweight Needleman-Wunsch DP alignment between SVG glyphs (DOM order) and math tokens
+  var cols = U + 1;
+  var dp = new Int32Array((G + 1) * cols);
+  for (var gi = 1; gi <= G; gi++) dp[gi * cols] = -gi;
+  for (var ui = 1; ui <= U; ui++) dp[ui] = 0;
+
+  for (var g = 1; g <= G; g++) {
+    var gNorm = glyphIndices[g - 1].norm;
+    for (var u = 1; u <= U; u++) {
+      var uKey = units[u - 1].matchKey;
+      var matched = glyphMatchesUnit(gNorm, uKey);
+      var diag = dp[(g - 1) * cols + (u - 1)] + (matched ? 10 : -4);
+      var skipG = dp[(g - 1) * cols + u] - 2;
+      var skipU = dp[g * cols + (u - 1)] - (units[u - 1].optional ? 0 : 1);
+      dp[g * cols + u] = Math.max(diag, skipG, skipU);
+    }
+  }
+
+  var matchedUnitForBox = {};
+  var matchedCount = 0;
+  var curG = G;
+  var curU = U;
+  while (curG > 0 && curU > 0) {
+    var curScore = dp[curG * cols + curU];
+    var isMatch = glyphMatchesUnit(glyphIndices[curG - 1].norm, units[curU - 1].matchKey);
+    if (isMatch && curScore === dp[(curG - 1) * cols + (curU - 1)] + 10) {
+      matchedUnitForBox[glyphIndices[curG - 1].boxIdx] = units[curU - 1];
+      matchedCount++;
+      curG--;
+      curU--;
+    } else if (curScore === dp[curG * cols + (curU - 1)] - (units[curU - 1].optional ? 0 : 1)) {
+      curU--;
+    } else {
+      curG--;
+    }
+  }
+
+  if (matchedCount === 0) return null;
+
+  var directUnit = matchedUnitForBox[chosenBoxIdx];
+  if (directUnit) {
+    var b = boxes[chosenBoxIdx];
+    return clientX <= b.midX ? directUnit.start : directUnit.end;
+  }
+
+  // If clicked a structural shape (e.g. fraction bar) or accent without .tsel match, interpolate nearest matched glyphs
+  var prevUnit = null;
+  for (var p = chosenBoxIdx - 1; p >= 0; p--) {
+    if (matchedUnitForBox[p]) { prevUnit = matchedUnitForBox[p]; break; }
+  }
+  var nextUnit = null;
+  for (var n = chosenBoxIdx + 1; n < boxes.length; n++) {
+    if (matchedUnitForBox[n]) { nextUnit = matchedUnitForBox[n]; break; }
+  }
+  if (prevUnit && nextUnit) return Math.round((prevUnit.end + nextUnit.start) / 2);
+  if (prevUnit) return prevUnit.end;
+  if (nextUnit) return nextUnit.start;
+  return null;
+}
+
+function mapSvgBandTselToSource(bandItems, contentSlice, contentS, clientX) {
+  if (!bandItems || bandItems.length === 0 || !contentSlice) return null;
+  var sorted = bandItems.slice().sort(function(a, b) { return a.left - b.left; });
+  var textParts = [];
+  var charBoxes = [];
+  var prevRight = null;
+  for (var i = 0; i < sorted.length; i++) {
+    var it = sorted[i];
+    if (!it.text) continue;
+    var norm = it.text.replace(/\u00a0/g, ' ');
+    var h = Math.max(6, it.bottom - it.top);
+    if (prevRight !== null && (it.left - prevRight) > h * 0.28) {
+      textParts.push(' ');
+      charBoxes.push({ midX: (prevRight + it.left) / 2, isSpace: true });
+    }
+    var chars = Array.from(norm);
+    var cw = (it.right - it.left) / Math.max(1, chars.length);
+    for (var ci = 0; ci < chars.length; ci++) {
+      textParts.push(chars[ci]);
+      charBoxes.push({ left: it.left + ci * cw, right: it.left + (ci + 1) * cw, midX: it.left + (ci + 0.5) * cw });
+    }
+    prevRight = it.right;
+  }
+  var bandStr = textParts.join('').trim();
+  if (bandStr.length < 3) return null;
+
+  var hitPos = contentSlice.indexOf(bandStr);
+  if (hitPos === -1) {
+    // Retry with normalized whitespace comparison
+    var compactBand = bandStr.replace(/\s+/g, ' ');
+    var firstWord = compactBand.split(' ').filter(function(w) { return w.length >= 3; })[0];
+    if (firstWord) {
+      var wPos = contentSlice.indexOf(firstWord);
+      if (wPos !== -1 && contentSlice.indexOf(firstWord, wPos + 1) === -1) {
+        hitPos = wPos;
+      }
+    }
+  }
+  if (hitPos === -1) return null;
+
+  var matchLen = Math.min(bandStr.length, contentSlice.length - hitPos);
+  var cIdx = 0;
+  for (var bi = 0; bi < charBoxes.length; bi++) {
+    if (clientX >= charBoxes[bi].midX) cIdx = bi + 1;
+    else break;
+  }
+  var clampedOff = Math.min(matchLen, Math.max(0, cIdx));
+  return contentS + hitPos + clampedOff;
+}
+
 TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl, segStart, segEnd, clientX, clientY, rawSource, pageIdx) {
   var s = parseInt(segStart, 10) || 0;
   var e = parseInt(segEnd, 10) || s;
@@ -654,7 +1015,10 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
 
   var scale = this.scale || 1;
   var svgRect = svgEl.getBoundingClientRect();
-  var textGlyphs = svgEl.querySelectorAll('g.typst-text use, g.typst-text path, text');
+  var isMathSvg = Boolean(typeof pageIdx !== 'number' && svgEl.closest && svgEl.closest('.typ-math-rendered'));
+  var textGlyphs = svgEl.querySelectorAll(
+    isMathSvg ? 'g.typst-text use, g.typst-text path, text, use' : 'g.typst-text use, g.typst-text path, text'
+  );
   var glyphNodes = textGlyphs.length > 0
     ? textGlyphs
     : svgEl.querySelectorAll('use, path.typst-shape');
@@ -670,14 +1034,57 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
       if (br.height > svgRect.height * 0.7 && br.width < 6) continue;
       if (br.width > svgRect.width * 0.75 && br.height > svgRect.height * 0.75) continue;
     }
+    var gText = '';
+    var parentGt = gn.closest ? gn.closest('g.typst-text') : null;
+    if (parentGt && parentGt.querySelector) {
+      var tselEl = parentGt.querySelector('.tsel');
+      if (tselEl) gText = (tselEl.textContent || '').replace(/\u00a0/g, ' ');
+    } else if (gn.tagName && gn.tagName.toLowerCase() === 'text') {
+      gText = gn.textContent || '';
+    }
     boxes.push({
       left: br.left,
       right: br.right,
       top: br.top,
       bottom: br.bottom,
       midX: (br.left + br.right) / 2,
-      midY: (br.top + br.bottom) / 2
+      midY: (br.top + br.bottom) / 2,
+      text: gText,
+      boxIndex: boxes.length
     });
+  }
+
+  var chosenBoxIdx = -1;
+  var bestBoxDist = Infinity;
+  for (var bi = 0; bi < boxes.length; bi++) {
+    var bx = boxes[bi];
+    var bdx = clientX < bx.left ? bx.left - clientX : (clientX > bx.right ? clientX - bx.right : 0);
+    var bdy = clientY < bx.top ? bx.top - clientY : (clientY > bx.bottom ? clientY - bx.bottom : 0);
+    var bd = Math.hypot(bdx, bdy * 1.4);
+    if (bd < bestBoxDist) {
+      bestBoxDist = bd;
+      chosenBoxIdx = bi;
+    }
+  }
+
+  if (isMathSvg && chosenBoxIdx !== -1 && rawSource) {
+    var rawMathFull = rawSource.slice(s, e);
+    var mathInnerS = s;
+    var mathInnerE = e;
+    if (rawMathFull.startsWith('$') && rawMathFull.endsWith('$') && rawMathFull.length >= 2) {
+      mathInnerS = s + 1;
+      mathInnerE = e - 1;
+    }
+    var alignedOff = alignMathGlyphsToSource(
+      boxes,
+      rawSource.slice(mathInnerS, mathInnerE),
+      mathInnerS,
+      chosenBoxIdx,
+      clientX
+    );
+    if (alignedOff !== null) {
+      return Math.max(s, Math.min(e, alignedOff));
+    }
   }
 
   var clusters = splitGlyphsIntoClusters(boxes, scale);
@@ -703,7 +1110,7 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
 
   var computeClusterFrac = function(cluster, isPseudo) {
     if (!cluster || !cluster.items.length) return 0;
-    var rowItems = cluster.items;
+    var rowItems = cluster.items.slice().sort(function(a, b) { return a.left - b.left; });
     if (isPseudo && rowItems.length > 1) {
       var gutterCutoff = svgRect.left + 26 * scale;
       var withoutGutter = rowItems.filter(function(it) { return it.right > gutterCutoff; });
@@ -711,32 +1118,51 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     }
     var rowLeft = rowItems[0].left;
     var rowRight = rowItems[rowItems.length - 1].right;
+    for (var ri = 1; ri < rowItems.length; ri++) {
+      if (rowItems[ri].right > rowRight) rowRight = rowItems[ri].right;
+    }
     var rowWidth = Math.max(1, rowRight - rowLeft);
     var spatialFrac = Math.max(0, Math.min(1, (clientX - rowLeft) / rowWidth));
 
-    var boundaryIdx = 0;
+    // Merge stacked horizontal columns (fractions, accents, super/subscripts) so they don't skew glyph index
+    var cols = [];
     for (var gi = 0; gi < rowItems.length; gi++) {
-      var gMid = (rowItems[gi].left + rowItems[gi].right) / 2;
-      if (clientX >= gMid) {
-        boundaryIdx = gi + 1;
+      var it = rowItems[gi];
+      var lastCol = cols.length ? cols[cols.length - 1] : null;
+      var overlap = lastCol ? Math.min(lastCol.right, it.right) - Math.max(lastCol.left, it.left) : -1;
+      var minW = lastCol ? Math.max(1, Math.min(lastCol.right - lastCol.left, it.right - it.left)) : 1;
+      if (lastCol && (overlap > minW * 0.6 || Math.abs(((lastCol.left + lastCol.right) / 2) - it.midX) <= 3 * scale)) {
+        lastCol.left = Math.min(lastCol.left, it.left);
+        lastCol.right = Math.max(lastCol.right, it.right);
+      } else {
+        cols.push({ left: it.left, right: it.right });
+      }
+    }
+
+    var boundaryIdx = 0;
+    for (var ci = 0; ci < cols.length; ci++) {
+      var colMid = (cols[ci].left + cols[ci].right) / 2;
+      if (clientX >= colMid) {
+        boundaryIdx = ci + 1;
       } else {
         break;
       }
     }
-    var glyphFrac = Math.max(0, Math.min(1, boundaryIdx / rowItems.length));
-    if (rowItems.length === 1) return boundaryIdx;
-    return rowItems.length >= 3 ? (glyphFrac * 0.75 + spatialFrac * 0.25) : glyphFrac;
+    var glyphFrac = Math.max(0, Math.min(1, boundaryIdx / Math.max(1, cols.length)));
+    if (cols.length === 1) return boundaryIdx;
+    return cols.length >= 3 ? (glyphFrac * 0.7 + spatialFrac * 0.3) : (glyphFrac * 0.5 + spatialFrac * 0.5);
   };
 
-  if (typeof pageIdx === 'number' && TypstWasmBridge.svgAnchorPoints && TypstWasmBridge.svgAnchorPoints.length > 0 && svgRect.width > 0 && svgRect.height > 0) {
+  var wasmBridge = TypstBidirectionalCursor.wasmBridge;
+  if (typeof pageIdx === 'number' && wasmBridge && wasmBridge.svgAnchorPoints && wasmBridge.svgAnchorPoints.length > 0 && svgRect.width > 0 && svgRect.height > 0) {
     var vb = (svgEl.getAttribute('viewBox') || '').trim().split(/\s+/);
-    var vbW = vb.length === 4 ? parseFloat(vb[2]) : TypstWasmBridge.pageWidthPt;
-    var vbH = vb.length === 4 ? parseFloat(vb[3]) : TypstWasmBridge.pageHeightPt;
+    var vbW = vb.length === 4 ? parseFloat(vb[2]) : wasmBridge.pageWidthPt;
+    var vbH = vb.length === 4 ? parseFloat(vb[3]) : wasmBridge.pageHeightPt;
     var clickXPt = ((clientX - svgRect.left) / svgRect.width) * vbW;
     var clickYPt = ((clientY - svgRect.top) / svgRect.height) * vbH;
 
     var pageNum = pageIdx + 1;
-    var pageAnchors = TypstWasmBridge.svgAnchorPoints.filter(function(a) { return a.p === pageNum; });
+    var pageAnchors = wasmBridge.svgAnchorPoints.filter(function(a) { return a.p === pageNum; });
     if (pageAnchors.length > 0) {
       pageAnchors.sort(function(a, b) { return a.o - b.o; });
 
@@ -811,16 +1237,89 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     }
   }
 
+  // For equations, combine glyphs across the entire visual row so wide operator gaps
+  // or super/subscripts don't collapse hxFrac onto a single tiny sub-cluster.
   var srcLines = slice.split('\n');
-  if (srcLines.length > 1) {
+  if (isMathSvg && boxes.length > 0) {
+    if (srcLines.length <= 1) {
+      hxFrac = computeClusterFrac({ items: boxes }, false);
+    } else {
+      var mathRowTol = Math.max(EditorConfig.hitTest.rowGroupTolerancePx * scale, 10 * scale);
+      var bandItems = [];
+      for (var bi = 0; bi < boxes.length; bi++) {
+        if (Math.abs(boxes[bi].midY - chosenCluster.midY) <= mathRowTol) {
+          bandItems.push(boxes[bi]);
+        }
+      }
+      if (bandItems.length > 0) {
+        hxFrac = computeClusterFrac({ items: bandItems }, false);
+      }
+    }
+  } else if (clusters.length > 1 && diagTargets.length < 2) {
+    var rowItemsAll = [];
+    for (var rc = 0; rc < clusters.length; rc++) {
+      if (clusters[rc].bandIndex === bestBandIdx) {
+        for (var rci = 0; rci < clusters[rc].items.length; rci++) {
+          rowItemsAll.push(clusters[rc].items[rci]);
+        }
+      }
+    }
+    if (rowItemsAll.length > chosenCluster.items.length) {
+      hxFrac = computeClusterFrac({ items: rowItemsAll }, isPseudocode);
+    }
+  }
+
+  var contentS = s;
+  var contentE = e;
+  if (typeof pageIdx !== 'number' && !isMathSvg && rawSource && rawSource[s] === '#') {
+    var fnCall = TypstBidirectionalTranspiler.matchFunctionCallAt(rawSource, s, e);
+    if (fnCall && fnCall.hasBody && fnCall.bodyEnd >= fnCall.bodyStart) {
+      contentS = fnCall.bodyStart;
+      contentE = fnCall.bodyEnd;
+    } else if (fnCall && fnCall.hasArgs && fnCall.argsStr) {
+      var quoteHits = [];
+      var qRe = /"((?:\\.|[^"\\])*)"/g;
+      var qM;
+      while ((qM = qRe.exec(fnCall.argsStr)) !== null) {
+        quoteHits.push({
+          start: fnCall.argsStart + 1 + qM.index + 1,
+          end: fnCall.argsStart + 1 + qM.index + 1 + qM[1].length
+        });
+      }
+      if (quoteHits.length === 1 && !/^(?:rgb|luma|font)\b/.test(rawSource.slice(Math.max(s, quoteHits[0].start - 8), quoteHits[0].start))) {
+        contentS = quoteHits[0].start;
+        contentE = quoteHits[0].end;
+      }
+    }
+  }
+
+  var contentSlice = (rawSource || '').slice(contentS, contentE);
+  if (!isMathSvg && chosenCluster && clusters.length > 0) {
+    var bandGlyphs = [];
+    for (var brc = 0; brc < clusters.length; brc++) {
+      if (clusters[brc].bandIndex === bestBandIdx) {
+        for (var bri = 0; bri < clusters[brc].items.length; bri++) {
+          bandGlyphs.push(clusters[brc].items[bri]);
+        }
+      }
+    }
+    var exactBandOff = mapSvgBandTselToSource(bandGlyphs, contentSlice, contentS, clientX);
+    if (exactBandOff !== null) {
+      return Math.max(s, Math.min(e, exactBandOff));
+    }
+  }
+  var contentLines = contentSlice.split('\n');
+
+  if (contentLines.length > 1) {
     var contentIndices = [];
     var nonEmptyIndices = [];
-    for (var idx = 0; idx < srcLines.length; idx++) {
-      var trimmedLn = srcLines[idx].trim();
+    for (var idx = 0; idx < contentLines.length; idx++) {
+      var trimmedLn = contentLines[idx].trim();
       if (!trimmedLn) continue;
       nonEmptyIndices.push(idx);
       var isWrapper = (
-        /^#(?:layout|pseudocode-list|pseudocode|figure|grid|columns)\s*(?:\([^)]*\))?\s*[\[{]?\s*$/.test(trimmedLn) ||
+        /^#?(?:layout|pseudocode-list|pseudocode|figure|grid|columns|align|rect|block|quote|showybox|box|pad|text)\s*(?:\([^)]*\))?\s*[\[{]?\s*$/.test(trimmedLn) ||
+        /^(?:caption|body|label)\s*:\s*\[?\s*$/.test(trimmedLn) ||
         /^let\s+(?:m\s*=\s*measure|factor\s*=)/.test(trimmedLn) ||
         /^scale\s*\([^)]*\)\s*$/.test(trimmedLn) ||
         /^[\[\]{}(),;]+$/.test(trimmedLn) ||
@@ -830,17 +1329,17 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     }
     var targetPool = contentIndices.length > 0
       ? contentIndices
-      : (nonEmptyIndices.length > 0 ? nonEmptyIndices : srcLines.map(function(_, idx) { return idx; }));
+      : (nonEmptyIndices.length > 0 ? nonEmptyIndices : contentLines.map(function(_, idx) { return idx; }));
     var mappedPoolPos = Math.min(
       targetPool.length - 1,
       Math.max(0, Math.round((bestBandIdx / Math.max(1, maxBandIdx)) * (targetPool.length - 1)))
     );
     var lineIdx = targetPool[mappedPoolPos];
-    var lineStart = s;
+    var lineStart = contentS;
     for (var l = 0; l < lineIdx; l++) {
-      lineStart += srcLines[l].length + 1;
+      lineStart += contentLines[l].length + 1;
     }
-    var lineStr = srcLines[lineIdx];
+    var lineStr = contentLines[lineIdx];
 
     var wrapperMatch = lineStr.match(/^(\s*(?:[a-zA-Z_][a-zA-Z0-9_-]*\s*(?::\s*|\([^)]*\)\s*))?\[)([^\[\]]*)(\]\s*,?\s*)$/);
     if (wrapperMatch) {
@@ -856,7 +1355,25 @@ TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl,
     return Math.max(s, Math.min(e, lineStart + charOff));
   }
 
-  return Math.max(s, Math.min(e, Math.round(s + hxFrac * (e - s))));
+  if (!isMathSvg && contentE > contentS) {
+    var trimmedC = contentSlice.trim();
+    var leadPad = contentSlice.indexOf(trimmedC);
+    if (leadPad !== -1 && trimmedC.length > 0) {
+      var visOffsets = [];
+      for (var vi = 0; vi < trimmedC.length; vi++) {
+        var vc = trimmedC[vi];
+        if (vc === '*' || vc === '_' || vc === '`') continue;
+        visOffsets.push(contentS + leadPad + vi);
+      }
+      if (visOffsets.length > 0) {
+        var visIdx = Math.round(hxFrac * visOffsets.length);
+        if (visIdx >= visOffsets.length) return contentS + leadPad + trimmedC.length;
+        return Math.max(s, Math.min(e, visOffsets[Math.max(0, visIdx)]));
+      }
+    }
+  }
+
+  return Math.max(s, Math.min(e, Math.round(contentS + hxFrac * (contentE - contentS))));
 };
 
 TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, segStart, segEnd, clientX, clientY, rawSource, pageIdx) {
@@ -985,36 +1502,76 @@ TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
     return Math.abs(a.top - b.top) > EditorConfig.hitTest.lineGroupToleranceY ? a.top - b.top : a.left - b.left;
   });
 
-  var merged = [rawRects[0]];
-  for (var m = 1; m < rawRects.length; m++) {
-    var prev = merged[merged.length - 1];
-    var cur = rawRects[m];
-    if (
-      Math.abs(cur.top - prev.top) <= EditorConfig.hitTest.selectionMergeTopPx &&
-      Math.abs(cur.bottom - prev.bottom) <= EditorConfig.hitTest.selectionMergeBottomPx &&
-      cur.left <= prev.right + EditorConfig.hitTest.selectionMergeGapX
-    ) {
-      prev.left = Math.min(prev.left, cur.left);
-      prev.right = Math.max(prev.right, cur.right);
-      prev.top = Math.min(prev.top, cur.top);
-      prev.bottom = Math.max(prev.bottom, cur.bottom);
-    } else {
+  var merged = [];
+  for (var m = 0; m < rawRects.length; m++) {
+    var cur = {
+      left: rawRects[m].left,
+      top: rawRects[m].top,
+      right: rawRects[m].right,
+      bottom: rawRects[m].bottom
+    };
+    var mergedIntoPrev = false;
+    for (var mi = merged.length - 1; mi >= 0; mi--) {
+      var prev = merged[mi];
+      var vertOverlap = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
+      var minH = Math.max(1, Math.min(prev.bottom - prev.top, cur.bottom - cur.top));
+      var sameRow = (
+        (Math.abs(cur.top - prev.top) <= EditorConfig.hitTest.selectionMergeTopPx &&
+          Math.abs(cur.bottom - prev.bottom) <= EditorConfig.hitTest.selectionMergeBottomPx) ||
+        vertOverlap >= minH * 0.65
+      );
+      if (sameRow && cur.left <= prev.right + EditorConfig.hitTest.selectionMergeGapX && cur.right >= prev.left - EditorConfig.hitTest.selectionMergeGapX) {
+        prev.left = Math.min(prev.left, cur.left);
+        prev.right = Math.max(prev.right, cur.right);
+        prev.top = Math.min(prev.top, cur.top);
+        prev.bottom = Math.max(prev.bottom, cur.bottom);
+        mergedIntoPrev = true;
+        break;
+      }
+    }
+    if (!mergedIntoPrev) {
       merged.push(cur);
+    }
+  }
+
+  // Prevent adjacent wrapped lines' selection boxes from overlapping vertically (no double-dark seam)
+  for (var rClamp = 1; rClamp < merged.length; rClamp++) {
+    var above = merged[rClamp - 1];
+    var below = merged[rClamp];
+    var xOver = Math.min(above.right, below.right) - Math.max(above.left, below.left);
+    if (xOver > 0.5 && below.top < above.bottom) {
+      if (above.bottom - below.top <= 4) {
+        below.top = above.bottom;
+      }
     }
   }
 
   var frag = document.createDocumentFragment();
   for (var k = 0; k < merged.length; k++) {
     var mr = merged[k];
+    var w = Math.max(EditorConfig.hitTest.selectionMinWidthPx, mr.right - mr.left);
+    var h = Math.max(EditorConfig.hitTest.selectionMinHeightPx, mr.bottom - mr.top);
+    if (h <= 0.5) continue;
     var div = document.createElement('div');
     div.className = 'sel-rect';
     div.style.left = mr.left.toFixed(1) + 'px';
     div.style.top = mr.top.toFixed(1) + 'px';
-    div.style.width = Math.max(EditorConfig.hitTest.selectionMinWidthPx, mr.right - mr.left).toFixed(1) + 'px';
-    div.style.height = Math.max(EditorConfig.hitTest.selectionMinHeightPx, mr.bottom - mr.top).toFixed(1) + 'px';
+    div.style.width = w.toFixed(1) + 'px';
+    div.style.height = h.toFixed(1) + 'px';
     frag.appendChild(div);
   }
   this.selectionLayerEl.appendChild(frag);
+};
+
+TypstBidirectionalCursor.prototype.resetCaretBlink = function() {
+  for (var i = 0; i < this._caretEls.length; i++) {
+    var caret = this._caretEls[i];
+    if (!caret) continue;
+    caret.style.opacity = '';
+    caret.style.animation = 'none';
+    void caret.offsetWidth;
+    caret.style.animation = '';
+  }
 };
 
 TypstBidirectionalCursor.prototype.renderCarets = function(cursors) {
@@ -1053,6 +1610,8 @@ TypstBidirectionalCursor.prototype.renderCarets = function(cursors) {
     if (largeJump) {
       caret.classList.add('caret-no-anim');
     }
+    caret.style.display = 'block';
+    caret.style.visibility = 'visible';
     caret.style.left = newX + 'px';
     caret.style.top = newY + 'px';
     caret.style.height = newH + 'px';
@@ -1073,29 +1632,56 @@ TypstBidirectionalCursor.prototype.renderCarets = function(cursors) {
 };
 
 TypstBidirectionalCursor.prototype.getEquationBoundsAt = function(rawSource, offset) {
-  var lineStart = rawSource.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
-  var lineEnd = rawSource.indexOf('\n', offset);
-  if (lineEnd === -1) lineEnd = rawSource.length;
-
-  var i = lineStart;
-  while (i < lineEnd) {
-    if (rawSource[i] === '$') {
-      var closeIdx = rawSource.indexOf('$', i + 1);
-      var eqEnd = (closeIdx !== -1 && closeIdx < lineEnd) ? closeIdx + 1 : lineEnd;
-      var innerStart = i + 1;
-      var innerEnd = (closeIdx !== -1 && closeIdx < lineEnd) ? closeIdx : lineEnd;
+  var len = rawSource.length;
+  var i = 0;
+  while (i < len && i <= offset) {
+    var ch = rawSource[i];
+    if (ch === '\\') {
+      i += 2;
+      continue;
+    }
+    if (ch === '/' && rawSource[i + 1] === '/') {
+      var nl = rawSource.indexOf('\n', i + 2);
+      i = nl === -1 ? len : nl + 1;
+      continue;
+    }
+    if (ch === '/' && rawSource[i + 1] === '*') {
+      var bc = rawSource.indexOf('*/', i + 2);
+      i = bc === -1 ? len : bc + 2;
+      continue;
+    }
+    if (ch === '"') {
+      i++;
+      while (i < len) {
+        if (rawSource[i] === '\\') { i += 2; continue; }
+        if (rawSource[i] === '"') { i++; break; }
+        i++;
+      }
+      continue;
+    }
+    if (ch === '`') {
+      var ticks = 0;
+      while (rawSource[i + ticks] === '`') ticks++;
+      var tickClose = rawSource.indexOf('`'.repeat(ticks), i + ticks);
+      i = tickClose === -1 ? len : tickClose + ticks;
+      continue;
+    }
+    if (ch === '$') {
+      var closeIdx = TypstBidirectionalTranspiler.findMathClose(rawSource, i + 1, len);
+      var innerEnd = closeIdx !== -1 ? closeIdx : len;
+      var eqEnd = closeIdx !== -1 ? closeIdx + 1 : len;
       if (offset >= i && offset <= eqEnd) {
         return {
           outerStart: i,
-          innerStart: innerStart,
+          innerStart: i + 1,
           innerEnd: innerEnd,
           outerEnd: eqEnd
         };
       }
       i = eqEnd;
-    } else {
-      i++;
+      continue;
     }
+    i++;
   }
   return null;
 };
@@ -1103,13 +1689,39 @@ TypstBidirectionalCursor.prototype.getEquationBoundsAt = function(rawSource, off
 TypstBidirectionalCursor.prototype.moveByVisualLine = function(currentOffset, deltaLines, preferredModelX) {
   if (this.visualLines.length === 0) return currentOffset;
   var curPos = this.sourceToVisualPosition(currentOffset);
-  var nextIdx = curPos.vlineIndex + deltaLines;
-  if (nextIdx < 0) return 0;
-  if (nextIdx >= this.visualLines.length) {
-    return this.visualLines[this.visualLines.length - 1].end;
+  var curVl = this.visualLines[curPos.vlineIndex];
+  if (!curVl) return currentOffset;
+
+  var rowTol = Math.max(2, EditorConfig.hitTest.lineGroupToleranceY);
+  var stepDir = deltaLines < 0 ? -1 : 1;
+  var targetBandY = null;
+
+  for (var idx = curPos.vlineIndex + stepDir; idx >= 0 && idx < this.visualLines.length; idx += stepDir) {
+    var cand = this.visualLines[idx];
+    if (stepDir > 0 ? (cand.midY > curVl.midY + rowTol) : (cand.midY < curVl.midY - rowTol)) {
+      targetBandY = cand.midY;
+      break;
+    }
   }
-  var targetLine = this.visualLines[nextIdx];
+
+  if (targetBandY === null) {
+    return stepDir < 0 ? 0 : this.visualLines[this.visualLines.length - 1].end;
+  }
+
   var modelX = preferredModelX !== null && preferredModelX !== undefined ? preferredModelX : curPos.x;
+  var targetLine = null;
+  var bestHoriz = Infinity;
+  for (var i = 0; i < this.visualLines.length; i++) {
+    var vl = this.visualLines[i];
+    if (Math.abs(vl.midY - targetBandY) > rowTol) continue;
+    var hx = modelX < vl.left ? (vl.left - modelX) : (modelX > vl.right ? (modelX - vl.right) : 0);
+    if (hx < bestHoriz) {
+      bestHoriz = hx;
+      targetLine = vl;
+    }
+  }
+  if (!targetLine) return currentOffset;
+
   var liveTarget = this.modelToClient(modelX, targetLine.midY);
   var moved = this.visualToSourcePosition(liveTarget.x, liveTarget.y);
   if (moved === currentOffset && deltaLines !== 0) {

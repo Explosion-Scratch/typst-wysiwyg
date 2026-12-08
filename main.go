@@ -15,6 +15,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"syscall"
 	"time"
 )
@@ -82,10 +83,30 @@ func run(args []string) error {
 	}
 	defer listener.Close()
 
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := context.WithCancel(context.Background())
 	defer stop()
+
+	// Ctrl+C (or SIGTERM) stops the server gracefully; a second press
+	// force-quits in case shutdown hangs.
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	go func() {
+		<-sigCh
+		fmt.Fprintln(os.Stderr, style(cliFaint, "Shutting down… (press Ctrl+C again to force quit)"))
+		stop()
+		<-sigCh
+		fmt.Fprintln(os.Stderr, style(cliRed, "Force quit."))
+		os.Exit(1)
+	}()
+
 	workspace.Start(ctx)
 	defer workspace.Close()
+
+	// Log file sizes and update times as the workspace changes.
+	events, unsubscribe := workspace.Subscribe(64)
+	defer unsubscribe()
+	go logWorkspaceEvents(ctx, events)
 
 	server := &http.Server{
 		Handler:           NewDesktopServer(assets, workspace, packages, token, *host).Handler(),
@@ -103,17 +124,11 @@ func run(args []string) error {
 		browserHost = "127.0.0.1"
 	}
 	localURL := "http://" + net.JoinHostPort(browserHost, fmt.Sprintf("%d", actualPort)) + "/?token=" + url.QueryEscape(token)
-	fmt.Printf("Typst WYSIWYG %s\n", version)
-	fmt.Printf("Workspace: %s\n", workspace.Root())
-	fmt.Printf("Open: %s\n", localURL)
-	fmt.Printf("API token: %s\n", token)
+	printBanner(workspace.Root(), localURL)
 
 	if !*noOpen {
-		openCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		err := exec.CommandContext(openCtx, "open", localURL).Run()
-		cancel()
-		if err != nil {
-			log.Printf("could not open browser: %v", err)
+		if err := openBrowser(localURL); err != nil {
+			fmt.Fprintln(os.Stderr, style(cliFaint, "Could not open browser; copy the URL above. ("+err.Error()+")"))
 		}
 	}
 
@@ -129,6 +144,7 @@ func run(args []string) error {
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		_ = server.Close()
 	}
+	fmt.Fprintln(os.Stderr, style(cliFaint, "Stopped."))
 	return nil
 }
 
@@ -164,4 +180,121 @@ func prepareRoot(raw string) (string, error) {
 		return "", err
 	}
 	return canonical, nil
+}
+
+const (
+	cliBold   = "1"
+	cliFaint  = "2"
+	cliGreen  = "32"
+	cliCyan   = "36"
+	cliYellow = "33"
+	cliRed    = "31"
+)
+
+func colorEnabled() bool {
+	if os.Getenv("NO_COLOR") != "" {
+		return false
+	}
+	if os.Getenv("TERM") == "dumb" {
+		return false
+	}
+	info, err := os.Stdout.Stat()
+	if err != nil {
+		return false
+	}
+	return info.Mode()&os.ModeCharDevice != 0
+}
+
+func style(code, s string) string {
+	if !colorEnabled() {
+		return s
+	}
+	return "\x1b[" + code + "m" + s + "\x1b[0m"
+}
+
+func printBanner(root, localURL string) {
+	fmt.Printf("%s\n", style(cliBold, "Typst WYSIWYG "+version))
+	fmt.Printf("%s %s\n", style(cliFaint, "Workspace:"), root)
+	fmt.Printf("%s %s\n", style(cliFaint, "Open:"), style(cliGreen+";"+cliBold, localURL))
+	fmt.Printf("%s\n", style(cliFaint, "Press Ctrl+C to stop. Watching for file changes…"))
+}
+
+func openBrowser(target string) error {
+	var name string
+	var args []string
+	switch runtime.GOOS {
+	case "darwin":
+		name = "open"
+		args = []string{target}
+	case "windows":
+		name = "rundll32"
+		args = []string{"url.dll,FileProtocolHandler", target}
+	default:
+		name = "xdg-open"
+		args = []string{target}
+	}
+	cmd := exec.Command(name, args...)
+	cmd.Stdin = nil
+	cmd.Stdout = nil
+	cmd.Stderr = nil
+	return cmd.Start()
+}
+
+func logWorkspaceEvents(ctx context.Context, events <-chan WorkspaceEvent) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case event, ok := <-events:
+			if !ok {
+				return
+			}
+			for _, change := range event.Changes {
+				fmt.Printf("%s\n", formatWorkspaceChange(change))
+			}
+		}
+	}
+}
+
+func formatWorkspaceChange(change WorkspaceChange) string {
+	symbol, color := "•", cliFaint
+	switch change.Type {
+	case "added":
+		symbol, color = "+", cliGreen
+	case "changed":
+		symbol, color = "~", cliCyan
+	case "deleted":
+		symbol, color = "-", cliRed
+	}
+	head := style(color+";"+cliBold, symbol+" "+change.Type)
+	detail := change.Path
+	if change.Kind == "directory" {
+		detail += "/"
+	} else if change.Type != "deleted" {
+		detail += " · " + formatFileSize(change.Size)
+		if change.MTimeMs > 0 {
+			detail += " · " + formatChangeTime(change.MTimeMs)
+		}
+	}
+	return head + " " + detail
+}
+
+func formatFileSize(n int64) string {
+	if n < 1024 {
+		return fmt.Sprintf("%d B", n)
+	}
+	value := float64(n)
+	unit := ""
+	for _, u := range []string{"KB", "MB", "GB", "TB"} {
+		value /= 1024
+		unit = u
+		if value < 1024 {
+			break
+		}
+	}
+	return fmt.Sprintf("%.1f %s", value, unit)
+}
+
+func formatChangeTime(millis int64) string {
+	return time.UnixMilli(millis).Local().Format("15:04:05")
 }

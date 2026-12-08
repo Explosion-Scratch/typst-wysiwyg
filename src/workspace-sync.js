@@ -43,13 +43,25 @@ export class WorkspaceSync {
     }
     this.reconciling = true;
     try {
+      var writeSeqBefore = Object.assign({}, TypstVFS._localWriteSeq || {});
       var snapshot = await this.api.workspace();
       var changes = [];
       var remote = new Map(snapshot.files.map(function(meta) { return [meta.path, meta]; }));
       Object.keys(TypstVFS.files).forEach((path) => {
+        var seqChanged = (TypstVFS._localWriteSeq && (TypstVFS._localWriteSeq[path] || 0) !== (writeSeqBefore[path] || 0));
+        if ((TypstVFS.isLocalWriteInFlight && TypstVFS.isLocalWriteInFlight(path)) || seqChanged) {
+          this.reconcileAgain = true;
+          return;
+        }
         var meta = remote.get(path);
         if (!meta) changes.push({ path, type: 'deleted', kind: TypstVFS.files[path].kind });
-        else if (TypstVFS._localETags[path] !== meta.hash) changes.push(Object.assign({}, meta, { type: 'changed' }));
+        else if (TypstVFS._localETags[path] !== meta.hash) {
+          if (TypstVFS.isKnownLocalHash && TypstVFS.isKnownLocalHash(path, meta.hash)) {
+            this.reconcileAgain = true;
+            return;
+          }
+          changes.push(Object.assign({}, meta, { type: 'changed' }));
+        }
       });
       snapshot.files.forEach((meta) => {
         if (!TypstVFS.files[meta.path]) changes.push(Object.assign({}, meta, { type: 'added' }));
@@ -101,15 +113,44 @@ export class WorkspaceSync {
   }
 
   async applyFile(meta) {
+    if (TypstVFS.isLocalWriteInFlight && TypstVFS.isLocalWriteInFlight(meta.path)) return;
+    if (meta.hash && TypstVFS.isKnownLocalHash && TypstVFS.isKnownLocalHash(meta.path, meta.hash)) return;
     var loaded = await this.readFile(meta);
     var path = loaded.entry.name;
+    if (TypstVFS.isLocalWriteInFlight && TypstVFS.isLocalWriteInFlight(path)) return;
     var current = TypstVFS.getFile(path, null, false);
     var isActive = path === TypstVFS.activeFile;
+    var normalizeNl = function(s) { return String(s || '').replace(/\r\n/g, '\n'); };
+    var matchesLocal = Boolean(current) && (isActive
+      ? (loaded.entry.kind === 'text' && normalizeNl(loaded.entry.content) === normalizeNl(this.editor.rawSource))
+      : TypstVFS.getFileSignature(loaded.entry) === TypstVFS.getFileSignature(current));
+    if (matchesLocal) {
+      var keepText = isActive ? this.editor.rawSource : current.content;
+      TypstVFS.putFile(path, keepText, loaded.entry.kind, null, loaded.entry.mime, loaded.entry.bytes);
+      TypstVFS.markLocalSynced(path, { hash: loaded.hash, content: loaded.entry.kind === 'text' ? keepText : undefined });
+      this.clearConflict();
+      return;
+    }
+    var baseContent = TypstVFS._localBaseSources[path];
+    var lastAutosave = this.editor._lastAutosaveSource;
     var dirty = current && (isActive
-      ? this.editor.rawSource !== (TypstVFS._localBaseSources[path] ?? current.content)
+      ? (this.editor.rawSource !== (baseContent ?? current.content) || this.editor.rawSource !== current.content)
       : TypstVFS.getFileSignature(current) !== TypstVFS._nativeSignatures[path]);
     if (dirty) {
-      this.showConflict(Object.assign({}, meta, { type: current ? 'changed' : 'added' }), loaded);
+      // Favor active in-editor changes over transient disk differences and auto-overwrite on next save.
+      TypstVFS._localETags[path] = loaded.hash;
+      TypstVFS.markFileChanged(path);
+      this.clearConflict();
+      if (this.editor.scheduleAutosave) this.editor.scheduleAutosave();
+      return;
+    }
+    var matchesKnownBase = current && loaded.entry.kind === 'text' && (
+      (typeof baseContent === 'string' && loaded.entry.content === baseContent) ||
+      (typeof lastAutosave === 'string' && loaded.entry.content === lastAutosave)
+    );
+    if (matchesKnownBase) {
+      TypstVFS._localETags[path] = loaded.hash;
+      TypstVFS.recordKnownHash && TypstVFS.recordKnownHash(path, loaded.hash);
       return;
     }
 
@@ -120,6 +161,7 @@ export class WorkspaceSync {
 
   async applyDeletion(change, renameTarget) {
     var path = change.path;
+    if (TypstVFS.isLocalWriteInFlight && TypstVFS.isLocalWriteInFlight(path)) return;
     var current = TypstVFS.getFile(path, null, false);
     if (!current) return;
     var isActive = path === TypstVFS.activeFile;
@@ -127,7 +169,10 @@ export class WorkspaceSync {
       ? this.editor.rawSource !== (TypstVFS._localBaseSources[path] ?? current.content)
       : TypstVFS.getFileSignature(current) !== TypstVFS._nativeSignatures[path];
     if (dirty) {
-      this.showConflict(change, null);
+      delete TypstVFS._localETags[path];
+      TypstVFS.markFileChanged(path);
+      this.clearConflict();
+      if (this.editor.scheduleAutosave) this.editor.scheduleAutosave();
       return;
     }
     delete TypstVFS.files[path];
@@ -154,11 +199,11 @@ export class WorkspaceSync {
       content = await TypstVFS.bytesToDataUrl(bytes, meta.mime);
     }
     return {
-      hash: meta.hash || result.meta.hash,
+      hash: (result.meta && result.meta.hash) || meta.hash,
       entry: {
         name: meta.path,
         kind,
-        mime: meta.mime || result.meta,
+        mime: meta.mime || (result.meta && result.meta.mime) || '',
         content,
         bytes: kind === 'text' ? null : bytes,
         handle: null,
@@ -202,12 +247,55 @@ export class WorkspaceSync {
     try {
       var snapshot = await this.api.workspace();
       var meta = snapshot.files.find(function(file) { return file.path === path; });
-      this.showConflict(meta
-        ? Object.assign({}, meta, { type: 'changed' })
-        : { path, type: 'deleted', kind: 'text' }, null);
+      var current = TypstVFS.getFile(path, null, false);
+      var isActive = path === TypstVFS.activeFile;
+      var normalizeNl = function(s) { return String(s || '').replace(/\r\n/g, '\n'); };
+      if (meta) {
+        var loaded = await this.readFile(meta);
+        var matchesLocal = isActive
+          ? (loaded.entry.kind === 'text' && normalizeNl(loaded.entry.content) === normalizeNl(this.editor.rawSource))
+          : (current && TypstVFS.getFileSignature(loaded.entry) === TypstVFS.getFileSignature(current));
+        if (matchesLocal) {
+          var syncContent = isActive ? this.editor.rawSource : (current ? current.content : loaded.entry.content);
+          TypstVFS.putFile(path, syncContent, loaded.entry.kind, null, loaded.entry.mime, loaded.entry.bytes);
+          TypstVFS.markLocalSynced(path, { hash: loaded.hash, content: loaded.entry.kind === 'text' ? syncContent : undefined });
+          this.clearConflict();
+          if (!this.editor.refreshLastSavedStatus || !this.editor.refreshLastSavedStatus()) {
+            this.editor.setSaveStatus('Folder connected', 'saved');
+          }
+          return true;
+        }
+        TypstVFS._localETags[path] = loaded.hash;
+      } else {
+        delete TypstVFS._localETags[path];
+      }
+
+      // Our active changes always win on save conflicts: adopt fresh disk state/ETag and auto-overwrite.
+      this.clearConflict();
+      if (isActive && typeof this.editor.syncToVFS === 'function') {
+        this.editor.syncToVFS();
+        current = TypstVFS.getFile(path, null, false);
+      }
+      var targetContent = isActive ? this.editor.rawSource : (current ? current.content : '');
+      var targetBytes = current ? current.bytes : null;
+      if (TypstVFS.localMode && TypstVFS.localApi && typeof TypstVFS.localApi.writeFile === 'function') {
+        TypstVFS.markFileChanged(path);
+        var retry = await TypstVFS.saveToFileSystem(path, targetContent, targetBytes);
+        if (retry && retry.native) {
+          this.changed();
+          return true;
+        }
+      } else {
+        TypstVFS.markFileChanged(path);
+        if (this.editor.scheduleAutosave) this.editor.scheduleAutosave();
+        return false;
+      }
+      if (this.editor.scheduleAutosave) this.editor.scheduleAutosave();
+      return false;
     } catch (syncErr) {
-      console.warn('Could not inspect save conflict:', syncErr);
-      this.showConflict({ path, type: 'changed', kind: 'text' }, null);
+      console.warn('Could not reconcile save conflict:', syncErr);
+      if (this.editor.scheduleAutosave) this.editor.scheduleAutosave();
+      return false;
     }
   }
 

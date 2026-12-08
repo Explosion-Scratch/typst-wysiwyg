@@ -1,6 +1,3 @@
-// *************************************************************************/
-// Extracted from new.html lines 5474-6428.
-
 import { EditorConfig, escapeHtml, showToast, parsePastedLinkUrl, createTypstLink } from './config.js';
 import { renderTypstMarkdownHtml } from './highlight.js';
 import { TypstCompletionEngine } from './completion.js';
@@ -65,10 +62,37 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function(manual, allowAutoOpen) {
     return escapeHtml(lbl);
   };
 
+  var positionPopup = function(pos) {
+    var margin = 8;
+    var gap = 6;
+    var scale = self.cursorEngine.scale || 1;
+    var caretTop = pos.clientY;
+    var caretHeight = (pos.height || EditorConfig.hitTest.defaultLineHeightPx) * scale;
+    var caretBottom = caretTop + caretHeight;
+    var spaceBelow = Math.max(0, window.innerHeight - margin - (caretBottom + gap));
+    var spaceAbove = Math.max(0, (caretTop - gap) - margin);
+
+    popup.style.maxHeight = '230px';
+    var measuredRect = popup.getBoundingClientRect();
+    var naturalH = Math.min(230, measuredRect.height || popup.scrollHeight || 160);
+    var placeAbove = spaceBelow < naturalH && spaceAbove > spaceBelow;
+    var allowedH = Math.max(72, Math.min(230, placeAbove ? spaceAbove : spaceBelow));
+    popup.style.maxHeight = allowedH + 'px';
+
+    var finalRect = popup.getBoundingClientRect();
+    var finalW = finalRect.width || 250;
+    var finalH = Math.min(allowedH, finalRect.height || naturalH);
+    var left = Math.max(margin, Math.min(window.innerWidth - finalW - margin, pos.clientX));
+    var top = placeAbove
+      ? Math.max(margin, caretTop - gap - finalH)
+      : (caretBottom + gap);
+
+    popup.style.left = Math.round(left) + 'px';
+    popup.style.top = Math.round(top) + 'px';
+  };
+
   var renderPopupContents = function() {
     var pos = self.cursorEngine.sourceToVisualPosition(head);
-    popup.style.left = Math.min(window.innerWidth - EditorConfig.overlays.lspPopupMarginX, Math.max(12, pos.clientX)) + 'px';
-    popup.style.top = Math.min(window.innerHeight - EditorConfig.overlays.lspPopupMarginY, pos.clientY + EditorConfig.overlays.lspPopupOffsetY) + 'px';
 
     var sigHint = TypstCompletionEngine.getActiveSignatureHint();
     var html = '<div class="lsp-header"><span>' + formatSigHtml(sigHint) + '</span><span>Tab / ↵</span></div>';
@@ -90,6 +114,7 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function(manual, allowAutoOpen) {
     }
     popup.innerHTML = html;
     popup.classList.add('open');
+    positionPopup(pos);
   };
 
   renderPopupContents();
@@ -508,10 +533,6 @@ TypstWYSIWYGEditor.prototype.getParagraphBoundsAt = function(offset) {
       for (var i = 0; i < nodes.length; i++) {
         var n = nodes[i];
         if (offset >= n.start && offset <= n.end) {
-          if (n.type === 'container-block' && n.children) {
-            var childMatch = findInNodes(n.children);
-            if (childMatch) return childMatch;
-          }
           return { start: n.start, end: n.end };
         }
       }
@@ -775,6 +796,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
   this.workspaceEl.addEventListener('mousedown', function(e) {
     if (e.button !== 0) return;
     if (self.viewMode === 'source') return;
+    if (self.hideLspHoverTooltip) self.hideLspHoverTooltip();
     if (tableMenuEl && !tableMenuEl.contains(e.target)) {
       tableMenuEl.classList.remove('open');
     }
@@ -789,6 +811,11 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
     if (e.target.closest && e.target.closest('.cm-editor')) return;
+    if (e.target.closest && e.target.closest('.code-group-box.focused')) {
+      e.preventDefault();
+      if (self._activeInlineCm) self._activeInlineCm.instance.focus();
+      return;
+    }
 
     var includeEl = e.target.closest ? e.target.closest('[data-include-file]') : null;
     if (includeEl) {
@@ -939,6 +966,14 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (e.detail === 2) {
       e.preventDefault();
       var wordBounds = self.getWordBoundsAt(clickedOffset);
+      if (directPillEl) {
+        var pS = parseInt(directPillEl.getAttribute('data-seg-start'), 10);
+        var pE = parseInt(directPillEl.getAttribute('data-seg-end'), 10);
+        if (!isNaN(pS) && !isNaN(pE) && pE >= pS) {
+          wordBounds.start = Math.max(pS, wordBounds.start);
+          wordBounds.end = Math.min(pE, Math.max(wordBounds.start, wordBounds.end));
+        }
+      }
       self.selectedTableCells = null;
       self.cursors = [{ anchor: wordBounds.start, head: wordBounds.end, preferredX: null }];
       self.isMouseSelecting = true;
@@ -947,8 +982,15 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       self.mouseDownClientX = e.clientX;
       self.mouseDownClientY = e.clientY;
       self.hasExceededDragThreshold = false;
+      self._pointerEditClick = true;
       self.render(true);
-      if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
+      self._pointerEditClick = false;
+      if (self._activeInlineCm) {
+        self.isMouseSelecting = false;
+        self._activeInlineCm.instance.focus();
+      } else {
+        self.hiddenInput.focus({ preventScroll: true });
+      }
       return;
     }
 
@@ -1356,6 +1398,28 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
           cur.anchor = cur.head;
         } else {
           var nextOff = Math.max(0, Math.min(self.rawSource.length, cur.head + dir));
+          var isOffsetRendered = function(off) {
+            var segs = self.cursorEngine && self.cursorEngine.segments;
+            if (!segs) return true;
+            for (var si = 0; si < segs.length; si++) {
+              if (off >= segs[si].start && off < segs[si].end) return true;
+            }
+            return false;
+          };
+          var isHiddenLineIndentChar = function(idx) {
+            if (idx < 0 || idx >= self.rawSource.length) return false;
+            var ch = self.rawSource[idx];
+            if (ch !== ' ' && ch !== '\t') return false;
+            if (isOffsetRendered(idx)) return false;
+            var k = idx - 1;
+            while (k >= 0 && (self.rawSource[k] === ' ' || self.rawSource[k] === '\t')) k--;
+            return k < 0 || self.rawSource[k] === '\n';
+          };
+          if (dir < 0) {
+            while (nextOff > 0 && isHiddenLineIndentChar(nextOff)) nextOff--;
+          } else {
+            while (nextOff < self.rawSource.length && isHiddenLineIndentChar(nextOff)) nextOff++;
+          }
           cur.head = nextOff;
           if (!e.shiftKey) cur.anchor = nextOff;
         }

@@ -480,3 +480,38 @@ test('desktop file creation and rename use the local API', async () => {
   assert.equal(TypstVFS.directories['empty/folder'], true);
   assert.deepEqual(calls.map((call) => call[0]), ['write', 'mkdir', 'rename']);
 });
+
+test('concurrent edits during in-flight local save keep the file marked dirty', async () => {
+  resetVfs();
+  let resolveWrite;
+  const api = {
+    async readFile(path) {
+      return { content: path === 'main.typ' ? '= Initial\n' : '' };
+    },
+    writeFile(path, content) {
+      return new Promise((resolve) => {
+        resolveWrite = () => resolve({ file: { path, hash: 'h2' } });
+      });
+    },
+  };
+  await TypstVFS.loadLocalWorkspace({
+    name: 'project',
+    activeFile: 'main.typ',
+    directories: [],
+    files: [{ path: 'main.typ', kind: 'text', mime: 'text/plain', hash: 'h1', size: 10, mtimeMs: 1 }],
+  }, api);
+
+  assert.equal(TypstVFS.hasDirtyFiles(), false);
+  TypstVFS.files['main.typ'].content = '= Draft 1\n';
+  TypstVFS.markFileChanged('main.typ');
+  assert.equal(TypstVFS.hasDirtyFiles(), true);
+
+  const savePromise = TypstVFS.saveDirtyToFileSystem();
+  // User keeps typing while the previous HTTP write is still in flight.
+  TypstVFS.files['main.typ'].content = '= Draft 2\n';
+  TypstVFS.markFileChanged('main.typ');
+  resolveWrite();
+  await savePromise;
+
+  assert.equal(TypstVFS.hasDirtyFiles(), true);
+});

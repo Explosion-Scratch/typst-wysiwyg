@@ -362,11 +362,13 @@
                 </div>
 
                 <div class="topbar-right">
-                    <span
+                    <button
+                        type="button"
                         id="compilerBadge"
                         class="compiler-badge wasm-idle"
                         title="Open Errors Panel"
-                    ></span>
+                        aria-label="Diagnostics"
+                    ></button>
 
                     <span id="saveStatus" class="save-status" data-state="saving" role="status" aria-live="polite">Opening workspace…</span>
 
@@ -428,20 +430,6 @@
                             </button>
                         </div>
                     </div>
-
-                    <button
-                        class="tb-btn"
-                        data-action="print"
-                        title="Print PDF (Cmd+P)"
-                    >
-                        <svg viewBox="0 0 24 24">
-                            <polyline points="6 9 6 2 18 2 18 9" />
-                            <path
-                                d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"
-                            />
-                            <rect x="6" y="14" width="12" height="8" />
-                        </svg>
-                    </button>
                 </div>
             </div>
 
@@ -686,23 +674,23 @@
             <aside class="left-sidebar" id="leftSidebar" aria-hidden="true">
                 <div class="sidebar-tabs" role="tablist" aria-label="Workspace panels">
                     <span class="sidebar-tab-indicator" aria-hidden="true"></span>
-                    <button class="sidebar-tab active" id="sidebar-tab-thumbs" data-side-tab="thumbs" role="tab" aria-selected="true" tabindex="0">
+                    <button class="sidebar-tab active" id="sidebar-tab-thumbs" data-side-tab="thumbs" role="tab" aria-selected="true" tabindex="0" title="Pages">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
                         <span class="sidebar-tab-label">Pages</span>
                     </button>
-                    <button class="sidebar-tab" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="false" tabindex="-1">
+                    <button class="sidebar-tab" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="false" tabindex="-1" title="Outline">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
                         <span class="sidebar-tab-label">Outline</span>
                     </button>
-                    <button class="sidebar-tab" id="sidebar-tab-errors" data-side-tab="errors" role="tab" aria-selected="false" tabindex="-1">
+                    <button class="sidebar-tab" id="sidebar-tab-errors" data-side-tab="errors" role="tab" aria-selected="false" tabindex="-1" title="Errors">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 17h.01"/></svg>
                         <span class="sidebar-tab-label">Errors</span><span class="tab-count-badge" id="errorsCountTabBadge"></span>
                     </button>
-                    <button class="sidebar-tab" id="sidebar-tab-files" data-side-tab="files" role="tab" aria-selected="false" tabindex="-1">
+                    <button class="sidebar-tab" id="sidebar-tab-files" data-side-tab="files" role="tab" aria-selected="false" tabindex="-1" title="Files">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
                         <span class="sidebar-tab-label">Files</span>
                     </button>
-                    <button class="sidebar-tab" id="sidebar-tab-packages" data-side-tab="packages" role="tab" aria-selected="false" tabindex="-1">
+                    <button class="sidebar-tab" id="sidebar-tab-packages" data-side-tab="packages" role="tab" aria-selected="false" tabindex="-1" title="Universe">
                         <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></svg>
                         <span class="sidebar-tab-label">Universe</span>
                     </button>
@@ -744,7 +732,7 @@
                             </div>
                         </div>
                     </div>
-                    <div id="fileTreeList"></div>
+                    <div id="fileTreeList" class="file-tree-list"></div>
                 </div>
 
                 <div class="sidebar-pane" id="sidePane-packages" role="tabpanel" aria-labelledby="sidebar-tab-packages">
@@ -768,6 +756,7 @@
                     <div id="pkgInstalledList"></div>
                 </div>
             </aside>
+            <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
 
             <!-- Main Workspace (WYSIWYG / Source / Preview) -->
             <main class="workspace" id="workspace">
@@ -833,7 +822,20 @@
         <!-- Unified Document Status Bar -->
         <footer class="status-footer" id="statusFooter">
             <div class="status-footer-left">
-                <span class="footer-item" id="footerPageInfo">Page 1 of 1</span>
+                <span class="footer-item footer-page-control" id="footerPageInfo">
+                    <span>Page</span>
+                    <input
+                        type="text"
+                        inputmode="numeric"
+                        id="footerPageInput"
+                        class="footer-page-input"
+                        value="1"
+                        size="2"
+                        aria-label="Current page number"
+                        title="Click to jump to page"
+                    />
+                    <span id="footerPageTotal">of 1</span>
+                </span>
                 <span class="footer-sep">·</span>
                 <span class="footer-item" id="footerWordCount">0 words</span>
             </div>
@@ -846,6 +848,7 @@
 
         <div class="lsp-popup" id="lspPopup"></div>
         <div class="err-hover-tooltip" id="errHoverTooltip"></div>
+        <div class="lsp-hover-tooltip" id="lspHoverTooltip" role="tooltip"></div>
 
         <!-- Table Corner Context Menu -->
         <div class="table-context-menu" id="tableContextMenu">

@@ -629,6 +629,11 @@ export function initTinymistLsp(opts = {}) {
     rootUri: 'file:///',
     initializationOptions: TINYMIST_CONFIG,
     extensions: languageServerExtensions(),
+    sanitizeHTML(html) {
+      return String(html || '')
+        .replace(/\b(?:xlink:)?(href|src)\s*=\s*(["'])\s*file:[^"']*\2/gi, '$1=$2#$2')
+        .replace(/\b(?:xlink:)?(href|src)\s*=\s*file:[^\s>]+/gi, '$1="#"');
+    },
   });
   client.connect(transport);
 

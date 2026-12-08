@@ -46,3 +46,34 @@ func TestWildcardHosts(t *testing.T) {
 		}
 	}
 }
+
+func TestFormatFileSize(t *testing.T) {
+	cases := map[int64]string{
+		0:          "0 B",
+		16:         "16 B",
+		1023:       "1023 B",
+		1024:       "1.0 KB",
+		1536:       "1.5 KB",
+		1048576:    "1.0 MB",
+		1073741824: "1.0 GB",
+	}
+	for n, want := range cases {
+		if got := formatFileSize(n); got != want {
+			t.Errorf("formatFileSize(%d) = %q, want %q", n, got, want)
+		}
+	}
+}
+
+func TestFormatWorkspaceChangeLogsSizeAndTime(t *testing.T) {
+	// Under `go test` stdout is not a TTY, so output is plain text.
+	added := formatWorkspaceChange(WorkspaceChange{
+		Path: "notes.typ", Type: "added", Kind: "file", Size: 16, MTimeMs: 1700000000000,
+	})
+	if !strings.HasPrefix(added, "+ added notes.typ · 16 B · ") {
+		t.Fatalf("added change = %q", added)
+	}
+	deleted := formatWorkspaceChange(WorkspaceChange{Path: "old.typ", Type: "deleted"})
+	if deleted != "- deleted old.typ" {
+		t.Fatalf("deleted change = %q", deleted)
+	}
+}

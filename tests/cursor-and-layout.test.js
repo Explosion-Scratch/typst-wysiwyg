@@ -1,0 +1,346 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { TypstBidirectionalCursor } from '../src/cursor.js';
+import { TypstBidirectionalTranspiler } from '../src/transpiler.js';
+import { normalizeSnippetSvg, stripSvgFileUris } from '../src/wasm-svg-utils.js';
+
+function withMockDocument(fn) {
+  const prevDoc = globalThis.document;
+  globalThis.document = {
+    createRange() {
+      return {
+        setStart() {},
+        setEnd() {},
+        getClientRects() { return []; },
+      };
+    },
+    createDocumentFragment() {
+      const children = [];
+      return {
+        children,
+        appendChild(child) { children.push(child); return child; },
+      };
+    },
+    createElement(tag) {
+      const children = [];
+      return {
+        tagName: tag.toUpperCase(),
+        className: '',
+        style: {},
+        children,
+        appendChild(child) {
+          if (child.children && !child.tagName) {
+            children.push(...child.children);
+          } else {
+            children.push(child);
+          }
+          return child;
+        },
+        set innerHTML(v) { if (v === '') children.length = 0; },
+        get innerHTML() { return ''; },
+      };
+    },
+  };
+  try {
+    return fn();
+  } finally {
+    globalThis.document = prevDoc;
+  }
+}
+
+test('mapRenderedSvgClickToSource distributes clicks across full inline equation columns', () => {
+  withMockDocument(() => {
+    const pageEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 1000 }) };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, pageEl, pageEl);
+
+    const glyphBoxes = [
+      { left: 100, right: 112, top: 200, bottom: 214 }, // x
+      { left: 126, right: 138, top: 200, bottom: 214 }, // + (wide gap > 18px)
+      { left: 152, right: 164, top: 200, bottom: 214 }, // y
+      { left: 180, right: 192, top: 200, bottom: 214 }, // =
+      { left: 206, right: 218, top: 200, bottom: 214 }, // z
+    ].map((r) => ({
+      closest: () => null,
+      getBoundingClientRect: () => r,
+    }));
+
+    const svgEl = {
+      getBoundingClientRect: () => ({ left: 95, right: 225, top: 196, bottom: 218, width: 130, height: 22 }),
+      closest: (sel) => (sel === '.typ-math-rendered' ? {} : null),
+      querySelectorAll: () => glyphBoxes,
+    };
+
+    const src = '$x + y = z$';
+    const hitLeft = cursor.mapRenderedSvgClickToSource(svgEl, 1, src.length - 1, 98, 207, src);
+    const hitMid = cursor.mapRenderedSvgClickToSource(svgEl, 1, src.length - 1, 148, 207, src);
+    const hitRight = cursor.mapRenderedSvgClickToSource(svgEl, 1, src.length - 1, 222, 207, src);
+
+    assert.equal(hitLeft, 1);
+    assert.ok(hitMid > hitLeft + 2 && hitMid < hitRight - 2, `expected middle hit in [4..7], got ${hitMid}`);
+    assert.equal(hitRight, src.length - 1);
+  });
+});
+
+test('sourceToVisualPosition does not throw IndexSizeError at trailing newline of text node', () => {
+  withMockDocument(() => {
+    const pageEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 1000 }) };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, pageEl, pageEl);
+
+    const vlineEl = {
+      getBoundingClientRect: () => ({ left: 84, top: 120, right: 500, bottom: 140, width: 416, height: 20 }),
+    };
+    const spanEl = {
+      closest: (sel) => (sel === '.vline' ? vlineEl : null),
+      getBoundingClientRect: () => ({ left: 84, top: 120, right: 120, bottom: 140, width: 36, height: 20 }),
+    };
+    const textNode = { nodeType: 3, nodeValue: 'hello\n' };
+    cursor.segments = [{ start: 0, end: 6, el: spanEl, textNode, kind: 'run' }];
+
+    const pos = cursor.sourceToVisualPosition(6);
+    assert.equal(pos.x, 84);
+    assert.equal(pos.y, 120);
+    assert.equal(pos.height, 20);
+  });
+});
+
+test('renderSelections merges same-row rects and prevents vertical overlap seams', () => {
+  withMockDocument(() => {
+    const pageEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 1000 }) };
+    const selLayer = {
+      children: [],
+      appendChild(child) {
+        if (child.children && !child.tagName) this.children.push(...child.children);
+        else this.children.push(child);
+      },
+      set innerHTML(v) { if (v === '') this.children.length = 0; },
+    };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, selLayer, pageEl);
+    cursor.segments = [
+      { start: 0, end: 5, kind: 'pill', el: { getBoundingClientRect: () => ({ left: 84, right: 140, top: 100, bottom: 121, width: 56, height: 21 }) } },
+      { start: 5, end: 10, kind: 'pill', el: { getBoundingClientRect: () => ({ left: 139, right: 200, top: 101, bottom: 122, width: 61, height: 21 }) } },
+      { start: 10, end: 20, kind: 'pill', el: { getBoundingClientRect: () => ({ left: 84, right: 200, top: 119.5, bottom: 140, width: 116, height: 20.5 }) } },
+    ];
+
+    cursor.renderSelections([{ anchor: 0, head: 20 }]);
+    assert.equal(selLayer.children.length, 2, 'same-row pieces should merge into one rect');
+    const row1Bottom = parseFloat(selLayer.children[0].style.top) + parseFloat(selLayer.children[0].style.height);
+    const row2Top = parseFloat(selLayer.children[1].style.top);
+    assert.ok(row2Top >= row1Bottom, `expected row2Top (${row2Top}) >= row1Bottom (${row1Bottom})`);
+  });
+});
+
+test('sourceToVisualPosition falls back to host vline when inline span returns 0x0 rect', () => {
+  withMockDocument(() => {
+    const pageEl = { offsetWidth: 793.7, getBoundingClientRect: () => ({ left: 300, top: 60, width: 793.7, height: 1000 }) };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, pageEl, pageEl);
+
+    const vlineEl = {
+      getBoundingClientRect: () => ({ left: 384, top: 200, right: 900, bottom: 220, width: 516, height: 20 }),
+    };
+    const collapsedSpan = {
+      closest: (sel) => (sel === '.vline' ? vlineEl : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 }),
+    };
+    cursor.segments = [{ start: 10, end: 10, el: collapsedSpan, textNode: null, kind: 'run' }];
+
+    const pos = cursor.sourceToVisualPosition(10);
+    assert.equal(pos.x, 84);
+    assert.equal(pos.y, 140);
+    assert.equal(pos.height, 20);
+  });
+});
+
+test('stripSvgFileUris removes file: links across full-page SVGs', () => {
+  const fullSvg = '<svg class="typst-doc"><g class="typst-page"><a xlink:href="file:///" href="file:///x"><path d="M0 0"/></a></g></svg>';
+  const cleaned = stripSvgFileUris(fullSvg);
+  assert.ok(!cleaned.includes('file:'), `expected all file: URIs stripped, got: ${cleaned}`);
+});
+
+test('transpiler emits soft-nl tokens between consecutive paragraph lines', () => {
+  const src = 'this\nis\na\ntest';
+  const compiled = TypstBidirectionalTranspiler.compile(src, []);
+  const para = compiled.astNodes.find((n) => n.type === 'paragraph');
+  assert.ok(para, 'expected single paragraph node');
+  const softBreaks = para.inlines.filter((tok) => tok.type === 'soft-nl');
+  assert.equal(softBreaks.length, 3);
+  assert.deepEqual(
+    softBreaks.map((sb) => [sb.start, sb.end]),
+    [[4, 5], [7, 8], [9, 10]],
+  );
+});
+
+test('normalizeSnippetSvg computes baseline vertical-align and strips file: links', () => {
+  const sampleSvg =
+    '<svg viewBox="0 0 20 14" width="20pt" height="14pt">' +
+    '<g class="typst-page" transform="translate(0, 0)">' +
+    '<g transform="translate(0, 1.5)">' +
+    '<g transform="translate(0, 9.5)"><a href="file:///etc/passwd">x</a></g>' +
+    '</g></g></svg>';
+  const out = normalizeSnippetSvg(sampleSvg, 'inline-math');
+  assert.ok(!out.includes('file://'), 'file: URI must be stripped from normalized SVG');
+  assert.match(out, /vertical-align:\s*-4(?:\.00)?px/, `expected baseline descent ~ -4.00px in ${out}`);
+});
+
+test('mapRenderedSvgClickToSource maps clicks inside #align(center)[...] to body text, not header args', () => {
+  withMockDocument(() => {
+    const pageEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 1000 }) };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, pageEl, pageEl);
+
+    // 11 glyphs representing "Hello world" centered on the page
+    const glyphBoxes = Array.from({ length: 11 }, (_, idx) => ({
+      left: 340 + idx * 10,
+      right: 349 + idx * 10,
+      top: 120,
+      bottom: 136,
+    })).map((r) => ({
+      closest: () => null,
+      getBoundingClientRect: () => r,
+    }));
+
+    const svgEl = {
+      getBoundingClientRect: () => ({ left: 84, right: 710, top: 116, bottom: 140, width: 626, height: 24 }),
+      closest: () => null,
+      querySelectorAll: () => glyphBoxes,
+    };
+
+    const src = '#align(center)[Hello world]';
+    const bodyStart = src.indexOf('[') + 1;
+    const bodyEnd = src.indexOf(']');
+    const hitStart = cursor.mapRenderedSvgClickToSource(svgEl, 0, src.length, 341, 128, src);
+    const hitMid = cursor.mapRenderedSvgClickToSource(svgEl, 0, src.length, 395, 128, src);
+    const hitEnd = cursor.mapRenderedSvgClickToSource(svgEl, 0, src.length, 448, 128, src);
+
+    assert.equal(hitStart, bodyStart);
+    assert.ok(hitMid >= bodyStart + 4 && hitMid <= bodyStart + 7, `expected mid hit inside "Hello world", got ${hitMid}`);
+    assert.equal(hitEnd, bodyEnd);
+  });
+});
+
+test('sourceToVisualPosition steps past bracket-open onto empty inner paragraph inside #rect()[]', () => {
+  withMockDocument(() => {
+    const pageEl = { offsetWidth: 793.7, getBoundingClientRect: () => ({ left: 100, top: 20, width: 793.7, height: 1000 }) };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, pageEl, pageEl);
+
+    const openBrkEl = { getBoundingClientRect: () => ({ left: 220, right: 226, top: 80, bottom: 98, width: 6, height: 18 }) };
+    const innerVlineEl = { getBoundingClientRect: () => ({ left: 194, right: 690, top: 110, bottom: 130, width: 496, height: 20 }) };
+    const emptyInnerRun = {
+      closest: (sel) => (sel === '.vline' ? innerVlineEl : null),
+      getBoundingClientRect: () => ({ left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }),
+    };
+
+    cursor.segments = [
+      { start: 0, end: 7, el: { getBoundingClientRect: () => ({ left: 184, right: 220, top: 80, bottom: 98, width: 36, height: 18 }) }, textNode: null, kind: 'pill' },
+      { start: 7, end: 8, el: openBrkEl, textNode: null, kind: 'bracket-open' },
+      { start: 8, end: 8, el: emptyInnerRun, textNode: null, kind: 'run' },
+      { start: 8, end: 9, el: { getBoundingClientRect: () => ({ left: 184, right: 190, top: 140, bottom: 158, width: 6, height: 18 }) }, textNode: null, kind: 'bracket-close' },
+    ];
+
+    const pos = cursor.sourceToVisualPosition(8);
+    assert.equal(pos.x, 94);
+    assert.equal(pos.y, 90);
+  });
+});
+
+test('mapRenderedSvgClickToSource aligns .tsel math glyphs in equations accurately', () => {
+  withMockDocument(() => {
+    const pageEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 1000 }) };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, pageEl, pageEl);
+
+    const makeGlyph = (ch, left, top, bottom) => {
+      const gt = { querySelector: (sel) => (sel === '.tsel' ? { textContent: ch } : null) };
+      return {
+        closest: (sel) => (sel === 'g.typst-text' ? gt : null),
+        getBoundingClientRect: () => ({ left, right: left + 10, top, bottom, width: 10, height: bottom - top }),
+      };
+    };
+
+    const glyphs = [
+      makeGlyph('𝑥', 100, 110, 126),
+      makeGlyph('+', 114, 110, 126),
+      makeGlyph('𝛼', 128, 110, 126),
+      makeGlyph('1', 139, 118, 130),
+      makeGlyph('=', 154, 110, 126),
+      makeGlyph('𝑎', 172, 100, 114),
+      makeGlyph('𝑏', 172, 122, 136),
+    ];
+
+    const mathContainer = { nodeType: 1 };
+    const svgEl = {
+      getBoundingClientRect: () => ({ left: 90, right: 200, top: 96, bottom: 140, width: 110, height: 44 }),
+      closest: (sel) => (sel === '.typ-math-rendered' ? mathContainer : null),
+      querySelectorAll: () => glyphs,
+    };
+
+    const src = '$ x + alpha_1 = frac(a, b) $';
+    const hitAlphaLeft = cursor.mapRenderedSvgClickToSource(svgEl, 0, src.length, 130, 118, src);
+    const hitNumA = cursor.mapRenderedSvgClickToSource(svgEl, 0, src.length, 179, 107, src);
+    const hitDenB = cursor.mapRenderedSvgClickToSource(svgEl, 0, src.length, 179, 129, src);
+
+    assert.equal(hitAlphaLeft, src.indexOf('alpha'));
+    assert.equal(hitNumA, src.indexOf('a, b)') + 1);
+    assert.equal(hitDenB, src.indexOf('b)') + 1);
+  });
+});
+
+test('mapRenderedSvgClickToSource maps non-math .tsel bands directly into source text', () => {
+  withMockDocument(() => {
+    const pageEl = { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 1000 }) };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, pageEl, pageEl);
+
+    const label = 'Caption note';
+    const glyphs = Array.from(label).map((ch, idx) => {
+      const gt = { querySelector: (sel) => (sel === '.tsel' ? { textContent: ch } : null) };
+      return {
+        closest: (sel) => (sel === 'g.typst-text' ? gt : null),
+        getBoundingClientRect: () => ({ left: 120 + idx * 8, right: 127 + idx * 8, top: 180, bottom: 194, width: 7, height: 14 }),
+      };
+    });
+
+    const svgEl = {
+      getBoundingClientRect: () => ({ left: 100, right: 300, top: 100, bottom: 220, width: 200, height: 120 }),
+      closest: () => null,
+      querySelectorAll: () => glyphs,
+    };
+
+    const src = '#figure(\n  diagram(),\n  caption: [Caption note]\n)';
+    const hit = cursor.mapRenderedSvgClickToSource(svgEl, 0, src.length, 120 + 8 * 8, 187, src);
+    assert.equal(hit, src.indexOf('Caption note') + 8);
+  });
+});
+
+test('moveByVisualLine skips same-row sibling lines to reach distinct visual rows', () => {
+  withMockDocument(() => {
+    const pageEl = { offsetWidth: 793.7, getBoundingClientRect: () => ({ left: 0, top: 0, width: 793.7, height: 1000 }) };
+    const cursor = new TypstBidirectionalCursor(pageEl, pageEl, pageEl, pageEl);
+
+    const makeEl = (left, right, top, bottom) => ({
+      closest: () => null,
+      contains: () => true,
+      getBoundingClientRect: () => ({ left, right, top, bottom, width: right - left, height: bottom - top }),
+    });
+
+    const c00El = makeEl(80, 200, 100, 120);
+    const c01El = makeEl(220, 340, 100, 120);
+    const c10El = makeEl(80, 200, 140, 160);
+    const c11El = makeEl(220, 340, 140, 160);
+
+    cursor.visualLines = [
+      { el: c00El, top: 100, bottom: 120, left: 80, right: 200, midY: 110, start: 0, end: 5 },
+      { el: c01El, top: 100, bottom: 120, left: 220, right: 340, midY: 110, start: 6, end: 11 },
+      { el: c10El, top: 140, bottom: 160, left: 80, right: 200, midY: 150, start: 12, end: 17 },
+      { el: c11El, top: 140, bottom: 160, left: 220, right: 340, midY: 150, start: 18, end: 23 },
+    ];
+    cursor.segments = [
+      { start: 0, end: 5, el: c00El, textNode: null, kind: 'pill' },
+      { start: 6, end: 11, el: c01El, textNode: null, kind: 'pill' },
+      { start: 12, end: 17, el: c10El, textNode: null, kind: 'pill' },
+      { start: 18, end: 23, el: c11El, textNode: null, kind: 'pill' },
+    ];
+
+    const movedDown = cursor.moveByVisualLine(2, 1, 140);
+    assert.ok(movedDown >= 12 && movedDown <= 17, `expected ArrowDown from row 0 col 0 to land in row 1 col 0 (12..17), got ${movedDown}`);
+
+    const movedDownRight = cursor.moveByVisualLine(8, 1, 280);
+    assert.ok(movedDownRight >= 18 && movedDownRight <= 23, `expected ArrowDown from row 0 col 1 to land in row 1 col 1 (18..23), got ${movedDownRight}`);
+  });
+});

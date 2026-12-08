@@ -190,6 +190,10 @@ func (w *Workspace) Subscribe(buffer int) (chan WorkspaceEvent, func()) {
 func (w *Workspace) scanOnce(origin string, emit bool) error {
 	w.scanMu.Lock()
 	defer w.scanMu.Unlock()
+	return w.scanOnceLocked(origin, emit)
+}
+
+func (w *Workspace) scanOnceLocked(origin string, emit bool) error {
 
 	w.mu.RLock()
 	oldFiles := make(map[string]FileMeta, len(w.files))
@@ -369,6 +373,8 @@ func (w *Workspace) Read(rawPath string) ([]byte, FileMeta, error) {
 }
 
 func (w *Workspace) Write(rawPath string, data []byte, ifMatch, ifNoneMatch, origin string) (FileMeta, error) {
+	w.scanMu.Lock()
+	defer w.scanMu.Unlock()
 	clean, full, err := w.resolveForWrite(rawPath)
 	if err != nil {
 		return FileMeta{}, err
@@ -401,37 +407,58 @@ func (w *Workspace) Write(rawPath string, data []byte, ifMatch, ifNoneMatch, ori
 	if err := ensureNoSymlinks(w.root, full); err != nil {
 		return FileMeta{}, err
 	}
-	tmp, err := os.CreateTemp(parent, ".typst-wysiwyg-*")
-	if err != nil {
+	if err := writeWorkspaceBytes(parent, full, data, mode); err != nil {
 		return FileMeta{}, err
 	}
-	tmpName := tmp.Name()
-	defer os.Remove(tmpName)
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		return FileMeta{}, err
-	}
-	if err := normalizeSyncError(tmp.Sync()); err != nil {
-		tmp.Close()
-		return FileMeta{}, err
-	}
-	if err := tmp.Chmod(mode); err != nil {
-		tmp.Close()
-		return FileMeta{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		return FileMeta{}, err
-	}
-	if err := os.Rename(tmpName, full); err != nil {
-		return FileMeta{}, err
-	}
-	if err := w.scanOnce(origin, true); err != nil {
+	if err := w.scanOnceLocked(origin, true); err != nil {
 		return FileMeta{}, err
 	}
 	return w.meta(clean)
 }
 
+func writeWorkspaceBytes(parent, full string, data []byte, mode os.FileMode) error {
+	tmp, err := os.CreateTemp(parent, ".typst-wysiwyg-*")
+	if err == nil {
+		tmpName := tmp.Name()
+		cleanup := true
+		defer func() {
+			if cleanup {
+				_ = os.Remove(tmpName)
+			}
+		}()
+		if _, wErr := tmp.Write(data); wErr != nil {
+			_ = tmp.Close()
+		} else if sErr := normalizeSyncError(tmp.Sync()); sErr != nil {
+			_ = tmp.Close()
+		} else if cErr := tmp.Chmod(mode); cErr != nil && !isMountUnsupportedError(cErr) {
+			_ = tmp.Close()
+		} else if closeErr := tmp.Close(); closeErr != nil {
+			// Fall back to direct write below when mounted filesystems reject temp file close/sync/rename.
+		} else if rErr := os.Rename(tmpName, full); rErr == nil {
+			cleanup = false
+			return nil
+		}
+	}
+
+	// Fallback for mounted web/FUSE/WebDAV filesystems that disallow dotfiles or atomic rename.
+	f, err := os.OpenFile(full, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, mode)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := normalizeSyncError(f.Sync()); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
 func (w *Workspace) CreateDirectory(rawPath, origin string) error {
+	w.scanMu.Lock()
+	defer w.scanMu.Unlock()
 	clean, full, err := w.resolveForWrite(rawPath)
 	if err != nil {
 		return err
@@ -445,10 +472,12 @@ func (w *Workspace) CreateDirectory(rawPath, origin string) error {
 	if err := ensureNoSymlinks(w.root, full); err != nil {
 		return err
 	}
-	return w.scanOnce(origin, true)
+	return w.scanOnceLocked(origin, true)
 }
 
 func (w *Workspace) Rename(rawFrom, rawTo, origin string) error {
+	w.scanMu.Lock()
+	defer w.scanMu.Unlock()
 	fromClean, fromFull, err := w.resolveExisting(rawFrom)
 	if err != nil {
 		return err
@@ -480,10 +509,12 @@ func (w *Workspace) Rename(rawFrom, rawTo, origin string) error {
 		}
 		return err
 	}
-	return w.scanOnce(origin, true)
+	return w.scanOnceLocked(origin, true)
 }
 
 func (w *Workspace) Delete(rawPath, ifMatch, origin string) error {
+	w.scanMu.Lock()
+	defer w.scanMu.Unlock()
 	clean, full, err := w.resolveExisting(rawPath)
 	if err != nil {
 		return err
@@ -503,7 +534,7 @@ func (w *Workspace) Delete(rawPath, ifMatch, origin string) error {
 		}
 		return err
 	}
-	return w.scanOnce(origin, true)
+	return w.scanOnceLocked(origin, true)
 }
 
 func (w *Workspace) meta(clean string) (FileMeta, error) {
@@ -629,10 +660,17 @@ func normalizeSyncError(err error) error {
 	if err == nil {
 		return nil
 	}
-	if errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) {
+	if errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOSYS) ||
+		errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) {
 		return nil
 	}
 	return err
+}
+
+func isMountUnsupportedError(err error) bool {
+	return errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EOPNOTSUPP) ||
+		errors.Is(err, syscall.ENOSYS) || errors.Is(err, syscall.EINVAL) ||
+		errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EXDEV)
 }
 
 func etagMatches(header, hash string) bool {

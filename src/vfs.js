@@ -1,6 +1,3 @@
-// *************************************************************************/
-// Extracted from new.html lines 2542-2668.
-
 import { EditorConfig, EditorDefaults, showToast } from './config.js';
 
 /*************************************************************************
@@ -24,6 +21,32 @@ var TypstVFS = {
   localApi: null,
   _localETags: {},
   _localBaseSources: {},
+  _inFlightLocalWrites: {},
+  _localWriteQueues: {},
+  _localWriteSeq: {},
+  _knownLocalHashes: {},
+
+  isLocalWriteInFlight: function(name) {
+    var clean = this.normalizePath(name);
+    return Boolean(clean && this._inFlightLocalWrites[clean] > 0);
+  },
+
+  recordKnownHash: function(name, hash) {
+    var clean = this.normalizePath(name);
+    if (!clean || !hash) return;
+    var list = this._knownLocalHashes[clean];
+    if (!list) list = this._knownLocalHashes[clean] = [];
+    if (list.indexOf(hash) === -1) {
+      list.push(hash);
+      if (list.length > 16) list.shift();
+    }
+  },
+
+  isKnownLocalHash: function(name, hash) {
+    var clean = this.normalizePath(name);
+    if (!clean || !hash || !this._knownLocalHashes[clean]) return false;
+    return this._knownLocalHashes[clean].indexOf(hash) !== -1;
+  },
 
   initDefault: function() {
     this.directories = {};
@@ -73,7 +96,7 @@ var TypstVFS = {
         bytes: kind === 'text' ? null : bytes,
         handle: null
       };
-      etags[meta.path] = meta.hash;
+      etags[meta.path] = (result.meta && result.meta.hash) || meta.hash;
       if (kind === 'text') baseSources[meta.path] = content;
     }
 
@@ -107,6 +130,11 @@ var TypstVFS = {
     this.directoryName = snapshot.name || '';
     this._localETags = etags;
     this._localBaseSources = baseSources;
+    this._localWriteSeq = {};
+    this._knownLocalHashes = {};
+    Object.keys(etags).forEach(function(name) {
+      if (etags[name]) TypstVFS.recordKnownHash(name, etags[name]);
+    });
     this._nativeSignatures = {};
     this._privateSignatures = {};
     this._syncedSignatures = {};
@@ -116,11 +144,20 @@ var TypstVFS = {
     return activeFile;
   },
 
-  markLocalSynced: function(name, meta) {
+  markLocalSynced: function(name, meta, savedEntry) {
     var clean = this.normalizePath(name);
     if (!clean) return;
-    if (meta && meta.hash) this._localETags[clean] = meta.hash;
+    if (meta && meta.hash) {
+      this._localETags[clean] = meta.hash;
+      this.recordKnownHash(clean, meta.hash);
+    }
+    this._localWriteSeq[clean] = (this._localWriteSeq[clean] || 0) + 1;
     var entry = this.getFile(clean, null, false);
+    if (savedEntry) {
+      if (savedEntry.signature) this._nativeSignatures[clean] = savedEntry.signature;
+      if (typeof savedEntry.content === 'string') this._localBaseSources[clean] = savedEntry.content;
+      return;
+    }
     if (entry) {
       this._nativeSignatures[clean] = this.getFileSignature(entry);
       if (entry.kind === 'text') this._localBaseSources[clean] = entry.content;
@@ -132,6 +169,7 @@ var TypstVFS = {
     if (!clean) return;
     delete this._localETags[clean];
     delete this._localBaseSources[clean];
+    delete this._knownLocalHashes[clean];
     delete this._nativeSignatures[clean];
     delete this._privateSignatures[clean];
     delete this._syncedSignatures['/' + clean];
@@ -452,17 +490,37 @@ var TypstVFS = {
     var signature = this.getFileSignature(entry);
     var clean = this.normalizePath(name);
     if (this.localMode && this.localApi) {
-      try {
-        var etag = this._localETags[clean] ? '"' + this._localETags[clean] + '"' : '';
-        var localResult = await this.localApi.writeFile(clean, bytes || content, { etag: etag, create: !etag });
-        this.markLocalSynced(clean, localResult.file);
-        this._lastNativeError = null;
-        return { native: true, privateSaved: false, error: null };
-      } catch (err) {
-        this._lastNativeError = err;
-        console.warn('Local workspace save failed for ' + clean + ':', err);
-        return { native: false, privateSaved: false, error: err };
-      }
+      var self = this;
+      var prevQ = this._localWriteQueues[clean];
+      var runWrite = async function() {
+        self._inFlightLocalWrites[clean] = (self._inFlightLocalWrites[clean] || 0) + 1;
+        self._localWriteSeq[clean] = (self._localWriteSeq[clean] || 0) + 1;
+        try {
+          var etag = self._localETags[clean] ? '"' + self._localETags[clean] + '"' : '';
+          var localResult = await self.localApi.writeFile(clean, bytes || content, { etag: etag, create: !etag });
+          self.markLocalSynced(clean, localResult.file, {
+            signature: signature,
+            content: entry.kind === 'text' && typeof content === 'string' ? content : undefined
+          });
+          self._lastNativeError = null;
+          return { native: true, privateSaved: false, error: null };
+        } catch (err) {
+          self._lastNativeError = err;
+          console.warn('Local workspace save failed for ' + clean + ':', err);
+          return { native: false, privateSaved: false, error: err };
+        } finally {
+          if (self._inFlightLocalWrites[clean] > 1) self._inFlightLocalWrites[clean]--;
+          else delete self._inFlightLocalWrites[clean];
+        }
+      };
+      var queued = prevQ ? prevQ.then(runWrite, runWrite) : runWrite();
+      var tracked = queued.catch(function() {}).then(function() {
+        if (self._localWriteQueues[clean] === tracked) {
+          delete self._localWriteQueues[clean];
+        }
+      });
+      this._localWriteQueues[clean] = tracked;
+      return queued;
     }
     var native = false;
     var privateSaved = false;
@@ -488,6 +546,19 @@ var TypstVFS = {
       privateSaved = true;
     }
     return { native: native, privateSaved: privateSaved, error: error };
+  },
+
+  hasDirtyFiles: function() {
+    var names = Object.keys(this.files);
+    for (var i = 0; i < names.length; i++) {
+      var name = names[i];
+      var signature = this.getFileSignature(this.files[name]);
+      var alreadySaved = this.localMode
+        ? this._nativeSignatures[name] === signature
+        : (this._nativeSignatures[name] === signature && this._privateSignatures[name] === signature);
+      if (!alreadySaved) return true;
+    }
+    return false;
   },
 
   saveDirtyToFileSystem: async function() {
@@ -618,8 +689,11 @@ var TypstVFS = {
       this.registerDirectories(newName);
       this.markFileChanged(newName);
       this.forgetLocalFile(oldName);
-      this.markLocalSynced(newName, { hash: renamedETag });
+      if (renamedETag) this._localETags[newName] = renamedETag;
       if (typeof renamedBase === 'string') this._localBaseSources[newName] = renamedBase;
+      if (entry.kind === 'text' && typeof renamedBase === 'string' && entry.content === renamedBase) {
+        this._nativeSignatures[newName] = this.getFileSignature(entry);
+      }
       return newName;
     }
     var oldHandle = entry.handle;

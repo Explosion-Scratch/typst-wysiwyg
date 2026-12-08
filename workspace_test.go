@@ -177,13 +177,67 @@ func TestNormalizeSyncErrorAllowsFilesystemsWithoutFsync(t *testing.T) {
 	if err := normalizeSyncError(nil); err != nil {
 		t.Fatalf("nil sync error = %v", err)
 	}
-	for _, err := range []error{syscall.ENOTTY, syscall.EINVAL, syscall.ENOSYS} {
+	for _, err := range []error{syscall.ENOTTY, syscall.EINVAL, syscall.ENOSYS, syscall.ENOTSUP, syscall.EOPNOTSUPP} {
 		if got := normalizeSyncError(err); got != nil {
 			t.Errorf("normalizeSyncError(%v) = %v", err, got)
 		}
 	}
 	if err := normalizeSyncError(os.ErrPermission); !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("real sync error was swallowed: %v", err)
+	}
+}
+
+func TestWriteAndScanDoesNotEmitSelfOriginBroadcast(t *testing.T) {
+	root := t.TempDir()
+	mustWriteFile(t, filepath.Join(root, "main.typ"), "= Hello\n")
+	ws, err := NewWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, cancel := ws.Subscribe(8)
+	defer cancel()
+
+	meta, err := ws.Write("main.typ", []byte("= Updated\n"), "", "", "client-1")
+	if err != nil {
+		t.Fatalf("Write failed: %v", err)
+	}
+	if meta.Hash == "" {
+		t.Fatal("expected non-empty hash from Write")
+	}
+
+	// Drain immediate client-origin event emitted by Write itself.
+	select {
+	case ev := <-ch:
+		if ev.Origin != "client-1" {
+			t.Fatalf("expected own client-1 origin, got %q", ev.Origin)
+		}
+	default:
+		t.Fatal("expected initial Write broadcast")
+	}
+
+	// Subsequent watcher scan must not emit a duplicate external ("") event.
+	if err := ws.scanOnce("", true); err != nil {
+		t.Fatalf("scanOnce failed: %v", err)
+	}
+	select {
+	case extra := <-ch:
+		t.Fatalf("unexpected duplicate scan event after Write: %+v", extra)
+	default:
+	}
+}
+
+func TestWriteWorkspaceBytesSucceedsDirectly(t *testing.T) {
+	dir := t.TempDir()
+	full := filepath.Join(dir, "main.typ")
+	if err := writeWorkspaceBytes(dir, full, []byte("= Test\n"), 0o644); err != nil {
+		t.Fatalf("writeWorkspaceBytes failed: %v", err)
+	}
+	got, err := os.ReadFile(full)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "= Test\n" {
+		t.Fatalf("content = %q; want %q", string(got), "= Test\n")
 	}
 }
 

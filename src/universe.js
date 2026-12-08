@@ -1,6 +1,3 @@
-// *************************************************************************/
-// Extracted from new.html lines 2670-2735.
-
 import { EditorConfig } from './config.js';
 import { TypstVFS } from './vfs.js';
 

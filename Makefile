@@ -1,11 +1,11 @@
 BINARY := bin/typst-wysiwyg
 PREFIX ?= $(HOME)/.local
-VERSION ?= $(shell node -p "require('./package.json').version")
+VERSION ?= $(shell bun -p "require('./package.json').version")
 
 .PHONY: build build-macos-universal test test-integration install clean
 
 build:
-	npm run build
+	bun run build
 	mkdir -p bin
 	rm -f $(BINARY)
 	CGO_ENABLED=0 go build -tags embed -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(BINARY) .
@@ -14,7 +14,7 @@ build-macos-universal:
 	bash scripts/build-macos-universal.sh
 
 test:
-	npm test
+	bun test
 	go test ./...
 
 test-integration: build

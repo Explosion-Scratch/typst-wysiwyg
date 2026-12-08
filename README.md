@@ -26,7 +26,7 @@ typst-wysiwyg /path/to/typst-project
 typst-wysiwyg                         # uses the current directory
 ```
 
-The binary prints a tokenized local URL and API token, then opens the URL in your default browser. If the browser does not open, copy the printed URL manually. Press `Ctrl+C` in the terminal to stop the server.
+The binary prints a tokenized local URL, opens it in your default browser, and logs file sizes and update times as the workspace changes. If the browser does not open, copy the printed URL manually. Press `Ctrl+C` in the terminal to stop the server.
 
 Useful flags:
 
@@ -59,7 +59,7 @@ Font license and notice files are included in `public/fonts/` and embedded in th
 
 ## HTTP API
 
-The local server exposes a small authenticated API for workspace files, live events, Universe metadata, and cached packages. Browser requests use an HttpOnly session cookie; scripts and other clients can use the printed bearer token.
+The local server exposes a small authenticated API for workspace files, live events, Universe metadata, and cached packages. Browser requests use an HttpOnly session cookie; scripts and other clients can use the token embedded in the printed URL.
 
 See [docs/api.md](docs/api.md) for endpoint and conflict examples.
 

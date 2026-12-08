@@ -8,8 +8,8 @@
     "build": "vite build",
     "build:web": "vite build",
     "build:binary": "make build-macos-universal",
-    "test": "node --test",
-    "test:all": "npm test && go test ./...",
+    "test": "bun test",
+    "test:all": "bun test && go test ./...",
     "preview": "vite preview"
   },
   "dependencies": {
@@ -22,9 +22,9 @@
     "@codemirror/state": "^6.5.2",
     "@codemirror/view": "^6.38.1",
     "@lezer/highlight": "^1.2.1",
-    "@myriaddreamin/typst-ts-renderer": "^0.5.5-rc7",
-    "@myriaddreamin/typst-ts-web-compiler": "^0.5.5-rc7",
-    "@myriaddreamin/typst.ts": "^0.5.5-rc7"
+    "@myriaddreamin/typst-ts-renderer": "0.8.0-rc4",
+    "@myriaddreamin/typst-ts-web-compiler": "0.8.0-rc4",
+    "@myriaddreamin/typst.ts": "0.8.0-rc4"
   },
   "devDependencies": {
     "vite": "^8.3.8"

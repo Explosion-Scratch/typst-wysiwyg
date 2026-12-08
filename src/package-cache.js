@@ -42,7 +42,30 @@ class CachedPackageRegistry extends FetchPackageRegistry {
   }
 
   pullPackageData(spec) {
-    return this.packageBytes.get(packageKey(spec));
+    var key = packageKey(spec);
+    var cached = this.packageBytes.get(key);
+    if (cached) return cached;
+
+    if (spec && spec.namespace === 'preview' && TypstVFS.localMode && typeof XMLHttpRequest !== 'undefined') {
+      try {
+        var req = new XMLHttpRequest();
+        req.overrideMimeType('text/plain; charset=x-user-defined');
+        req.open(
+          'GET',
+          '/api/packages/preview/' + encodeURIComponent(spec.name) + '/' + encodeURIComponent(spec.version),
+          false,
+        );
+        req.send(null);
+        if (req.status === 200 && typeof req.response === 'string') {
+          var bytes = Uint8Array.from(req.response, function(ch) { return ch.charCodeAt(0); });
+          this.packageBytes.set(key, bytes);
+          return bytes;
+        }
+      } catch (err) {
+        console.warn('Sync package fetch failed for @' + key + ':', err);
+      }
+    }
+    return undefined;
   }
 }
 
@@ -62,11 +85,11 @@ var TypstPackageCache = {
     return scanPackageSpecs(TypstVFS.files);
   },
 
-  prefetchOne: function(spec) {
+  _prefetchOneStatus: function(spec) {
     var key = packageKey(spec);
-    if (this.packageBytes.has(key)) return Promise.resolve(true);
+    if (this.packageBytes.has(key)) return Promise.resolve('cached');
     if (this.loading.has(key)) return this.loading.get(key);
-    if (!this.api) return Promise.resolve(false);
+    if (!this.api) return Promise.resolve('failed');
     var self = this;
     var controller = new AbortController();
     var timer = setTimeout(function() { controller.abort(); }, 20000);
@@ -75,10 +98,10 @@ var TypstPackageCache = {
     }).then(async function(response) {
       var bytes = new Uint8Array(await response.arrayBuffer());
       self.packageBytes.set(key, bytes);
-      return true;
+      return 'fetched';
     }).catch(function(err) {
       console.warn('Typst package cache miss for @' + key + ':', err.message || err);
-      return false;
+      return 'failed';
     }).finally(function() {
       clearTimeout(timer);
       self.loading.delete(key);
@@ -87,14 +110,19 @@ var TypstPackageCache = {
     return task;
   },
 
+  prefetchOne: async function(spec) {
+    var status = await this._prefetchOneStatus(spec);
+    return status === 'cached' || status === 'fetched';
+  },
+
   prefetch: async function() {
     var specs = this.scanSources();
-    var loaded = false;
+    var newlyLoaded = false;
     await Promise.all(specs.map(async function(spec) {
-      if (await this.prefetchOne(spec)) loaded = true;
+      if ((await this._prefetchOneStatus(spec)) === 'fetched') newlyLoaded = true;
     }, this));
-    if (loaded && this.onReady) this.onReady();
-    return loaded;
+    if (newlyLoaded && this.onReady) this.onReady();
+    return newlyLoaded;
   },
 
   refresh: function() {

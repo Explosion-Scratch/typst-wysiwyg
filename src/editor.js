@@ -1,15 +1,19 @@
 import { EditorConfig, escapeHtml, showToast } from './config.js';
 import { TypstBidirectionalCursor } from './cursor.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
-import { TypstSyntaxHighlighter } from './highlight.js';
+import { TypstSyntaxHighlighter, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstCompletionEngine } from './completion.js';
 import { TypstVFS } from './vfs.js';
 import { TypstPackageCache } from './package-cache.js';
 import { lastSavedStatusText } from './save-status.js';
-import { TypstWasmBridge } from './wasm-bridge.js';
+import { TypstWasmBridge, formatCompileErrorMessage } from './wasm-bridge.js';
+import { fileUriFor, offsetToPosition } from './tinymist/client.js';
+import { getTinymistLsp } from './tinymist/lsp-transport.js';
 import { createTypstCodeEditor } from './code-editor.js';
 import { createZip } from './zip.js';
 import { mirrorSession, saveSession } from './session-store.js';
+
+TypstBidirectionalCursor.wasmBridge = TypstWasmBridge;
 
 function TypstWYSIWYGEditor(opts) {
   this.workspaceEl = opts.workspaceEl;
@@ -37,6 +41,7 @@ function TypstWYSIWYGEditor(opts) {
   this._renderedBlocks = [];
   this._lastSvgPageSvgs = [];
   this._activeInlineCm = null;
+  this._dismissedBlockAt = null;
   this._sourceCm = null;
   this._justTyped = false;
 
@@ -81,28 +86,36 @@ TypstWYSIWYGEditor.prototype.hasActiveRangeSelection = function() {
 };
 
 TypstWYSIWYGEditor.prototype.isRangeFocused = function(start, end, inclusiveEnd) {
-  if (this.hasActiveRangeSelection()) return false;
   for (var i = 0; i < this.cursors.length; i++) {
-    var h = this.cursors[i].head;
-    if (inclusiveEnd ? (h >= start && h <= end) : (h >= start && h < end)) {
+    var c = this.cursors[i];
+    var minC = Math.min(c.anchor, c.head);
+    var maxC = Math.max(c.anchor, c.head);
+    if (c.anchor === c.head) {
+      if (inclusiveEnd ? (c.head >= start && c.head <= end) : (c.head >= start && c.head < end)) {
+        return true;
+      }
+    } else if (minC >= start && (inclusiveEnd ? maxC <= end : maxC < end)) {
       return true;
     }
   }
   return false;
 };
 
-TypstWYSIWYGEditor.prototype.isCodeBlockFocused = function(start, end) {
-  for (var i = 0; i < this.cursors.length; i++) {
-    var c = this.cursors[i];
-    var minC = Math.min(c.anchor, c.head);
-    var maxC = Math.max(c.anchor, c.head);
-    if (c.anchor === c.head) {
-      if (c.head > start && c.head <= end) return true;
-    } else {
-      if (minC >= start && maxC <= end) return true;
-    }
+TypstWYSIWYGEditor.prototype.isVisibleSvg = function(svgStr) {
+  if (!svgStr || svgStr.indexOf('<svg') === -1) return false;
+  if (/\bwidth="0(?:\.0+)?(?:pt|px)?"/.test(svgStr) || /\bheight="0(?:\.0+)?(?:pt|px)?"/.test(svgStr)) {
+    return false;
   }
-  return false;
+  return /<(?:path|use|rect|circle|ellipse|polygon|polyline|line|text|image)\b/.test(svgStr);
+};
+
+TypstWYSIWYGEditor.prototype.isCodeBlockFocused = function(start, end) {
+  var activeOnBlock = Boolean(
+    this._activeInlineCm &&
+    (this._activeInlineCm.start === start || this._activeInlineCm.end === end)
+  );
+  if (activeOnBlock && !this.hasActiveRangeSelection()) return true;
+  return this.isRangeFocused(start, end, true);
 };
 
 TypstWYSIWYGEditor.prototype.isInlinePillFocused = function(start, end) {
@@ -111,21 +124,17 @@ TypstWYSIWYGEditor.prototype.isInlinePillFocused = function(start, end) {
     var minC = Math.min(c.anchor, c.head);
     var maxC = Math.max(c.anchor, c.head);
     if (c.anchor === c.head) {
-      if (c.head > start && c.head <= end) return true;
-    } else {
-      if (minC >= start && maxC <= end) return true;
+      if ((this._pointerEditClick ? c.head >= start : c.head > start) && c.head <= end) return true;
+    } else if (minC >= start && maxC <= end) {
+      return true;
     }
   }
   return false;
 };
 
 TypstWYSIWYGEditor.prototype.isHeaderFocused = function(callStart, headerEnd) {
-  if (this.hasActiveRangeSelection()) return false;
-  for (var i = 0; i < this.cursors.length; i++) {
-    var c = this.cursors[i];
-    if (c.anchor === c.head && c.head > callStart && c.head < headerEnd) return true;
-  }
-  return false;
+  if (headerEnd < callStart) return false;
+  return this.isRangeFocused(callStart, headerEnd, true);
 };
 
 TypstWYSIWYGEditor.prototype.pushUndo = function() {
@@ -177,13 +186,13 @@ TypstWYSIWYGEditor.prototype.refreshLastSavedStatus = function() {
 TypstWYSIWYGEditor.prototype.scheduleSessionSave = function() {
   if (this._restoring) return;
   var self = this;
-  mirrorSession(this);
   clearTimeout(this._sessionSaveTimer);
   this._sessionSaveTimer = setTimeout(function() {
+    mirrorSession(self);
     saveSession(self).catch(function(err) {
       console.warn('Could not persist the workspace session:', err);
     });
-  }, 120);
+  }, 220);
 };
 
 TypstWYSIWYGEditor.prototype.flushSessionSave = function() {
@@ -194,9 +203,10 @@ TypstWYSIWYGEditor.prototype.flushSessionSave = function() {
 TypstWYSIWYGEditor.prototype.scheduleAutosave = function() {
   if (this._restoring) return;
   var self = this;
-  this.setSaveStatus('Saving…', 'saving');
+  this.setSaveStatus('Unsaved changes', 'local');
   clearTimeout(this._autosaveTimer);
   this._autosaveTimer = setTimeout(function() {
+    self._autosaveTimer = 0;
     self.autosaveToFileSystem();
   }, EditorConfig.timing.autosaveDebounceMs);
 };
@@ -211,31 +221,55 @@ TypstWYSIWYGEditor.prototype.autosaveToFileSystem = function() {
   this._autosaveRunning = true;
   this._autosaveRunningPromise = (async function() {
     self.syncToVFS();
+    self._lastAutosaveSource = self.rawSource;
+    var hasDirty = TypstVFS.hasDirtyFiles();
+    if (hasDirty) {
+      self.setSaveStatus('Saving…', 'saving');
+    }
     try {
       var result = await TypstVFS.saveDirtyToFileSystem();
+      var sessionOk = await self.flushSessionSave();
       if (result.failed > 0) {
-        self.setSaveStatus('Save failed', 'error', result.error?.message || String(result.error || 'Some files could not be saved.'));
-        if (result.error?.status === 409 && self._workspaceSync) {
-          self._workspaceSync.handleSaveConflict(result.error, result.failedPaths?.[0] || TypstVFS.activeFile);
+        if (!TypstVFS.localMode && !TypstVFS.directoryHandle && sessionOk) {
+          self.lastSavedAt = Date.now();
+          self.updateLastSavedStatus(' in browser');
+          result = Object.assign({}, result, { browserSaved: true });
+        } else {
+          if (result.error?.status === 409 && self._workspaceSync) {
+            var resolved = await self._workspaceSync.handleSaveConflict(result.error, result.failedPaths?.[0] || TypstVFS.activeFile);
+            if (resolved) {
+              self.lastSavedAt = Date.now();
+              self.updateLastSavedStatus('');
+              result = Object.assign({}, result, { saved: 1, failed: 0, native: true, error: null });
+            } else {
+              var errConflict = formatCompileErrorMessage(result.error, self.rawSource, TypstVFS.activeFile);
+              self.setSaveStatus('Save failed', 'error', errConflict);
+            }
+          } else {
+            var errDesc = result.error ? formatCompileErrorMessage(result.error, self.rawSource, TypstVFS.activeFile) : 'Some files could not be saved.';
+            self.setSaveStatus('Save failed', 'error', errDesc);
+          }
         }
-      } else if (result.saved > 0 || result.native || result.privateSaved) {
+      } else if (result.saved > 0) {
         self.lastSavedAt = Date.now();
         self.updateLastSavedStatus(result.native ? '' : ' in browser');
+      } else if (!self.refreshLastSavedStatus()) {
+        self.setSaveStatus(TypstVFS.localMode ? 'Folder connected' : 'Ready', 'saved');
       }
       if (TypstVFS.localMode) {
         TypstPackageCache.refresh().catch(function(err) {
           console.warn('Typst package prefetch failed:', err);
         });
       }
-      await self.flushSessionSave();
       return result;
     } catch (err) {
       console.warn('Autosave failed:', err);
-      self.setSaveStatus('Save failed', 'error', err.message || String(err));
+      self.setSaveStatus('Save failed', 'error', formatCompileErrorMessage(err, self.rawSource, TypstVFS.activeFile));
       return null;
     } finally {
       self._autosaveRunning = false;
       self._autosaveRunningPromise = null;
+      self._lastAutosaveSource = null;
       if (self._autosaveAgain) {
         self._autosaveAgain = false;
         self.scheduleAutosave();
@@ -247,7 +281,8 @@ TypstWYSIWYGEditor.prototype.autosaveToFileSystem = function() {
 
 TypstWYSIWYGEditor.prototype.flushAutosave = async function() {
   clearTimeout(this._autosaveTimer);
-  await this.autosaveToFileSystem();
+  this._autosaveTimer = 0;
+  return await this.autosaveToFileSystem();
 };
 
 TypstWYSIWYGEditor.prototype.saveDocumentZip = async function() {
@@ -306,6 +341,9 @@ TypstWYSIWYGEditor.prototype.getPageStartOffsets = function() {
 
 TypstWYSIWYGEditor.prototype.applyPageDimensionsFromConfig = function() {
   if (!this.pageEl) return;
+  var dimKey = EditorConfig.page.widthPx + '|' + EditorConfig.page.heightPx + '|' + EditorConfig.page.paddingV + '|' + EditorConfig.page.paddingH;
+  if (this._lastPageDimKey === dimKey) return;
+  this._lastPageDimKey = dimKey;
   this.pageEl.style.setProperty('--page-width', EditorConfig.page.widthPx + 'px');
   this.pageEl.style.setProperty('--page-min-height', EditorConfig.page.heightPx + 'px');
   this.pageEl.style.setProperty('--page-margin-top', EditorConfig.page.paddingV + 'px');
@@ -361,6 +399,7 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
       var cur = this.cursors[0] || { anchor: 0, head: 0 };
       this._sourceCm.setFileUri(TypstVFS.activeFile);
       this._sourceCm.setValue(this.rawSource, cur.anchor, cur.head);
+      this.syncSourceDiagnostics();
       this._sourceCm.focus();
     }
   }
@@ -373,6 +412,15 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
 TypstWYSIWYGEditor.prototype.toggleSvgViewMode = function(forceVal) {
   var wantSvg = forceVal !== undefined ? Boolean(forceVal) : (this.viewMode !== 'svg');
   this.setViewMode(wantSvg ? 'svg' : 'wysiwyg');
+};
+
+TypstWYSIWYGEditor.prototype.syncSourceDiagnostics = function() {
+  if (!this._sourceCm || this.viewMode !== 'source' || typeof this._sourceCm.setDiagnostics !== 'function') return;
+  var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+  var diags = TypstWasmBridge.getAllDiagnostics().filter(function(d) {
+    return !d.file || d.file === activeFile;
+  });
+  this._sourceCm.setDiagnostics(diags);
 };
 
 TypstWYSIWYGEditor.prototype.mountOrUpdateSourceModeEditor = function() {
@@ -453,7 +501,7 @@ TypstWYSIWYGEditor.prototype.renderSvgDocumentView = function() {
 
 TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
   var self = this;
-  var host = blockEl.querySelector('.cm-inline-host');
+  var host = blockEl.querySelector('.cm-inline-host[data-cm-start="' + cmCfg.start + '"]') || blockEl.querySelector('.cm-inline-host');
   if (!host) return;
 
   var blockText = this.rawSource.slice(cmCfg.start, cmCfg.end);
@@ -465,7 +513,10 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
   if (this._activeInlineCm && this._activeInlineCm.hostEl === host) {
     this._activeInlineCm.start = cmCfg.start;
     this._activeInlineCm.end = cmCfg.end;
-    this._activeInlineCm.instance.setValue(blockText, localAnchor, localHead);
+    var existingCmText = this._activeInlineCm.instance.getValue();
+    if (existingCmText !== blockText || !this._activeInlineCm.instance.hasFocus()) {
+      this._activeInlineCm.instance.setValue(blockText, localAnchor, localHead);
+    }
     return;
   }
 
@@ -479,9 +530,14 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
     instance: null,
   };
 
-  var exitBlock = function(targetOffset) {
+  var exitBlock = function(targetOffset, fromEscape) {
     var clamped = Math.max(0, Math.min(self.rawSource.length, targetOffset));
     self.destroyActiveInlineCm();
+    if (fromEscape && clamped >= cmStateRef.start && clamped <= cmStateRef.end) {
+      self._dismissedBlockAt = cmStateRef.end;
+    } else {
+      self._dismissedBlockAt = null;
+    }
     self.cursors = [{ anchor: clamped, head: clamped, preferredX: null }];
     self.render(true);
     self.hiddenInput.focus();
@@ -524,10 +580,20 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
         exitBlock(cmStateRef.end + 1);
       }
     },
+    onExitLeft: function() {
+      if (cmStateRef.start > 0) {
+        exitBlock(cmStateRef.start - 1);
+      }
+    },
+    onExitRight: function() {
+      if (cmStateRef.end < self.rawSource.length) {
+        exitBlock(cmStateRef.end + 1);
+      }
+    },
     onEscape: function() {
       // Escape means "done editing": place the cursor just past the block so the
       // statement renders instead of staying in an editing state at its boundary.
-      exitBlock(cmStateRef.end + 1);
+      exitBlock(cmStateRef.end + 1, true);
     },
     onSetHeadingLevel: function(lvl) {
       self.applyHeadingLevel(lvl);
@@ -543,6 +609,7 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
 };
 
 TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlineCm) {
+  var self = this;
   var container = this.contentEl;
   var prevBlocks = this._renderedBlocks || [];
   var syncIncludePreviewTarget = function(domEl, cmConfig) {
@@ -553,33 +620,84 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
     preview.setAttribute('aria-label', 'Open included file: ' + cmConfig.includePath);
     preview.setAttribute('title', 'Open included file: ' + cmConfig.includePath);
   };
+  var syncCmBlockDecorations = function(domEl, cmConfig) {
+    if (!domEl || !cmConfig) return;
+    self._activeInlineCm.start = cmConfig.start;
+    self._activeInlineCm.end = cmConfig.end;
+    var wrapEl = domEl.querySelector('.typ-wasm-block-editor');
+    if (wrapEl) {
+      var prevNode = wrapEl.querySelector('.typ-wasm-live-preview');
+      if (cmConfig.previewHtml) {
+        if (!prevNode) {
+          prevNode = document.createElement(cmConfig.includePath !== undefined ? 'button' : 'div');
+          if (cmConfig.includePath !== undefined) {
+            prevNode.type = 'button';
+            prevNode.className = 'typ-wasm-live-preview typ-include-result';
+          } else {
+            prevNode.className = 'typ-wasm-live-preview';
+          }
+          var codeBoxForInsert = wrapEl.querySelector('.code-group-box');
+          wrapEl.insertBefore(prevNode, codeBoxForInsert || wrapEl.firstChild);
+        }
+        prevNode.setAttribute('data-preview-start', String(cmConfig.start));
+        prevNode.setAttribute('data-preview-end', String(cmConfig.end));
+        if (prevNode.innerHTML !== cmConfig.previewHtml) {
+          prevNode.innerHTML = cmConfig.previewHtml;
+        }
+        syncIncludePreviewTarget(domEl, cmConfig);
+      } else if (prevNode && prevNode.parentNode === wrapEl) {
+        wrapEl.removeChild(prevNode);
+      }
+      var codeBox = wrapEl.querySelector('.code-group-box');
+      if (codeBox) {
+        codeBox.classList.toggle('err-code-box', Boolean(cmConfig.isError));
+        var existingBadge = codeBox.querySelector('.typ-render-err-badge');
+        if (cmConfig.isError) {
+          var badgeHtml = self.formatErrorBadgeHtml(cmConfig.errorObj || { message: 'Syntax or compile error', offset: cmConfig.start });
+          if (!existingBadge) {
+            var hostNode = codeBox.querySelector('.cm-inline-host');
+            var tmp = document.createElement('span');
+            tmp.innerHTML = badgeHtml;
+            if (tmp.firstChild) codeBox.insertBefore(tmp.firstChild, hostNode || null);
+          } else if (cmConfig.errorObj && cmConfig.errorObj.message) {
+            existingBadge.setAttribute('data-err-msg', cmConfig.errorObj.message);
+            existingBadge.setAttribute('data-err-offset', String(cmConfig.errorObj.offset || cmConfig.start));
+          }
+        } else if (existingBadge && existingBadge.parentNode === codeBox) {
+          codeBox.removeChild(existingBadge);
+        }
+      }
+    } else if (cmConfig.previewHtml !== undefined) {
+      var mathPrevNode = domEl.querySelector('.typ-wasm-live-preview, .math-live-tooltip');
+      if (mathPrevNode && mathPrevNode.innerHTML !== cmConfig.previewHtml) {
+        mathPrevNode.innerHTML = cmConfig.previewHtml;
+      }
+    }
+  };
   // Focus state must be captured before any innerHTML replacement silently blurs
   // a mounted inline CM.
   var activeCmHadFocus = Boolean(
     this._activeInlineCm && this._activeInlineCm.hostEl &&
     document.activeElement && this._activeInlineCm.hostEl.contains(document.activeElement)
   );
+  // Remove transient page-break dividers inserted after previous render so DOM child indices align 1:1 with blocks.
+  for (var pbRm = container.children.length - 1; pbRm >= 0; pbRm--) {
+    var pbCh = container.children[pbRm];
+    if (pbCh.classList && pbCh.classList.contains('auto-page-break-divider')) {
+      container.removeChild(pbCh);
+    }
+  }
   if (fromInlineCm && this._activeInlineCm) {
     var activeHost = this._activeInlineCm.hostEl;
     var activeBlockEl = activeHost.closest ? activeHost.closest('.wysiwyg-block') : null;
     if (activeBlockEl && activeBlockEl.parentNode === container) {
       var activeIdx = Array.prototype.indexOf.call(container.children, activeBlockEl);
-      if (activeIdx !== -1 && container.children.length === blocks.length) {
+      if (activeIdx !== -1 && container.children.length === blocks.length && blocks[activeIdx] && blocks[activeIdx].cmConfig) {
         for (var k = 0; k < blocks.length; k++) {
           var blk = blocks[k];
           var domEl = container.children[k];
           if (k === activeIdx) {
-            if (blk.cmConfig) {
-              this._activeInlineCm.start = blk.cmConfig.start;
-              this._activeInlineCm.end = blk.cmConfig.end;
-              if (blk.cmConfig.previewHtml !== undefined) {
-                var prevNode = domEl.querySelector('.typ-wasm-live-preview, .math-live-tooltip');
-                if (prevNode && prevNode.innerHTML !== blk.cmConfig.previewHtml) {
-                  prevNode.innerHTML = blk.cmConfig.previewHtml;
-                }
-              }
-              syncIncludePreviewTarget(domEl, blk.cmConfig);
-            }
+            syncCmBlockDecorations(domEl, blk.cmConfig);
           } else if (!prevBlocks[k] || prevBlocks[k].html !== blk.html || domEl._pbDirty) {
             domEl.innerHTML = blk.html;
             domEl._pbDirty = false;
@@ -611,18 +729,11 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
       childEl &&
       block.cmConfig &&
       this._activeInlineCm &&
+      this._activeInlineCm.key === block.cmConfig.key &&
       childEl.contains(this._activeInlineCm.hostEl)
     ) {
       needReplace = false;
-      this._activeInlineCm.start = block.cmConfig.start;
-      this._activeInlineCm.end = block.cmConfig.end;
-      if (block.cmConfig.previewHtml !== undefined) {
-        var pv = childEl.querySelector('.typ-wasm-live-preview, .math-live-tooltip');
-        if (pv && pv.innerHTML !== block.cmConfig.previewHtml) {
-          pv.innerHTML = block.cmConfig.previewHtml;
-        }
-      }
-      syncIncludePreviewTarget(childEl, block.cmConfig);
+      syncCmBlockDecorations(childEl, block.cmConfig);
     }
 
     if (!childEl) {
@@ -663,11 +774,24 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   if (sourceChanged) this.scheduleAutosave();
   this.scheduleSessionSave();
   this.applyPageDimensionsFromConfig();
+  if (this._dismissedBlockAt !== null) {
+    var dCur = this.cursors[0];
+    if (
+      this._pointerEditClick ||
+      this.cursors.length !== 1 ||
+      !dCur ||
+      dCur.anchor !== dCur.head ||
+      dCur.head !== this._dismissedBlockAt
+    ) {
+      this._dismissedBlockAt = null;
+    }
+  }
 
   var activeHeads = this.cursors.map(function(c) { return c.head; });
   var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads);
   this.lastCompile = compiled;
   this.ownerSeq = 0;
+  this._slotCounters = {};
   this.tableRegistry = [];
 
   var pbStarts = [0];
@@ -684,6 +808,7 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
       var c0 = this.cursors[0] || { anchor: 0, head: 0 };
       this._sourceCm.setValue(this.rawSource, c0.anchor, c0.head);
     }
+    this.syncSourceDiagnostics();
   } else if (this.viewMode === 'svg') {
     this.renderSvgDocumentView();
   } else {
@@ -739,29 +864,46 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
 TypstWYSIWYGEditor.prototype.syncScaleStageHeight = function() {
   if (!this.scaleStageEl || !this.pageEl) return;
   var scale = this.cursorEngine.scale || 1;
-  this.scaleStageEl.style.height = Math.round(this.pageEl.offsetHeight * scale) + 'px';
+  var nextH = Math.round(this.pageEl.offsetHeight * scale);
+  if (this._lastStageHeight === nextH) return;
+  this._lastStageHeight = nextH;
+  this.scaleStageEl.style.height = nextH + 'px';
 };
 
 TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
   if (!this.pageEl) return;
   var parRules = (scope && scope.setRules && scope.setRules.par) || {};
   var textRules = (scope && scope.setRules && scope.setRules.text) || {};
-  var alignRules = (scope && scope.setRules && scope.setRules.align) || {};
 
   var isJustify = parRules.justify && (parRules.justify.value === true || parRules.justify.value === 'true');
-  this.pageEl.style.textAlign = isJustify ? 'justify' : (alignRules.alignment ? alignRules.alignment.css : '');
+  this.pageEl.style.textAlign = isJustify ? 'justify' : '';
 
+  if (textRules.font && textRules.font.value) {
+    var fontName = String(textRules.font.value).replace(/^["']|["']$/g, '').trim();
+    this.pageEl.style.fontFamily = fontName ? ('"' + fontName + '", var(--font-serif)') : '';
+  } else {
+    this.pageEl.style.fontFamily = '';
+  }
+
+  var leadEm = 0.65;
   if (parRules.leading && parRules.leading.css) {
     var leadVal = parseFloat(parRules.leading.css);
     if (!isNaN(leadVal)) {
-      this.pageEl.style.lineHeight = (1 + leadVal * 0.72).toFixed(2);
+      leadEm = parRules.leading.css.endsWith('pt') ? (leadVal / 11) : leadVal;
+      this.pageEl.style.lineHeight = Math.max(1.05, 0.66 + leadEm).toFixed(2);
     }
   } else {
     this.pageEl.style.lineHeight = '';
   }
 
   if (parRules.spacing && parRules.spacing.css) {
-    this.pageEl.style.setProperty('--par-spacing', parRules.spacing.css);
+    var spacingVal = parseFloat(parRules.spacing.css);
+    if (!isNaN(spacingVal)) {
+      var spacingEm = parRules.spacing.css.endsWith('pt') ? (spacingVal / 11) : spacingVal;
+      this.pageEl.style.setProperty('--par-spacing', Math.max(0.15, spacingEm - leadEm).toFixed(2) + 'em');
+    } else {
+      this.pageEl.style.setProperty('--par-spacing', parRules.spacing.css);
+    }
   } else {
     this.pageEl.style.removeProperty('--par-spacing');
   }
@@ -780,13 +922,30 @@ TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
 
 TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
   var oldMarkers = this.contentEl.querySelectorAll('.auto-page-break-divider');
-  for (var m = 0; m < oldMarkers.length; m++) {
-    if (oldMarkers[m].parentNode) oldMarkers[m].parentNode.removeChild(oldMarkers[m]);
-  }
-
   var naturalBreaks = TypstWasmBridge.naturalPageBreakOffsets || [];
   if (TypstWasmBridge.pageCount <= 1 || naturalBreaks.length === 0) {
+    for (var m0 = 0; m0 < oldMarkers.length; m0++) {
+      if (oldMarkers[m0].parentNode) oldMarkers[m0].parentNode.removeChild(oldMarkers[m0]);
+    }
     return;
+  }
+
+  if (oldMarkers.length === naturalBreaks.length) {
+    var allMatch = true;
+    for (var chk = 0; chk < naturalBreaks.length; chk++) {
+      if (
+        oldMarkers[chk].getAttribute('data-pb-offset') !== String(naturalBreaks[chk]) ||
+        oldMarkers[chk].getAttribute('data-auto-page') !== String(chk + 2)
+      ) {
+        allMatch = false;
+        break;
+      }
+    }
+    if (allMatch) return;
+  }
+
+  for (var m = 0; m < oldMarkers.length; m++) {
+    if (oldMarkers[m].parentNode) oldMarkers[m].parentNode.removeChild(oldMarkers[m]);
   }
 
   var pageNum = 2;
@@ -795,6 +954,7 @@ TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
     var marker = document.createElement('div');
     marker.className = 'auto-page-break-divider';
     marker.setAttribute('data-auto-page', String(pageNum));
+    marker.setAttribute('data-pb-offset', String(breakOffset));
     marker.innerHTML = '<span>Page ' + pageNum + '</span>';
 
     var vlines = this.contentEl.querySelectorAll('.vline[data-line-start]');
@@ -947,14 +1107,70 @@ TypstWYSIWYGEditor.prototype.renderTypstSnippetHtml = function(code, kind, slotK
 
 TypstWYSIWYGEditor.prototype.renderMathSnippetState = function(fullDollarCode, mathInner, _scope, isBlockMath, slotKey, blockStartOffset) {
   var kind = isBlockMath ? 'block-math' : 'inline-math';
-  var codeToCompile = isBlockMath ? ('$ ' + String(mathInner || '').trim() + ' $') : fullDollarCode;
+  var codeToCompile = isBlockMath ? ('$\n' + String(mathInner || '').trim() + '\n$') : fullDollarCode;
   var fallback = '<span style="font-family:var(--font-math);font-style:italic;">' + escapeHtml(String(mathInner || '').trim() || '∅') + '</span>';
   return this.renderTypstSnippetHtml(codeToCompile, kind, slotKey, null, fallback, blockStartOffset);
 };
 
+TypstWYSIWYGEditor.prototype.nextSlotKey = function(prefix) {
+  if (!this._slotCounters) this._slotCounters = {};
+  var idx = this._slotCounters[prefix] || 0;
+  this._slotCounters[prefix] = idx + 1;
+  return prefix + '#' + idx;
+};
+
+TypstWYSIWYGEditor.prototype.getRegionError = function(start, end) {
+  var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+  var diags = TypstWasmBridge.getAllDiagnostics();
+  for (var i = 0; i < diags.length; i++) {
+    var d = diags[i];
+    if (!d || d.severity !== 'error') continue;
+    if (d.file && d.file !== activeFile) continue;
+    var off = typeof d.offset === 'number' ? d.offset : 0;
+    var endOff = typeof d.endOffset === 'number' && d.endOffset >= off ? d.endOffset : off;
+    if (endOff >= start && off <= end) return d;
+  }
+  return null;
+};
+
+TypstWYSIWYGEditor.prototype.isErrorParagraphRegion = function(n) {
+  if (!n || n.type !== 'paragraph') return null;
+  var err = this.getRegionError(n.start, n.end);
+  if (!err) return null;
+  var raw = this.rawSource.slice(n.start, n.end);
+  var trimmed = raw.trim();
+  var looksLikeBrokenCode = (
+    /^\s*[a-zA-Z_][a-zA-Z0-9_.-]*\s*\(/.test(trimmed) ||
+    /^\s*[)\]}]/.test(trimmed) ||
+    /\)\s*<[a-zA-Z_][a-zA-Z0-9_.:-]*>\s*$/.test(trimmed) ||
+    /^[a-zA-Z_][a-zA-Z0-9_-]*:\s*[\[$"(0-9]/.test(trimmed) ||
+    /unclosed|missing closing|unexpected end|expected\s+/i.test(err.message || '')
+  );
+  if (looksLikeBrokenCode) return err;
+  var dp = 0, db = 0, dc = 0, q = false;
+  for (var i = 0; i < raw.length; i++) {
+    var ch = raw[i];
+    if (q) { if (ch === '\\') { i++; continue; } if (ch === '"') q = false; }
+    else if (ch === '"') q = true;
+    else if (ch === '(') dp++;
+    else if (ch === ')') dp--;
+    else if (ch === '[') db++;
+    else if (ch === ']') db--;
+    else if (ch === '{') dc++;
+    else if (ch === '}') dc--;
+  }
+  if (dp !== 0 || db !== 0 || dc !== 0 || q) return err;
+  return null;
+};
+
+TypstWYSIWYGEditor.prototype.renderTypstBlockSvgState = function(rawBlockCode, fnName, slotKey, blockStartOffset) {
+  var previewLine = String(rawBlockCode || ('#' + (fnName || 'block'))).split('\n')[0].trim();
+  if (previewLine.length > 48) previewLine = previewLine.slice(0, 47) + '…';
+  var fallback = '<span class="code-chip">' + escapeHtml(previewLine || ('#' + (fnName || 'block'))) + '</span>';
+  return this.renderTypstSnippetHtml(rawBlockCode, 'block-typst', slotKey || ('block:' + (fnName || '')), fnName, fallback, blockStartOffset);
+};
 TypstWYSIWYGEditor.prototype.renderTypstBlockSvgHtml = function(rawBlockCode, fnName, slotKey, blockStartOffset) {
-  var fallback = '<span class="typ-wasm-placeholder">Compiling #' + escapeHtml(fnName || 'block') + '…</span>';
-  return this.renderTypstSnippetHtml(rawBlockCode, 'block-typst', slotKey || ('block:' + (fnName || '')), fnName, fallback, blockStartOffset).html;
+  return this.renderTypstBlockSvgState(rawBlockCode, fnName, slotKey, blockStartOffset).html;
 };
 TypstWYSIWYGEditor.prototype.renderTypstInlineSvgHtml = function(code, slotKey, blockStartOffset) {
   var fallback = '<span class="code-chip">' + escapeHtml(code) + '</span>';
@@ -962,11 +1178,14 @@ TypstWYSIWYGEditor.prototype.renderTypstInlineSvgHtml = function(code, slotKey, 
 };
 
 
-TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffset, badgeIcon, focused, scope) {
+TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffset, badgeIcon, focused, scope, isError, errObj) {
+  var errCls = isError ? ' err-code-box' : '';
+  var errBadgeHtml = isError ? this.formatErrorBadgeHtml(errObj || { message: 'Syntax or compile error', offset: startOffset }) : '';
   if (focused) {
     return (
-      '<div class="code-group-box focused">' +
-        '<span class="code-group-icon">' + escapeHtml(badgeIcon || '⟨/⟩') + '</span>' +
+      '<div class="code-group-box focused' + errCls + '">' +
+        '<span class="code-group-icon" aria-hidden="true">' + escapeHtml(badgeIcon || '⟨/⟩') + '</span>' +
+        errBadgeHtml +
         '<div class="cm-inline-host" data-cm-start="' + startOffset + '" data-cm-end="' + endOffset + '"></div>' +
       '</div>'
     );
@@ -974,8 +1193,8 @@ TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffs
   var rawSlice = this.rawSource.slice(startOffset, endOffset);
   var lines = rawSlice.split('\n');
   var runOff = startOffset;
-  var out = '<div class="code-group-box">';
-  out += '<span class="code-group-icon">' + escapeHtml(badgeIcon || '⟨/⟩') + '</span>';
+  var out = '<div class="code-group-box' + errCls + '">';
+  out += '<span class="code-group-icon" aria-hidden="true">' + escapeHtml(badgeIcon || '⟨/⟩') + '</span>' + errBadgeHtml;
   for (var i = 0; i < lines.length; i++) {
     var lStr = lines[i];
     var lStart = runOff;
@@ -1005,131 +1224,129 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
 
     if (n.type === 'code-group') {
       var groupFocused = this.isCodeBlockFocused(n.callStart, n.end);
-      if (groupFocused) {
-        html = this.renderCodeEditorBox(n.callStart, n.end, '⟨/⟩', true, scope);
-        cmConfig = { key: 'cg:' + n.callStart, start: n.callStart, end: n.end };
-      } else {
-        var summaryLabels = [];
-        for (var sIdx = 0; sIdx < n.items.length; sIdx++) {
-          var itRaw = this.rawSource.slice(n.items[sIdx].callStart, n.items[sIdx].end).trim();
-          if (itRaw.startsWith('//')) {
-            summaryLabels.push('//');
-          } else {
-            var mHead = itRaw.match(/^#([a-zA-Z0-9_-]+)/);
-            summaryLabels.push(mHead ? '#' + mHead[1] : '#code');
-          }
+      var allComments = true;
+      var firstCommentLine = '';
+      for (var sIdx = 0; sIdx < n.items.length; sIdx++) {
+        var itRaw = this.rawSource.slice(n.items[sIdx].callStart, n.items[sIdx].end).trim();
+        if (itRaw.startsWith('//') || itRaw.startsWith('/*')) {
+          var cFirst = itRaw.split('\n')[0].trim();
+          if (!firstCommentLine) firstCommentLine = cFirst;
+        } else {
+          allComments = false;
+          break;
         }
-        var previewSummary = summaryLabels.slice(0, 4).join(' · ') + (summaryLabels.length > 4 ? ' …' : '');
-        var groupSwatches = TypstSyntaxHighlighter.extractColorSwatchesHtml(
-          this.rawSource.slice(n.callStart, n.end),
-          n.callStart,
-          scope
-        );
+      }
+      if (groupFocused) {
+        html = this.renderCodeEditorBox(n.callStart, n.end, allComments ? '//' : '⟨/⟩', true, scope);
+        cmConfig = { key: 'cg:' + n.callStart, start: n.callStart, end: n.end };
+      } else if (allComments && firstCommentLine) {
+        var previewSummary = firstCommentLine.length > 72 ? firstCommentLine.slice(0, 71) + '…' : firstCommentLine;
         html =
           '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-            '<span class="code-group-compressed" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1) + '" title="Click to edit directives">' +
-              '<span class="chip-badge-icon">⟨/⟩</span>' +
-              groupSwatches +
+            '<span class="code-chip comment-chip" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1) + '" title="Click to edit comment">' +
               '<span class="chip-fn-label">' + escapeHtml(previewSummary) + '</span>' +
             '</span>' +
           '</div>';
+      } else {
+        html = this.renderCodeEditorBox(n.callStart, n.end, '⟨/⟩', false, scope);
       }
-    } else if (n.type === 'directive' || n.type === 'comment-line') {
+    } else if (n.type === 'comment-line') {
       var dStart = n.callStart !== undefined ? n.callStart : n.start;
       var dRaw = this.rawSource.slice(dStart, n.end);
       var dFocused = this.isCodeBlockFocused(dStart, n.end);
       if (dRaw.indexOf('\n') !== -1) {
         if (dFocused) {
-          html = this.renderCodeEditorBox(dStart, n.end, '#', true, scope);
+          html = this.renderCodeEditorBox(dStart, n.end, '//', true, scope);
           cmConfig = { key: 'dir:' + dStart, start: dStart, end: n.end };
         } else {
-          var dHeadMatch = dRaw.match(/^#?([a-zA-Z_][a-zA-Z0-9_-]*)/);
-          var dLabel = dHeadMatch ? ('#' + dHeadMatch[1]) : '#code';
+          var dFirstLine = dRaw.split('\n')[0].trim();
+          var dLabel = (dFirstLine.length > 72 ? dFirstLine.slice(0, 71) + '…' : dFirstLine) + ' …';
           html =
             '<div class="vline" data-line-start="' + dStart + '" data-line-end="' + n.end + '">' +
-              '<span class="code-chip" data-seg-start="' + dStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (dStart + 1) + '">' +
+              '<span class="code-chip comment-chip" data-seg-start="' + dStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (dStart + 1) + '">' +
                 '<span class="chip-fn-label">' + escapeHtml(dLabel) + '</span>' +
               '</span>' +
             '</div>';
         }
       } else {
-        var dShortMatch = dRaw.match(/^#([a-zA-Z_][a-zA-Z0-9_-]*)/);
-        var dShortLabel = n.type === 'comment-line' ? '//' : (dShortMatch ? '#' + dShortMatch[1] : dRaw.slice(0, 16));
-        if (dFocused || /^#(if|for|while)\b/.test(dRaw)) {
+        var singleCommentText = dRaw.trim();
+        if (dFocused) {
           html =
             '<div class="vline" data-line-start="' + dStart + '" data-line-end="' + n.end + '">' +
-              '<span class="' + (dFocused ? 'src-expanded' : 'code-chip') + (n.type === 'comment-line' ? ' comment-chip' : '') + '">' +
+              '<span class="src-expanded typ-comment-line">' +
                 TypstSyntaxHighlighter.renderSyntaxSpan(dRaw, dStart, 'chip-inner', scope) +
               '</span>' +
             '</div>';
         } else {
-          var dSwatches = TypstSyntaxHighlighter.extractColorSwatchesHtml(dRaw, dStart, scope);
           html =
-            '<div class="vline" data-line-start="' + dStart + '" data-line-end="' + n.end + '">' +
-              '<span class="code-chip' + (n.type === 'comment-line' ? ' comment-chip' : '') + '" data-seg-start="' + dStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(n.end, dStart + 1) + '">' +
-                dSwatches +
-                '<span class="chip-fn-label">' + escapeHtml(dShortLabel) + '</span>' +
+            '<div class="vline typ-comment-line" data-line-start="' + dStart + '" data-line-end="' + n.end + '">' +
+              '<span class="t-run tok-comment" data-seg-start="' + dStart + '" data-seg-end="' + n.end + '" data-seg-kind="run">' +
+                escapeHtml(singleCommentText.length > 96 ? singleCommentText.slice(0, 95) + '…' : singleCommentText) +
               '</span>' +
             '</div>';
         }
       }
+    } else if (n.type === 'directive') {
+      var dStart = n.callStart !== undefined ? n.callStart : n.start;
+      var dFocused = this.isCodeBlockFocused(dStart, n.end);
+      html = this.renderCodeEditorBox(dStart, n.end, '#', dFocused, scope);
+      if (dFocused) {
+        cmConfig = { key: 'dir:' + dStart, start: dStart, end: n.end };
+      }
     } else if (n.type === 'typst-wasm-block') {
       var wbRaw = this.rawSource.slice(n.callStart, n.end);
-      var wbSlotKey = 'block-typst:' + n.callStart;
-      var wbSvgHtml = this.renderTypstBlockSvgHtml(wbRaw, n.fnName, wbSlotKey, n.callStart);
-      // Deep focus opens the CodeMirror editor: either a pointer-initiated click anywhere
-      // within the statement (end-inclusive, matching the pill hit area), or an already
-      // mounted CM kept alive while the cursor stays strictly inside. Plain typing through
-      // the statement never mounts the CM — it would steal focus and its shifting bounds
-      // corrupt trailing text — so typing shows the source box until the user moves on.
-      var wbDeepFocused = false;
-      var cmOnThisBlock = this._activeInlineCm && this._activeInlineCm.start === n.callStart;
-      for (var wbC = 0; wbC < this.cursors.length; wbC++) {
-        var wbCur = this.cursors[wbC];
-        var wbMin = Math.min(wbCur.anchor, wbCur.head);
-        var wbMax = Math.max(wbCur.anchor, wbCur.head);
-        var wbStrictlyInside = wbCur.anchor === wbCur.head
-          ? (wbCur.head > n.callStart && wbCur.head < n.end)
-          : (wbMin > n.callStart && wbMax < n.end);
-        var wbInsideIncl = wbCur.anchor === wbCur.head
-          ? (wbCur.head > n.callStart && wbCur.head <= n.end)
-          : (wbMin > n.callStart && wbMax <= n.end);
-        if ((cmOnThisBlock && wbStrictlyInside) || (this._pointerEditClick && wbInsideIncl)) {
-          wbDeepFocused = true;
-          break;
-        }
-      }
-      var wbTyping = n.incomplete && this.isCodeBlockFocused(n.callStart, n.end);
+      var wbSlotKey = this.nextSlotKey('block-typst:' + (n.fnName || 'block'));
+      var wbState = n.healed
+        ? { svg: null, error: this.getRegionError(n.callStart, n.end) || { message: 'Check for a missing closing bracket or parenthesis', offset: n.callStart }, html: '' }
+        : n.awaitingBody
+          ? { svg: null, error: null, html: '' }
+          : n.incomplete
+            ? { svg: null, error: this.getRegionError(n.callStart, n.end) || { message: 'Incomplete block', offset: n.callStart }, html: '' }
+            : this.renderTypstBlockSvgState(wbRaw, n.fnName, wbSlotKey, n.callStart);
+      var wbHasVisibleSvg = Boolean(wbState.svg && this.isVisibleSvg(wbState.svg));
+      var wbSvgHtml = wbHasVisibleSvg ? wbState.html : '';
+      var cmOnThisBlock = Boolean(this._activeInlineCm && this._activeInlineCm.start === n.callStart);
+      var dismissedAtEnd = Boolean(
+        this._dismissedBlockAt !== null &&
+        this._dismissedBlockAt === n.end &&
+        !cmOnThisBlock &&
+        !this._pointerEditClick &&
+        this.cursors.length === 1 &&
+        this.cursors[0].anchor === this.cursors[0].head &&
+        this.cursors[0].head === n.end
+      );
+      var wbFocused = (cmOnThisBlock && !this.hasActiveRangeSelection()) || (!dismissedAtEnd && this.isRangeFocused(n.callStart, n.end, true));
+      var wbHasRenderError = Boolean(n.healed || (!n.awaitingBody && n.incomplete) || (wbState.error && !wbHasVisibleSvg));
       var wbIncludeData = n.includePath
         ? ' data-include-file="' + escapeHtml(n.includePath) + '" aria-label="Open included file: ' + escapeHtml(n.includePath) + '" title="Open included file: ' + escapeHtml(n.includePath) + '"'
         : '';
-      if (wbDeepFocused) {
+      if (wbFocused) {
         var wbPreviewOpen = n.includePath
           ? '<button type="button" class="typ-wasm-live-preview typ-include-result"' + wbIncludeData
           : '<div class="typ-wasm-live-preview"';
         var wbPreviewClose = n.includePath ? '</button>' : '</div>';
         html =
           '<div class="typ-wasm-block-editor">' +
-            wbPreviewOpen + ' data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + wbSvgHtml + wbPreviewClose +
-            this.renderCodeEditorBox(n.callStart, n.end, '#', true, scope) +
+            (wbSvgHtml ? (wbPreviewOpen + ' data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + wbSvgHtml + wbPreviewClose) : '') +
+            this.renderCodeEditorBox(n.callStart, n.end, '#', true, scope, wbHasRenderError, wbState.error) +
           '</div>';
         cmConfig = {
           key: 'wb:' + n.callStart,
           start: n.callStart,
           end: n.end,
-          previewHtml: wbSvgHtml,
+          previewHtml: wbSvgHtml || undefined,
           includePath: n.includePath,
+          isError: wbHasRenderError,
+          errorObj: wbState.error,
         };
-      } else if (wbTyping) {
-        html = this.renderCodeEditorBox(n.callStart, n.end, '#', false, scope);
-      } else {
+      } else if (wbHasVisibleSvg) {
         var wbIncludeChip = n.includePath
           ? '<span class="code-chip typ-include-chip" data-seg-start="' + n.callStart + '" data-seg-end="' + n.headerEnd + '" data-seg-kind="pill" title="Click to edit include path">' +
               TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.headerEnd), n.callStart, 'chip-inner', scope) +
             '</span>'
           : '';
         var wbRenderAttrs = n.includePath
-          ? wbIncludeData
+          ? (wbIncludeData + (n.end > n.headerEnd ? ' data-seg-start="' + n.headerEnd + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + n.headerEnd + '"' : ''))
           : ' title="Click to edit #' + escapeHtml(n.fnName) + '" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1 + n.fnName.length) + '"';
         var wbRenderOpen = n.includePath
           ? '<button type="button" class="typ-wasm-block-render typ-include-result"'
@@ -1142,6 +1359,8 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
               wbSvgHtml +
             wbRenderClose +
           '</div>';
+      } else {
+        html = this.renderCodeEditorBox(n.callStart, n.end, '#', false, scope, wbHasRenderError, wbState.error);
       }
     } else if (n.type === 'codeblock') {
       var cbFocused = this.isCodeBlockFocused(n.start, n.end);
@@ -1150,7 +1369,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         html = this.renderCodeEditorBox(n.start, n.end, '```', true, scope);
         cmConfig = { key: 'cb:' + n.start, start: n.start, end: n.end };
       } else {
-        var cbSvg = this.renderTypstBlockSvgHtml(cbRaw, 'raw', 'codeblock:' + n.start, n.start);
+        var cbSvg = this.renderTypstBlockSvgHtml(cbRaw, 'raw', this.nextSlotKey('codeblock'), n.start);
         if (cbSvg && cbSvg.indexOf('<svg') !== -1) {
           html =
             '<div class="vline typ-wasm-block-vline" data-line-start="' + n.start + '" data-line-end="' + n.end + '">' +
@@ -1165,8 +1384,8 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
     } else if (n.type === 'block-math') {
       var bmActive = this.isCodeBlockFocused(n.callStart, n.end);
       var fullBlockMathRaw = this.rawSource.slice(n.callStart, n.end);
-      var bmSlotKey = 'block-math:' + n.callStart;
-      var renderedBlockSvg = this.renderMathSnippetState('$ ' + n.mathSrc.trim() + ' $', n.mathSrc, scope, true, bmSlotKey, n.callStart).html;
+      var bmSlotKey = this.nextSlotKey('block-math');
+      var renderedBlockSvg = this.renderMathSnippetState(fullBlockMathRaw, n.mathSrc, scope, true, bmSlotKey, n.callStart).html;
       if (bmActive) {
         if (fullBlockMathRaw.indexOf('\n') !== -1) {
           html =
@@ -1198,9 +1417,38 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
           '</div>';
       }
     } else {
-      var singleRes = this.renderBlockNodes([n], scope, null, enumCounter);
-      html = singleRes.html;
-      enumCounter = singleRes.enumCounter;
+      var parErr = this.isErrorParagraphRegion(n);
+      if (parErr) {
+        var errFocused = false;
+        var cmOnErr = this._activeInlineCm && this._activeInlineCm.start === n.start;
+        for (var ec = 0; ec < this.cursors.length; ec++) {
+          var eCur = this.cursors[ec];
+          var eMin = Math.min(eCur.anchor, eCur.head);
+          var eMax = Math.max(eCur.anchor, eCur.head);
+          var inErr = eCur.anchor === eCur.head
+            ? (eCur.head >= n.start && eCur.head <= n.end)
+            : (eMin >= n.start && eMax <= n.end);
+          if ((cmOnErr && inErr) || (this._pointerEditClick && inErr)) {
+            errFocused = true;
+            break;
+          }
+        }
+        if (errFocused) {
+          html = this.renderCodeEditorBox(n.start, n.end, '!', true, scope, true, parErr);
+          cmConfig = { key: 'err:' + n.start, start: n.start, end: n.end };
+        } else {
+          html = this.renderCodeEditorBox(n.start, n.end, '!', false, scope, true, parErr);
+        }
+      } else {
+        this._nestedCmConfig = null;
+        var singleRes = this.renderBlockNodes([n], scope, null, enumCounter);
+        html = singleRes.html;
+        enumCounter = singleRes.enumCounter;
+        if (!cmConfig && this._nestedCmConfig) {
+          cmConfig = this._nestedCmConfig;
+        }
+        this._nestedCmConfig = null;
+      }
     }
 
     blocks.push({
@@ -1212,6 +1460,49 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
   }
 
   return blocks;
+};
+
+TypstWYSIWYGEditor.prototype.buildBoxCssFromArgs = function(fnName, args, isInline) {
+  var css = [];
+  if (args && args.fill && args.fill.css && args.fill.raw !== 'none') {
+    css.push('background:' + args.fill.css);
+  }
+  if (args && args.stroke) {
+    if (args.stroke.raw === 'none') css.push('border:none');
+    else {
+      var st = args.stroke.type === 'stroke' ? args.stroke.css : ('1pt solid ' + (args.stroke.css || '#1e293b'));
+      css.push('border:' + st);
+    }
+  } else if (fnName === 'rect' || fnName === 'circle' || fnName === 'ellipse' || fnName === 'square') {
+    css.push('border:0.85pt solid #1e293b');
+  }
+  if (fnName === 'circle' || fnName === 'ellipse') {
+    css.push('border-radius:999px');
+  } else if (args && args.radius && args.radius.css) {
+    css.push('border-radius:' + args.radius.css);
+  } else if (!isInline && (fnName === 'rect' || fnName === 'block' || fnName === 'showybox')) {
+    css.push('border-radius:3pt');
+  }
+  if (args && args.inset && args.inset.css) {
+    css.push('padding:' + args.inset.css);
+  } else if (fnName === 'rect' || fnName === 'circle' || fnName === 'ellipse' || fnName === 'square') {
+    css.push('padding:' + (isInline ? '1px 5px' : '8pt 10pt'));
+  } else if (fnName === 'pad') {
+    if (args.rest && args.rest.css) css.push('padding:' + args.rest.css);
+    if (args.x && args.x.css) { css.push('padding-left:' + args.x.css); css.push('padding-right:' + args.x.css); }
+    if (args.y && args.y.css) { css.push('padding-top:' + args.y.css); css.push('padding-bottom:' + args.y.css); }
+    if (args.left && args.left.css) css.push('padding-left:' + args.left.css);
+    if (args.right && args.right.css) css.push('padding-right:' + args.right.css);
+    if (args.top && args.top.css) css.push('padding-top:' + args.top.css);
+    if (args.bottom && args.bottom.css) css.push('padding-bottom:' + args.bottom.css);
+  }
+  if (args && args.width && args.width.css) {
+    css.push('width:' + args.width.css);
+  }
+  if (args && args.height && args.height.css) {
+    css.push('min-height:' + args.height.css);
+  }
+  return css;
 };
 
 TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentContainerFn, startEnumCounter) {
@@ -1233,7 +1524,12 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
 
     if (n.type === 'code-group' || n.type === 'directive' || n.type === 'comment-line' || n.type === 'typst-wasm-block' || n.type === 'codeblock' || n.type === 'block-math') {
       var nested = this.renderTopLevelBlocks([n], scope);
-      if (nested[0]) out += nested[0].html;
+      if (nested[0]) {
+        out += nested[0].html;
+        if (nested[0].cmConfig && !this._nestedCmConfig) {
+          this._nestedCmConfig = nested[0].cmConfig;
+        }
+      }
       continue;
     }
 
@@ -1255,49 +1551,6 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       continue;
     }
 
-    if (n.type === 'container-block') {
-      var cbOwnerId = 'own-' + (++this.ownerSeq);
-      var contStyles = [];
-      var extraBoxClass = '';
-
-      if (n.fnName === 'align') {
-        var alignPos = (n.args._pos[0] && n.args._pos[0].raw) ? n.args._pos[0].raw : 'center';
-        if (alignPos.indexOf('center') !== -1) contStyles.push('text-align:center');
-        else if (alignPos.indexOf('right') !== -1) contStyles.push('text-align:right');
-      } else if (n.fnName === 'pseudocode-list') {
-        extraBoxClass = ' typ-pseudocode-box';
-      } else if (n.fnName === 'rect' || n.fnName === 'block' || n.fnName === 'showybox') {
-        if (n.args.fill) contStyles.push('background:' + n.args.fill.css);
-        if (n.args.stroke) {
-          var st = n.args.stroke.type === 'stroke' ? n.args.stroke.css : ('1pt solid ' + n.args.stroke.css);
-          contStyles.push('border:' + st);
-        } else if (n.fnName === 'rect') {
-          contStyles.push('border:1pt solid #cbd5e1');
-        }
-        contStyles.push('padding:' + (n.args.inset ? n.args.inset.css : '10pt'));
-        contStyles.push('border-radius:' + (n.args.radius ? n.args.radius.css : '4pt'));
-      }
-
-      var headerBeforeBracket = n.bodyStart - 1;
-      var barChipHtml = this.renderHeaderChip(n.callStart, headerBeforeBracket, n.fnName, cbOwnerId, scope);
-      var openBrk = '<span class="subtle-bracket" data-seg-start="' + headerBeforeBracket + '" data-seg-end="' + n.bodyStart + '" data-seg-kind="bracket-open">[</span>';
-      var closeBrkPos = n.end - 1;
-      var closeBrk = '<span class="subtle-bracket" data-seg-start="' + closeBrkPos + '" data-seg-end="' + n.end + '" data-seg-kind="bracket-close">]</span>';
-      var childRendered = this.renderBlockNodes(n.children, scope, n.fnName, 1);
-
-      out +=
-        '<div class="typ-container owner-scope' + extraBoxClass + '" data-owner-id="' + cbOwnerId + '" style="' + escapeHtml(contStyles.join(';')) + '">' +
-          '<div class="typ-container-bar vline" data-line-start="' + n.callStart + '" data-line-end="' + n.bodyStart + '">' +
-            barChipHtml + openBrk +
-          '</div>' +
-          childRendered.html +
-          '<div class="typ-container-bar vline" data-line-start="' + closeBrkPos + '" data-line-end="' + n.end + '">' +
-            closeBrk +
-          '</div>' +
-        '</div>';
-      continue;
-    }
-
     if (n.type === 'vspace') {
       var numMatch = String(n.amount).match(/^(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%)?$/);
       var numVal = numMatch ? parseFloat(numMatch[1]) : 8;
@@ -1311,7 +1564,7 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
         '<div class="typ-vspace vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '" style="height:' + pxHeight + 'px;margin-top:' + marginOffset + 'px;">' +
           (vFocused
             ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(vRaw, n.callStart, 'chip-inner', scope) + '</span>'
-            : '<span class="code-chip vspace-drag-handle" ' +
+            : '<span class="code-chip vspace-drag-handle hover-only-chip" ' +
                 'data-seg-start="' + n.callStart + '" ' +
                 'data-seg-end="' + n.end + '" ' +
                 'data-seg-kind="pill" ' +
@@ -1321,34 +1574,37 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
                 'data-unit-val="' + numVal + '" ' +
                 'data-unit-suffix="' + escapeHtml(unitSuf) + '" ' +
                 'title="Drag to adjust #v(' + escapeHtml(n.amount) + ')">' +
-                '<span class="chip-fn-label">#v</span>' +
+                '<span class="chip-fn-label">#v(' + escapeHtml(n.amount) + ')</span>' +
               '</span>') +
         '</div>';
       continue;
     }
 
     if (n.type === 'line-el') {
-      var lChip = this.renderHeaderChip(n.callStart, n.end, 'line', null, scope);
+      var lFocused = this.isRangeFocused(n.callStart, n.end, true);
       out +=
-        '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-          lChip +
-          '<span class="typ-line-el" style="width:' + escapeHtml(n.lengthCss) + ';border-bottom:' + escapeHtml(n.strokeCss) + ';margin-left:6px;"></span>' +
+        '<div class="vline typ-line-el-wrap" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
+          (lFocused
+            ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.end), n.callStart, 'chip-inner', scope) + '</span> '
+            : '') +
+          '<span class="typ-line-el" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(n.end, n.callStart + 5) + '" style="width:' + escapeHtml(n.lengthCss) + ';border-bottom:' + escapeHtml(n.strokeCss) + ';"></span>' +
         '</div>';
       continue;
     }
 
     if (n.type === 'pagebreak') {
-      var pbChip = this.renderHeaderChip(n.callStart, n.end, 'pagebreak', null, scope);
+      var pbFocused = this.isRangeFocused(n.callStart, n.end, true);
       out +=
         '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-          pbChip +
-          '<div class="page-break-divider">Page Break</div>' +
+          (pbFocused
+            ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.end), n.callStart, 'chip-inner', scope) + '</span>'
+            : '<div class="page-break-divider" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1) + '">Page Break</div>') +
         '</div>';
       continue;
     }
 
     if (n.type === 'image-block') {
-      var imgChip = this.renderHeaderChip(n.callStart, n.end, 'image', null, scope);
+      var imgFocused = this.isRangeFocused(n.callStart, n.end, true);
       var vfsImg = TypstVFS.getFile(n.path, TypstVFS.activeFile);
       var imgPreviewHtml = '';
       if (vfsImg && vfsImg.content) {
@@ -1357,7 +1613,7 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
             '<img class="typ-image-render" src="' + vfsImg.content + '" alt="' + escapeHtml(n.path) + '" style="width:' + escapeHtml(n.widthCss) + ';" />' +
           '</div>';
       } else {
-        var wasmImgSvg = TypstWasmBridge.getSnippetSvg(n.raw, this.rawSource, 'block-typst', 'img:' + n.callStart, 'image', n.callStart);
+        var wasmImgSvg = TypstWasmBridge.getSnippetSvg(n.raw, this.rawSource, 'block-typst', this.nextSlotKey('img'), 'image', n.callStart);
         if (wasmImgSvg && wasmImgSvg.indexOf('<svg') !== -1) {
           imgPreviewHtml = '<div class="typ-image-container">' + wasmImgSvg + '</div>';
         } else {
@@ -1369,8 +1625,11 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
         }
       }
       out +=
-        '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-          imgChip + imgPreviewHtml +
+        '<div class="vline typ-image-wrap" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
+          (imgFocused
+            ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.end), n.callStart, 'chip-inner', scope) + '</span>'
+            : '<span class="typ-container-hover-badge" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 6) + '">#image</span>') +
+          imgPreviewHtml +
         '</div>';
       continue;
     }
@@ -1379,7 +1638,8 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       var tblIdx = this.tableRegistry.length;
       this.tableRegistry.push(n);
       var tblOwnerId = 'own-' + (++this.ownerSeq);
-      var tblHeaderChip = this.renderHeaderChip(n.callStart, n.headerEnd, 'table', tblOwnerId, scope);
+      var tblClosePos = n.end - 1;
+      var tblHeaderFocused = this.isHeaderFocused(n.callStart, Math.max(n.callStart, n.headerEnd - 1)) || this.isHeaderFocused(tblClosePos, n.end);
 
       var cellTdStyle = [];
       if (n.parsedArgs && n.parsedArgs.inset) {
@@ -1397,9 +1657,11 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       out +=
         '<div class="typ-table-wrap owner-scope" data-owner-id="' + tblOwnerId + '" data-table-idx="' + tblIdx + '">' +
           '<button type="button" class="table-corner-btn" data-table-corner="' + tblIdx + '" title="Table Options">⊞</button>' +
-          '<div class="typ-container-bar vline" data-line-start="' + n.callStart + '" data-line-end="' + n.headerEnd + '">' +
-            tblHeaderChip +
-          '</div>' +
+          (tblHeaderFocused
+            ? '<div class="typ-container-bar vline is-expanded" data-line-start="' + n.callStart + '" data-line-end="' + n.headerEnd + '">' +
+                '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.headerEnd), n.callStart, 'chip-inner', scope) + '</span>' +
+              '</div>'
+            : '<span class="typ-container-hover-badge typ-table-hover-chip" data-seg-start="' + n.callStart + '" data-seg-end="' + n.headerEnd + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 7) + '">#table</span>') +
           '<table class="typ-table" data-table-idx="' + tblIdx + '"><tbody>';
 
       var cols = Math.max(1, n.columns || 1);
@@ -1424,23 +1686,23 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
         out += '</tr>';
       }
 
-      var tblClosePos = n.end - 1;
       out +=
           '</tbody></table>' +
-          '<div class="typ-container-bar vline" data-line-start="' + tblClosePos + '" data-line-end="' + n.end + '">' +
-            '<span class="subtle-bracket" data-seg-start="' + tblClosePos + '" data-seg-end="' + n.end + '" data-seg-kind="bracket-close">)</span>' +
-          '</div>' +
+          (tblHeaderFocused
+            ? '<div class="typ-container-bar vline is-expanded" data-line-start="' + tblClosePos + '" data-line-end="' + n.end + '">' +
+                '<span class="subtle-bracket" data-seg-start="' + tblClosePos + '" data-seg-end="' + n.end + '" data-seg-kind="bracket-close">)</span>' +
+              '</div>'
+            : '') +
         '</div>';
       continue;
     }
 
     if (n.type === 'heading') {
-      var hMarkerFocused = this.isHeaderFocused(n.markerStart, n.markerEnd);
       var hMarkerRaw = this.rawSource.slice(n.markerStart, n.markerEnd);
       var hChip =
-        '<span class="' + (hMarkerFocused ? 'src-expanded' : 'code-chip') + '" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="pill" data-focus-offset="' + n.markerStart + '">' +
-          TypstSyntaxHighlighter.renderSyntaxSpan(hMarkerRaw.trim(), n.markerStart, 'chip-inner', scope) +
-        '</span> ';
+        '<span class="typ-heading-marker" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="chip-inner">' +
+          escapeHtml(hMarkerRaw) +
+        '</span>';
       var hInlines = this.renderInlineNodes(n.inlines, scope);
       if (!hInlines) {
         hInlines = '<span class="t-run" data-seg-start="' + n.markerEnd + '" data-seg-end="' + n.end + '" data-seg-kind="run"></span>';
@@ -1508,10 +1770,11 @@ TypstWYSIWYGEditor.prototype.renderTableCellLines = function(cell, scope) {
     if (!inner) {
       inner = '<span class="t-run" data-seg-start="' + lStart + '" data-seg-end="' + lEnd + '" data-seg-kind="run"></span>';
     }
-    var openBrk = i === 0
+    var showCellBrackets = this.isRangeFocused(cell.openBracket, cell.openBracket, true) || this.isRangeFocused(cell.bodyEnd, cell.closeBracket, true);
+    var openBrk = (i === 0 && showCellBrackets)
       ? '<span class="subtle-bracket" data-seg-start="' + cell.openBracket + '" data-seg-end="' + cell.bodyStart + '" data-seg-kind="bracket-open">[</span>'
       : '';
-    var closeBrk = i === subLines.length - 1
+    var closeBrk = (i === subLines.length - 1 && showCellBrackets)
       ? '<span class="subtle-bracket" data-seg-start="' + cell.bodyEnd + '" data-seg-end="' + cell.closeBracket + '" data-seg-kind="bracket-close">]</span>'
       : '';
     html +=
@@ -1538,21 +1801,29 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       continue;
     }
 
+    if (tok.type === 'label') {
+      out +=
+        '<span class="typ-label-chip" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="chip-inner">' +
+          escapeHtml(tok.raw) +
+        '</span>';
+      continue;
+    }
+
     if (tok.type === 'soft-nl') {
       out +=
-        '<span class="t-softbreak" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="run"> </span>';
+        '<span class="t-softbreak" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="softbreak"> </span>';
       continue;
     }
 
     if (tok.type === 'hard-nl') {
       out +=
-        '<span class="t-softbreak" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="run"> </span><br/>';
+        '<span class="t-hardbreak" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="softbreak"> </span><br/>';
       continue;
     }
 
     if (tok.type === 'inline-comment') {
       out +=
-        '<span class="code-chip comment-chip">' +
+        '<span class="typ-comment-inline">' +
           TypstSyntaxHighlighter.renderSyntaxSpan(tok.raw, tok.start, 'chip-inner', scope) +
         '</span>';
       continue;
@@ -1569,9 +1840,27 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
     }
 
     if (tok.type === 'var-ref') {
-      var vFocused = this.isRangeFocused(tok.start, tok.end, true);
+      var vFocused = this.isInlinePillFocused(tok.start, tok.end);
       var vRaw = this.rawSource.slice(tok.start, tok.end);
-      if (vFocused) {
+      var isRichVar = tok.valType === 'raw' || tok.valType === 'stroke' || tok.valType === 'color' || /[\$\[\]#]/.test(tok.displayValue || '');
+      if (isRichVar) {
+        var vrSlotKey = this.nextSlotKey('var-ref:' + tok.varName);
+        var vrSvg = this.renderTypstInlineSvgHtml('#' + tok.varName, vrSlotKey, tok.start).html;
+        if (vFocused) {
+          out +=
+            '<span class="math-wrapper">' +
+              '<span class="math-live-tooltip">' + vrSvg + '</span>' +
+              '<span class="src-expanded">' +
+                TypstSyntaxHighlighter.renderSyntaxSpan(vRaw, tok.start, 'chip-inner', scope) +
+              '</span>' +
+            '</span>';
+        } else {
+          out +=
+            '<span class="typ-math-rendered" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + (tok.start + 1) + '" title="' + escapeHtml(vRaw) + ' = ' + escapeHtml(tok.displayValue) + '">' +
+              vrSvg +
+            '</span>';
+        }
+      } else if (vFocused) {
         out +=
           '<span class="src-expanded">' +
             '<span class="chip-badge-icon">⟨/⟩</span>' +
@@ -1597,7 +1886,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         continue;
       }
       var isActive = this.isInlinePillFocused(tok.start, tok.end);
-      var isSlotKey = 'inline-script:' + tok.start;
+      var isSlotKey = this.nextSlotKey('inline-script');
       var isSvgState = this.renderTypstInlineSvgHtml(tok.rawCode, isSlotKey, tok.start);
       if (isActive) {
         out +=
@@ -1621,12 +1910,14 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
     if (tok.type === 'custom-fn-call') {
       var cfActive = this.isInlinePillFocused(tok.start, tok.end);
       var cfRaw = this.rawSource.slice(tok.start, tok.end);
-      var cfSlotKey = 'custom-fn:' + tok.start;
-      var cfSvg = this.renderMathSnippetState(cfRaw, cfRaw, scope, false, cfSlotKey, tok.start).html;
+      var cfSlotKey = this.nextSlotKey('custom-fn:' + tok.fnName);
+      var cfState = this.renderTypstInlineSvgHtml(cfRaw, cfSlotKey, tok.start);
+      var cfSvg = cfState.html;
+      var cfHasSvg = Boolean(cfState.svg && cfState.svg.indexOf('<svg') !== -1);
       if (cfActive) {
         out +=
           '<span class="math-wrapper">' +
-            '<span class="math-live-tooltip">' + cfSvg + '</span>' +
+            (cfHasSvg ? '<span class="math-live-tooltip">' + cfSvg + '</span>' : '') +
             '<span class="src-expanded">' +
               TypstSyntaxHighlighter.renderSyntaxSpan(cfRaw, tok.start, 'chip-inner', scope) +
             '</span>' +
@@ -1653,12 +1944,17 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         if (tok.args.fill) cssList.push('color:' + tok.args.fill.css);
         if (tok.args.weight) cssList.push('font-weight:' + tok.args.weight.value);
         if (tok.args.style && tok.args.style.value === 'italic') cssList.push('font-style:italic');
+        if (tok.args.font && tok.args.font.value) {
+          var fName = String(tok.args.font.value).replace(/^["']|["']$/g, '').trim();
+          if (fName) cssList.push('font-family:"' + fName + '", var(--font-serif)');
+        }
+        if (tok.args.tracking && tok.args.tracking.css) cssList.push('letter-spacing:' + tok.args.tracking.css);
         for (var p = 0; p < tok.args._pos.length; p++) {
           if (tok.args._pos[p].type === 'length') cssList.push('font-size:' + tok.args._pos[p].css);
           else if (tok.args._pos[p].type === 'color') cssList.push('color:' + tok.args._pos[p].css);
         }
-      } else if (tok.fnName === 'underline') {
-        cssList.push('text-decoration:underline');
+      } else if (tok.fnName === 'underline' || tok.fnName === 'overline') {
+        cssList.push('text-decoration:' + (tok.fnName === 'overline' ? 'overline' : 'underline'));
         if (tok.args.stroke) {
           var uColor = tok.args.stroke.color || tok.args.stroke.css;
           var uThick = tok.args.stroke.thickness || '1.5pt';
@@ -1680,14 +1976,35 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         cssList.push('vertical-align:sub;font-size:0.75em');
       } else if (tok.fnName === 'smallcaps') {
         cssList.push('font-variant:small-caps');
+      } else if (tok.fnName === 'strong') {
+        cssList.push('font-weight:700');
+      } else if (tok.fnName === 'emph') {
+        cssList.push('font-style:italic');
+      } else if (tok.fnName === 'quote') {
+        bodyClass = 'typ-inline-quote';
+      } else if (tok.fnName === 'footnote') {
+        bodyClass = 'typ-inline-footnote';
+      } else if (tok.fnName === 'rect' || tok.fnName === 'box' || tok.fnName === 'block' || tok.fnName === 'circle' || tok.fnName === 'ellipse' || tok.fnName === 'square' || tok.fnName === 'pad') {
+        bodyClass = 'typ-inline-rect';
+        cssList = cssList.concat(this.buildBoxCssFromArgs(tok.fnName, tok.args, true));
+        if (tok.fnName === 'circle' || tok.fnName === 'ellipse' || tok.fnName === 'square') {
+          cssList.push('display:inline-flex;align-items:center;justify-content:center');
+        }
+      } else if (tok.fnName === 'align') {
+        var inAlignPos = (tok.args._pos[0] && tok.args._pos[0].raw) ? tok.args._pos[0].raw : 'center';
+        cssList.push('display:inline-block;width:100%');
+        if (inAlignPos.indexOf('center') !== -1) cssList.push('text-align:center');
+        else if (inAlignPos.indexOf('right') !== -1 || inAlignPos.indexOf('end') !== -1) cssList.push('text-align:right');
       } else if (tok.fnName === 'link') {
         bodyClass = 'typst-link';
       } else if (tok.fnName === 'h') {
         var hWidth = (tok.args._pos[0] && tok.args._pos[0].css) ? tok.args._pos[0].css : '8pt';
+        var hFnFocused = this.isRangeFocused(tok.start, tok.end, true);
         out +=
           '<span class="owner-scope" data-owner-id="' + ifOwnerId + '">' +
-            this.renderHeaderChip(tok.start, tok.end, 'h', ifOwnerId, scope) +
-            '<span style="display:inline-block;width:' + escapeHtml(hWidth) + ';"></span>' +
+            (hFnFocused
+              ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(tok.start, tok.end), tok.start, 'chip-inner', scope) + '</span>'
+              : '<span class="typ-h-space" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + (tok.start + 1) + '" style="display:inline-block;width:' + escapeHtml(hWidth) + ';" title="' + escapeHtml(this.rawSource.slice(tok.start, tok.end)) + '"></span>') +
           '</span>';
         continue;
       }
@@ -1696,28 +2013,38 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       var closeDelimPos = tok.bodyEnd;
       var openDelimChar = this.rawSource[openDelimPos] || '[';
       var closeDelimText = this.rawSource.slice(closeDelimPos, tok.end) || ']';
+      var inlineHeaderFocused = this.isHeaderFocused(tok.start, openDelimPos);
 
-      var chipHtml = this.renderHeaderChip(tok.start, openDelimPos, tok.fnName, ifOwnerId, scope);
       var bodyHtml = this.renderInlineNodes(tok.children, scope);
       if (!bodyHtml) {
         bodyHtml = '<span class="t-run" data-seg-start="' + tok.bodyStart + '" data-seg-end="' + tok.bodyEnd + '" data-seg-kind="run"></span>';
       }
 
-      out +=
-        '<span class="owner-scope' + extraClass + '" data-owner-id="' + ifOwnerId + '">' +
-          chipHtml +
-          '<span class="subtle-bracket" data-seg-start="' + openDelimPos + '" data-seg-end="' + tok.bodyStart + '" data-seg-kind="bracket-open">' + escapeHtml(openDelimChar) + '</span>' +
-          (tok.fnName === 'comment' ? '<span style="user-select:none;opacity:0.65;">// </span>' : '') +
-          '<span' + (bodyClass ? ' class="' + bodyClass + '"' : '') + ' style="' + escapeHtml(cssList.join(';')) + '">' + bodyHtml + '</span>' +
-          '<span class="subtle-bracket" data-seg-start="' + closeDelimPos + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-close">' + escapeHtml(closeDelimText) + '</span>' +
-        '</span>';
+      if (inlineHeaderFocused) {
+        out +=
+          '<span class="owner-scope' + extraClass + '" data-owner-id="' + ifOwnerId + '">' +
+            '<span class="src-expanded" data-owner-chip="' + ifOwnerId + '">' +
+              TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(tok.start, openDelimPos), tok.start, 'chip-inner', scope) +
+            '</span>' +
+            '<span class="subtle-bracket" data-seg-start="' + openDelimPos + '" data-seg-end="' + tok.bodyStart + '" data-seg-kind="bracket-open">' + escapeHtml(openDelimChar) + '</span>' +
+            (tok.fnName === 'comment' ? '<span style="user-select:none;opacity:0.65;">// </span>' : '') +
+            '<span' + (bodyClass ? ' class="' + bodyClass + '"' : '') + ' style="' + escapeHtml(cssList.join(';')) + '">' + bodyHtml + '</span>' +
+            '<span class="subtle-bracket" data-seg-start="' + closeDelimPos + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-close">' + escapeHtml(closeDelimText) + '</span>' +
+          '</span>';
+      } else {
+        out +=
+          '<span class="owner-scope' + extraClass + '" data-owner-id="' + ifOwnerId + '">' +
+            (tok.fnName === 'comment' ? '<span style="user-select:none;opacity:0.65;">// </span>' : '') +
+            '<span' + (bodyClass ? ' class="' + bodyClass + '"' : '') + ' style="' + escapeHtml(cssList.join(';')) + '">' + bodyHtml + '</span>' +
+          '</span>';
+      }
       continue;
     }
 
     if (tok.type === 'math') {
       var mActive = this.isInlinePillFocused(tok.start, tok.end);
       var rawMathFull = this.rawSource.slice(tok.start, tok.end);
-      var mSlotKey = 'inline-math:' + tok.start;
+      var mSlotKey = this.nextSlotKey('inline-math');
       var mathState = this.renderMathSnippetState('$' + tok.mathSrc + '$', tok.mathSrc, scope, false, mSlotKey, tok.start);
       if (mActive) {
         out +=
@@ -1739,16 +2066,20 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
     if (tok.type === 'styled-span') {
       var stOwnerId = 'own-' + (++this.ownerSeq);
       var spanCls = tok.styleKind === 'bold' ? 't-bold' : (tok.styleKind === 'italic' ? 't-italic' : 't-code');
+      var spanFocused = this.isRangeFocused(tok.start, tok.end, true);
       var innerSpanHtml = this.renderInlineNodes(tok.children, scope);
       if (!innerSpanHtml) {
         innerSpanHtml = '<span class="t-run" data-seg-start="' + tok.innerStart + '" data-seg-end="' + tok.innerEnd + '" data-seg-kind="run"></span>';
       }
-      var closeSpanHtml = !tok.healed
+      var openSpanHtml = spanFocused
+        ? '<span class="subtle-bracket" data-seg-start="' + tok.start + '" data-seg-end="' + tok.innerStart + '" data-seg-kind="bracket-open">' + escapeHtml(tok.delim) + '</span>'
+        : '';
+      var closeSpanHtml = (spanFocused && !tok.healed)
         ? '<span class="subtle-bracket" data-seg-start="' + tok.innerEnd + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-close">' + escapeHtml(tok.delim) + '</span>'
         : '';
       out +=
         '<span class="owner-scope ' + spanCls + '" data-owner-id="' + stOwnerId + '">' +
-          '<span class="subtle-bracket" data-seg-start="' + tok.start + '" data-seg-end="' + tok.innerStart + '" data-seg-kind="bracket-open">' + escapeHtml(tok.delim) + '</span>' +
+          openSpanHtml +
           innerSpanHtml +
           closeSpanHtml +
         '</span>';
@@ -1770,19 +2101,164 @@ TypstWYSIWYGEditor.prototype.applyOwnerHoverClass = function(ownerId, isHovered)
   }
 };
 
+TypstWYSIWYGEditor.prototype.hideLspHoverTooltip = function() {
+  clearTimeout(this._lspHoverTimer);
+  clearTimeout(this._lspHoverHideTimer);
+  this._lspHoverOffset = null;
+  var tip = document.getElementById('lspHoverTooltip');
+  if (tip) tip.classList.remove('open');
+};
+
+TypstWYSIWYGEditor.prototype.resolveHoverOffsetFromEvent = function(e, chipTarget) {
+  var segEl = e.target && e.target.closest ? e.target.closest('[data-seg-start]') : null;
+  if (segEl && chipTarget.contains(segEl)) {
+    var segStart = parseInt(segEl.getAttribute('data-seg-start'), 10);
+    var segEnd = parseInt(segEl.getAttribute('data-seg-end'), 10);
+    var kind = segEl.getAttribute('data-seg-kind') || '';
+    if (kind === 'pill') {
+      var focusOff = parseInt(segEl.getAttribute('data-focus-offset'), 10);
+      if (!isNaN(focusOff)) return focusOff;
+      return isNaN(segStart) ? null : Math.min(this.rawSource.length, segStart + 1);
+    }
+    if (!isNaN(segStart) && segEl.firstChild && segEl.firstChild.nodeType === 3) {
+      var localChar = 0;
+      try {
+        if (document.caretPositionFromPoint) {
+          var cp = document.caretPositionFromPoint(e.clientX, e.clientY);
+          if (cp && cp.offsetNode === segEl.firstChild) localChar = cp.offset;
+        } else if (document.caretRangeFromPoint) {
+          var cr = document.caretRangeFromPoint(e.clientX, e.clientY);
+          if (cr && cr.startContainer === segEl.firstChild) localChar = cr.startOffset;
+        }
+      } catch (_) {}
+      var maxLen = segEl.firstChild.nodeValue ? segEl.firstChild.nodeValue.length : 0;
+      localChar = Math.max(0, Math.min(maxLen, localChar));
+      return Math.max(0, Math.min(this.rawSource.length, segStart + localChar));
+    }
+    if (!isNaN(segStart)) {
+      return isNaN(segEnd) ? segStart : Math.min(segEnd, segStart + 1);
+    }
+  }
+  var fallbackOff = parseInt(chipTarget.getAttribute('data-focus-offset') || chipTarget.getAttribute('data-seg-start') || '', 10);
+  return isNaN(fallbackOff) ? null : Math.max(0, Math.min(this.rawSource.length, fallbackOff));
+};
+
+TypstWYSIWYGEditor.prototype.showLspHoverAt = async function(offset, anchorRect) {
+  var tip = document.getElementById('lspHoverTooltip');
+  if (!tip) return;
+  var seq = ++this._lspHoverSeq;
+  var raw = this.rawSource;
+  var file = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+  var scope = this.lastCompile ? this.lastCompile.scope : null;
+
+  var hoverHtml = '';
+  var lsp = getTinymistLsp();
+  if (lsp && lsp.isReady()) {
+    try {
+      var uri = fileUriFor(file);
+      await lsp.syncDocument(uri, raw);
+      var hoverRes = await lsp.requestInternal('textDocument/hover', {
+        textDocument: { uri: uri },
+        position: offsetToPosition(raw, offset),
+      });
+      if (seq !== this._lspHoverSeq) return;
+      if (hoverRes && hoverRes.contents) {
+        var rawContents = hoverRes.contents;
+        var md = '';
+        if (typeof rawContents === 'string') md = rawContents;
+        else if (typeof rawContents.value === 'string') md = rawContents.value;
+        else if (Array.isArray(rawContents)) {
+          md = rawContents.map(function(part) {
+            return typeof part === 'string' ? part : (part && part.value ? part.value : '');
+          }).filter(Boolean).join('\n\n');
+        }
+        if (md.trim()) {
+          hoverHtml = renderTypstMarkdownHtml(md, scope);
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (seq !== this._lspHoverSeq) return;
+
+  var completions = TypstCompletionEngine.getCompletions(raw, offset, scope, file, true, false) || [];
+  if (completions.length === 0 && lsp && lsp.isReady()) {
+    try {
+      var ctx = TypstCompletionEngine.detectContext(raw, offset);
+      if (ctx) {
+        var fetched = await TypstCompletionEngine._fetchTinymistCompletion(raw, offset, ctx, file, true);
+        if (seq !== this._lspHoverSeq) return;
+        completions = (fetched && fetched.items) || [];
+      }
+    } catch (_) {}
+  }
+
+  var compHtml = '';
+  if (completions.length > 0) {
+    var top = completions.slice(0, 6);
+    compHtml += '<div class="lsp-hover-comp-title">LSP Completions</div><div class="lsp-hover-comp-list">';
+    for (var i = 0; i < top.length; i++) {
+      var it = top[i];
+      compHtml +=
+        '<div class="lsp-hover-comp-row">' +
+          '<span class="lsp-hover-comp-left">' +
+            '<span class="lsp-kind">' + escapeHtml(it.kind || 'fn') + '</span>' +
+            '<span>' + escapeHtml(it.label) + '</span>' +
+          '</span>' +
+          (it.detail ? '<span class="lsp-hover-comp-detail">' + escapeHtml(it.detail) + '</span>' : '') +
+        '</div>';
+    }
+    compHtml += '</div>';
+  }
+
+  if (!hoverHtml && !compHtml) {
+    tip.classList.remove('open');
+    return;
+  }
+
+  tip.innerHTML = hoverHtml + (hoverHtml && compHtml ? '<div style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border-subtle);">' + compHtml + '</div>' : compHtml);
+  tip.classList.add('open');
+
+  var margin = 8;
+  var tipRect = tip.getBoundingClientRect();
+  var w = tipRect.width || 300;
+  var h = tipRect.height || 140;
+  var left = Math.max(margin, Math.min(window.innerWidth - w - margin, anchorRect.left));
+  var topPos = (anchorRect.bottom + 6 + h <= window.innerHeight - margin)
+    ? (anchorRect.bottom + 6)
+    : Math.max(margin, anchorRect.top - 6 - h);
+  tip.style.left = Math.round(left) + 'px';
+  tip.style.top = Math.round(topPos) + 'px';
+};
+
 TypstWYSIWYGEditor.prototype.setupHoverDelegation = function() {
   var self = this;
   var errTip = document.getElementById('errHoverTooltip');
+  var lspTip = document.getElementById('lspHoverTooltip');
+  this._lspHoverSeq = 0;
+
+  if (lspTip) {
+    lspTip.addEventListener('mouseenter', function() {
+      clearTimeout(self._lspHoverHideTimer);
+    });
+    lspTip.addEventListener('mouseleave', function() {
+      self.hideLspHoverTooltip();
+    });
+  }
+
+  document.addEventListener('keydown', function(e) {
+    if (e.key === 'Escape') self.hideLspHoverTooltip();
+  });
 
   this.contentEl.addEventListener('mouseover', function(e) {
     var errBadge = e.target.closest ? e.target.closest('.typ-render-err-badge') : null;
     if (errBadge && errTip) {
+      self.hideLspHoverTooltip();
       var msg = errBadge.getAttribute('data-err-msg') || 'Render error';
       var hint = errBadge.getAttribute('data-err-hint') || '';
-      var line = parseInt(errBadge.getAttribute('data-err-line') || '0', 10);
       var br = errBadge.getBoundingClientRect();
       errTip.innerHTML =
-        '<div class="err-tip-title">Typst Error' + (line >= 0 ? (' · Ln ' + (line + 1)) : '') + '</div>' +
+        '<div class="err-tip-title">Typst Error</div>' +
         '<div class="err-tip-msg">' + escapeHtml(msg) + '</div>' +
         (hint ? '<div class="err-tip-hint">' + escapeHtml(hint) + '</div>' : '') +
         '<div class="err-tip-action">Click to jump to location</div>';
@@ -1791,6 +2267,32 @@ TypstWYSIWYGEditor.prototype.setupHoverDelegation = function() {
       errTip.classList.add('open');
     } else if (errTip) {
       errTip.classList.remove('open');
+    }
+
+    var chipHoverEl = (!errBadge && e.target.closest)
+      ? e.target.closest('.src-expanded, .code-chip:not(.comment-chip):not(.typ-label-chip), .code-group-box:not(.focused), .var-substituted')
+      : null;
+    if (chipHoverEl && !(e.target.closest && e.target.closest('.cm-editor'))) {
+      clearTimeout(self._lspHoverHideTimer);
+      var hoverOffset = self.resolveHoverOffsetFromEvent(e, chipHoverEl);
+      if (hoverOffset !== null && hoverOffset !== self._lspHoverOffset) {
+        self._lspHoverOffset = hoverOffset;
+        var rectEl = (e.target.closest && e.target.closest('[data-seg-start]')) || chipHoverEl;
+        var anchorRect = rectEl.getBoundingClientRect();
+        clearTimeout(self._lspHoverTimer);
+        self._lspHoverTimer = setTimeout(function() {
+          self.showLspHoverAt(hoverOffset, anchorRect);
+        }, 160);
+      }
+    } else if (lspTip && lspTip.classList.contains('open')) {
+      clearTimeout(self._lspHoverTimer);
+      clearTimeout(self._lspHoverHideTimer);
+      self._lspHoverHideTimer = setTimeout(function() {
+        self.hideLspHoverTooltip();
+      }, 140);
+    } else {
+      clearTimeout(self._lspHoverTimer);
+      self._lspHoverOffset = null;
     }
 
     var scopeEl = e.target.closest ? e.target.closest('.owner-scope') : null;
@@ -1804,6 +2306,12 @@ TypstWYSIWYGEditor.prototype.setupHoverDelegation = function() {
 
   this.contentEl.addEventListener('mouseleave', function() {
     if (errTip) errTip.classList.remove('open');
+    clearTimeout(self._lspHoverTimer);
+    if (lspTip && lspTip.classList.contains('open')) {
+      self._lspHoverHideTimer = setTimeout(function() {
+        self.hideLspHoverTooltip();
+      }, 160);
+    }
     if (self.hoveredOwnerId) {
       self.applyOwnerHoverClass(self.hoveredOwnerId, false);
       self.hoveredOwnerId = null;

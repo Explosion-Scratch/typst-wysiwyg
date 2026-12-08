@@ -52,6 +52,7 @@ function initSegmentedSwitch(root, buttonSelector, prefix, indicatorSelector) {
     selectedButton = nextSelectedButton;
     hoveredButton = null;
     moveIndicatorTo(selectedButton);
+    requestAnimationFrame(() => moveIndicatorTo(selectedButton));
   });
   buttons.forEach((button) => {
     selectionObserver.observe(button, {

@@ -33,7 +33,7 @@ for _ in $(seq 1 100); do
 done
 
 OPEN_URL="$(sed -n 's/^Open: //p' "$TMP/server.log" | head -n1)"
-TOKEN="$(sed -n 's/^API token: //p' "$TMP/server.log" | head -n1)"
+TOKEN="$(printf '%s' "$OPEN_URL" | sed -n 's/.*[?&]token=\([^&]*\).*/\1/p')"
 BASE_URL="${OPEN_URL%%/\?token=*}"
 [[ -n "$OPEN_URL" && -n "$TOKEN" && -n "$BASE_URL" ]]
 

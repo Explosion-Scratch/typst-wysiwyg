@@ -18,50 +18,146 @@ export function extractPreambleLines(rawSource, snippetCode, mode) {
   return finishPreamble(statements, snippetCode, mode);
 }
 
+// Collect statements that sit at the document's top level. Lines nested in a
+// content block (e.g. `#set text(fill: gray)` inside `#align(left)[...]`) are
+// scoped to that block in Typst, so treating them as global leaked their
+// styles into every snippet preview.
 function scanPreambleStatements(rawSource) {
   var statements = [];
-  var i = 0;
   var len = rawSource.length;
+  // Each frame is 'm' (markup inside [...]) or 'c' (code inside (...) / {...}),
+  // with `expr` set when the frame belongs to a `#expr` call chain.
+  var stack = [];
+  var exprTail = false; // markup only: just after `#ident`, `)` or `]` of an expression
+  var lineStart = true;
+  var i = 0;
+
+  var isIdent = function(ch) { return /[A-Za-z0-9_.-]/.test(ch); };
+
   while (i < len) {
-    var nl = rawSource.indexOf('\n', i);
-    var lineEnd = nl === -1 ? len : nl;
-    var line = rawSource.slice(i, lineEnd);
-    var trimmed = line.trim();
-    if (/^#(?:let|import|set|show)(?=\s|\()/.test(trimmed)) {
-      var dp = 0;
-      var db = 0;
-      var dbr = 0;
-      var inQ = null;
-      var k = i;
-      while (k < len) {
-        var ch = rawSource[k];
-        if (inQ) {
-          if (ch === '\\') { k += 2; continue; }
-          if (ch === inQ) inQ = null;
-        } else {
-          if (ch === '/' && rawSource[k + 1] === '/') {
-            var cnl = rawSource.indexOf('\n', k + 2);
-            k = cnl === -1 ? len : cnl;
-            continue;
-          }
-          if (ch === '"' || ch === "'") inQ = ch;
-          else if (ch === '(') dp++;
-          else if (ch === ')') dp = Math.max(0, dp - 1);
-          else if (ch === '[') db++;
-          else if (ch === ']') db = Math.max(0, db - 1);
-          else if (ch === '{') dbr++;
-          else if (ch === '}') dbr = Math.max(0, dbr - 1);
-          else if (ch === '\n' && dp === 0 && db === 0 && dbr === 0) break;
-        }
-        k++;
+    var ch = rawSource[i];
+    var top = stack.length ? stack[stack.length - 1] : null;
+    var inCode = top && top.kind === 'c';
+
+    if (lineStart && !stack.length) {
+      var lineEndIdx = rawSource.indexOf('\n', i);
+      var lineEnd = lineEndIdx === -1 ? len : lineEndIdx;
+      var ws = i;
+      while (ws < lineEnd && (rawSource[ws] === ' ' || rawSource[ws] === '\t')) ws++;
+      if (/^#(?:let|import|set|show)(?=\s|\()/.test(rawSource.slice(ws, Math.min(lineEnd, ws + 8)))) {
+        var stmtEnd = scanStatementEnd(rawSource, ws);
+        statements.push(rawSource.slice(ws, stmtEnd).trim());
+        i = stmtEnd + 1;
+        lineStart = true;
+        exprTail = false;
+        continue;
       }
-      statements.push(rawSource.slice(i, k).trim());
-      i = k + 1;
-    } else {
-      i = lineEnd + 1;
     }
+    lineStart = false;
+
+    if (ch === '\n') { lineStart = true; exprTail = false; i++; continue; }
+    if (ch === '\\') { i += 2; exprTail = false; continue; }
+    if (ch === '/' && rawSource[i + 1] === '/' && (inCode || rawSource[i - 1] !== ':')) {
+      var cnl = rawSource.indexOf('\n', i);
+      i = cnl === -1 ? len : cnl;
+      continue;
+    }
+    if (ch === '/' && rawSource[i + 1] === '*') {
+      var cend = rawSource.indexOf('*/', i + 2);
+      i = cend === -1 ? len : cend + 2;
+      continue;
+    }
+    if (ch === '`') {
+      var fence = rawSource.startsWith('```', i) ? '```' : '`';
+      var rend = rawSource.indexOf(fence, i + fence.length);
+      i = rend === -1 ? len : rend + fence.length;
+      exprTail = false;
+      continue;
+    }
+
+    if (inCode) {
+      if (ch === '"') {
+        var k = i + 1;
+        while (k < len && rawSource[k] !== '"') k += rawSource[k] === '\\' ? 2 : 1;
+        i = k + 1;
+        continue;
+      }
+      if (ch === '(' || ch === '{') stack.push({ kind: 'c', expr: false });
+      else if (ch === '[') stack.push({ kind: 'm', expr: false });
+      else if (ch === ')' || ch === '}') {
+        var popped = stack.pop();
+        if (!stack.length || stack[stack.length - 1].kind === 'm') exprTail = Boolean(popped && popped.expr);
+      }
+      i++;
+      continue;
+    }
+
+    // Markup (top level or inside [...]).
+    if (ch === '$') {
+      var m = i + 1;
+      while (m < len && rawSource[m] !== '$') m += rawSource[m] === '\\' ? 2 : 1;
+      i = m + 1;
+      exprTail = false;
+      continue;
+    }
+    if (ch === '#') {
+      var j = i + 1;
+      if (rawSource[j] === '(' || rawSource[j] === '{') {
+        stack.push({ kind: 'c', expr: true });
+        i = j + 1;
+        continue;
+      }
+      while (j < len && isIdent(rawSource[j])) j++;
+      exprTail = j > i + 1;
+      i = j;
+      continue;
+    }
+    if (ch === '(' && exprTail) { stack.push({ kind: 'c', expr: true }); i++; continue; }
+    if (ch === '{' && exprTail) { stack.push({ kind: 'c', expr: true }); i++; continue; }
+    if (ch === '[') { stack.push({ kind: 'm', expr: exprTail }); exprTail = false; i++; continue; }
+    if (ch === ']') {
+      if (top && top.kind === 'm') { stack.pop(); exprTail = top.expr; }
+      i++;
+      continue;
+    }
+    exprTail = false;
+    i++;
   }
   return statements;
+}
+
+// End index (exclusive of the trailing newline) of a statement starting at
+// `start`: the first newline outside any brackets, strings or comments.
+function scanStatementEnd(rawSource, start) {
+  var len = rawSource.length;
+  var dp = 0;
+  var db = 0;
+  var dbr = 0;
+  var inQ = null;
+  var k = start;
+  while (k < len) {
+    var ch = rawSource[k];
+    if (inQ) {
+      if (ch === '\\') { k += 2; continue; }
+      if (ch === inQ) inQ = null;
+    } else {
+      if (ch === '/' && rawSource[k + 1] === '/') {
+        var cnl = rawSource.indexOf('\n', k + 2);
+        k = cnl === -1 ? len : cnl;
+        continue;
+      }
+      if (ch === '"' || ch === "'") inQ = ch;
+      else if (ch === '(') dp++;
+      else if (ch === ')') dp = Math.max(0, dp - 1);
+      else if (ch === '[') db++;
+      else if (ch === ']') db = Math.max(0, db - 1);
+      else if (ch === '{') dbr++;
+      else if (ch === '}') dbr = Math.max(0, dbr - 1);
+      else if (ch === '\n' && dp === 0 && db === 0 && dbr === 0) break;
+    }
+    k++;
+  }
+  return k;
 }
 
 function finishPreamble(statements, snippetCode, mode) {

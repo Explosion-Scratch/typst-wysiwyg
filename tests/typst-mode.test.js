@@ -58,3 +58,21 @@ test('extractPreambleLines result is stable across cached calls', () => {
   assert.ok(!a.includes('#set page'));
   assert.ok(a.includes('#let x = 1'));
 });
+
+test('extractPreambleLines skips statements nested in content blocks', () => {
+  const src = [
+    '#set text(size: 12pt)',
+    '#align(left)[',
+    '  #set text(fill: luma(100))',
+    '  Author (with "quotes" and a // url-free comment',
+    ']',
+    '#box[#let inner = 1]',
+    'Prose with (unbalanced paren and https://example.com link.',
+    '#let after = 2',
+  ].join('\n');
+  const pre = extractPreambleLines(src, '#align(center)[x]', 'block-typst');
+  assert.ok(pre.includes('#set text(size: 12pt)'));
+  assert.ok(pre.includes('#let after = 2'));
+  assert.ok(!pre.includes('luma(100)'));
+  assert.ok(!pre.includes('#let inner'));
+});

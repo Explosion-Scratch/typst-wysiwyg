@@ -949,12 +949,15 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       var dpStart = parseInt(directPillEl.getAttribute('data-seg-start'), 10);
       var dpEnd = parseInt(directPillEl.getAttribute('data-seg-end'), 10);
       clickedOffset = self.cursorEngine.mapClickInsidePillToSource(directPillEl, dpStart, dpEnd, e.clientX, e.clientY, self.rawSource);
-      self._lastExpandedPillClick = { time: performance.now(), offset: clickedOffset, x: e.clientX, y: e.clientY };
+      if (e.detail === 1) self._lastExpandedPillClick = { time: performance.now(), offset: clickedOffset, x: e.clientX, y: e.clientY };
     } else {
       clickedOffset = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY);
     }
+    // A double/triple click's later presses reuse the first press's source
+    // offset: the first press may have collapsed an inline code editor and
+    // shifted the layout, so re-hit-testing would land on the wrong text.
     if (
-      e.detail === 2 &&
+      e.detail >= 2 &&
       self._lastExpandedPillClick &&
       (performance.now() - self._lastExpandedPillClick.time < EditorConfig.hitTest.pillClickMergeWindowMs)
     ) {
@@ -1056,6 +1059,10 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
 
     if (self._activeInlineCm && clickedOffset === self._activeInlineCm.end) {
       self._dismissedBlockAt = self._activeInlineCm.end;
+    }
+
+    if (e.detail === 1 && !e.shiftKey && !e.metaKey && !e.ctrlKey) {
+      self._lastExpandedPillClick = { time: performance.now(), offset: clickedOffset, x: e.clientX, y: e.clientY };
     }
 
     self.mouseDownClientX = e.clientX;

@@ -58,7 +58,7 @@ TypstWYSIWYGEditor.prototype.promptNewEntryModal = function(kind) {
   var input = document.getElementById('newFileNameInput');
   if (!modal || !input) return;
   var isFolder = kind === 'folder';
-  document.getElementById('newFileModalTitle').textContent = isFolder ? 'New Folder' : 'New File';
+  document.getElementById('newFileModalTitle').textContent = isFolder ? 'New folder' : 'New file';
   document.getElementById('newFileModalHint').textContent = isFolder
     ? 'Use / to create nested folders.'
     : 'Use / to create the folder path, for example chapters/01/intro.typ.';
@@ -158,7 +158,7 @@ TypstWYSIWYGEditor.prototype.renameWorkspaceFile = async function(oldName) {
       });
       TypstVFS.activeFile = renamed;
       var labelEl = document.getElementById('activeFileNameLabel');
-      if (labelEl) labelEl.textContent = '/ ' + renamed;
+      if (labelEl) labelEl.textContent = renamed;
       if (this._sourceCm) {
         this._sourceCm.destroy();
         this._sourceCm = null;
@@ -195,7 +195,7 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   }
   TypstVFS.activeFile = fObj.name;
   var labelEl = document.getElementById('activeFileNameLabel');
-  if (labelEl) labelEl.textContent = '/ ' + fObj.name;
+  if (labelEl) labelEl.textContent = fObj.name;
   this.rawSource = fObj.content;
   this.cursors = [{ anchor: 0, head: 0, preferredX: null }];
   this.undoStack = [];
@@ -314,11 +314,11 @@ TypstWYSIWYGEditor.prototype.updateThumbSelectionUi = function() {
   var selCount = this.selectedThumbPages.size;
   if (selCount > 1) {
     var barHtml =
-      '<span>' + selCount + ' pages selected</span>' +
+      '<span class="thumbs-export-count">' + selCount + ' pages selected</span>' +
       '<div class="thumbs-export-actions">' +
         '<button type="button" class="side-btn thumbs-export-btn" data-export-selected="pdf" title="Export selected pages as PDF">PDF</button>' +
         '<button type="button" class="side-btn thumbs-export-btn" data-export-selected="svg" title="Export selected pages as SVG">SVG</button>' +
-        '<button type="button" class="side-btn thumbs-export-btn" data-export-selected="clear" title="Clear page selection">✕</button>' +
+        '<button type="button" class="side-btn thumbs-export-btn" data-export-selected="clear" title="Clear selection" aria-label="Clear selection">' + icon('close') + '</button>' +
       '</div>';
     if (!existingBar) {
       var bar = document.createElement('div');
@@ -382,13 +382,13 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
       if (pageSvgs.length > 0) {
         for (var p = 0; p < pageSvgs.length; p++) {
           tHtml +=
-            '<div class="thumb-card" data-thumb-page="' + p + '" title="Click to jump · ⌘+Click / ⇧+Click to select multiple">' +
+            '<div class="thumb-card" data-thumb-page="' + p + '" title="Click to go to page ' + (p + 1) + '. ⌘-click or ⇧-click to select several.">' +
               '<div class="thumb-preview">' + pageSvgs[p] + '</div>' +
-              '<div class="thumb-label">Page ' + (p + 1) + '</div>' +
+              '<div class="thumb-label">' + (p + 1) + '</div>' +
             '</div>';
         }
       } else {
-        tHtml = '<div style="font-size:11px;color:var(--text-faint);padding:6px;">Compiling Typst SVG preview…</div>';
+        tHtml = '<div class="side-empty">' + icon('pages', 'side-empty-icon') + '<span>Rendering pages…</span></div>';
       }
       thumbsPane.innerHTML = tHtml;
     }
@@ -398,38 +398,31 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
   // 2. Document outline and quick file switch (only when Outline pane is active)
   var outlinePane = document.getElementById('sidePane-outline');
   if (outlinePane && outlinePane.classList.contains('active') && this.lastCompile) {
-    var fKeys = Object.keys(TypstVFS.files).filter(function(k) { return TypstVFS.files[k].kind === 'text'; });
     var items = this.lastCompile.outline || [];
-    var outlineStructSig = fKeys.join('|') + '|' + items.map(function(it) {
+    var outlineStructSig = items.map(function(it) {
       return it.kind + ':' + (it.level || 0);
     }).join('|');
     if (this._outlineStructSig !== outlineStructSig) {
       this._outlineStructSig = outlineStructSig;
-      var oHtml = '<div class="side-section-header"><span>Documents</span></div><div class="outline-files-strip">';
-      for (var fk = 0; fk < fKeys.length; fk++) {
-        var fnKey = fKeys[fk];
-        oHtml += '<button type="button" class="outline-file-pill' + (fnKey === TypstVFS.activeFile ? ' active' : '') + '" data-vfs-switch="' + escapeHtml(fnKey) + '">' +
-          icon('file') + '<span>' + escapeHtml(fnKey) + '</span></button>';
-      }
-      oHtml += '</div><div class="side-section-header outline-structure-title"><span>Structure</span></div>';
+      var oHtml = '';
       if (items.length === 0) {
-        oHtml += '<div class="side-empty">No headings or blocks</div>';
+        oHtml += '<div class="side-empty">' + icon('outline', 'side-empty-icon') +
+          '<span>Headings, figures and tables appear here as you add them.</span></div>';
       } else {
+        oHtml += '<nav class="outline-list" aria-label="Document outline">';
         for (var i = 0; i < items.length; i++) {
           var it = items[i];
-          var cls = it.kind === 'heading' ? ('outline-lvl-' + Math.min(3, it.level || 1)) : ('outline-kind-' + it.kind);
-          var badge = it.kind === 'heading' ? ('H' + it.level) : it.kind.slice(0, 3).toUpperCase();
-          oHtml += '<button type="button" class="outline-item outline-entering ' + cls + '" data-outline-offset="' + it.offset + '" style="--outline-index:' + Math.min(i, 10) + '">' +
-            '<span class="outline-badge">' + badge + '</span>' +
+          var isHeading = it.kind === 'heading';
+          var cls = isHeading ? ('outline-lvl-' + Math.min(3, it.level || 1)) : ('outline-kind outline-kind-' + it.kind);
+          var kindIcon = isHeading ? '' : icon(it.kind === 'table' ? 'table' : (it.kind === 'equation' ? 'equation' : 'image'), 'outline-kind-icon');
+          oHtml += '<button type="button" class="outline-item outline-entering ' + cls + '" data-outline-offset="' + it.offset + '" style="--outline-index:' + Math.min(i, 10) + '" title="' + escapeHtml(it.title) + '">' +
+            kindIcon +
             '<span class="outline-title">' + escapeHtml(it.title) + '</span></button>';
         }
+        oHtml += '</nav>';
       }
       outlinePane.innerHTML = oHtml;
     } else {
-      var filePills = outlinePane.querySelectorAll('.outline-file-pill[data-vfs-switch]');
-      for (var fp = 0; fp < filePills.length; fp++) {
-        filePills[fp].classList.toggle('active', filePills[fp].getAttribute('data-vfs-switch') === TypstVFS.activeFile);
-      }
       var existingItems = outlinePane.querySelectorAll('.outline-item[data-outline-offset]');
       for (var ei = 0; ei < existingItems.length && ei < items.length; ei++) {
         var curEl = existingItems[ei];
@@ -472,7 +465,7 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
     if (this._errorsSignature !== errSignature) {
       this._errorsSignature = errSignature;
       if (allDiags.length === 0) {
-        errHost.innerHTML = '<div class="side-empty-ok">' + icon('check') + 'No errors or warnings</div>';
+        errHost.innerHTML = '<div class="side-empty side-empty-ok">' + icon('check', 'side-empty-icon') + '<span>No errors or warnings. Your document compiles cleanly.</span></div>';
       } else {
         errHost.innerHTML = allDiags.map(function(d) {
           var sev = d.severity === 'warning' ? 'warning' : 'error';
@@ -486,7 +479,7 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
               '<div class="err-panel-meta">' +
                 '<span class="err-sev-pill ' + sev + '">' + sevLabel + '</span>' +
                 (showFileTag ? '<span class="err-file-tag">' + escapeHtml(targetFile) + '</span>' : '') +
-                '<span class="err-jump-cue">Jump →</span>' +
+                '<span class="err-jump-cue">' + icon('chevron') + '</span>' +
               '</div>' +
             '</button>'
           );
@@ -562,7 +555,7 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
       var treeBody = renderTree(root, 0);
       fileListEl.innerHTML = treeBody
         ? ('<div class="file-active-indicator" id="fileActiveIndicator" aria-hidden="true"></div>' + treeBody)
-        : '<div class="side-empty">No files yet</div>';
+        : '<div class="side-empty">' + icon('files', 'side-empty-icon') + '<span>No files yet. Create or upload one.</span></div>';
       this.updateFileActiveIndicator(false);
     }
   }
@@ -580,25 +573,25 @@ TypstWYSIWYGEditor.prototype.renderUniversePackageList = function() {
   var searchInput = document.getElementById('pkgSearchInput');
   var query = searchInput ? searchInput.value.trim() : '';
   if (!query) {
-    pkgListEl.innerHTML = '<div class="side-empty">Search @preview/ packages</div>';
+    pkgListEl.innerHTML = '<div class="side-empty">' + icon('universe', 'side-empty-icon') + '<span>Search Typst Universe and click a package to import it.</span></div>';
     return;
   }
   var results = TypstUniverseRegistry.search(query);
   if (results.length === 0) {
-    pkgListEl.innerHTML = '<div class="side-empty">No matches</div>';
+    pkgListEl.innerHTML = '<div class="side-empty"><span>No packages match “' + escapeHtml(query) + '”.</span></div>';
     return;
   }
   var pHtml = '';
   for (var k = 0; k < results.length; k++) {
     var pkg = results[k];
     pHtml +=
-      '<div class="pkg-row" data-pkg-insert="' + escapeHtml(pkg.spec) + '" title="Click to insert #import &quot;' + escapeHtml(pkg.spec) + '&quot;">' +
-        '<div style="min-width:0;flex:1;">' +
-          '<div style="font-family:var(--font-mono);font-size:11px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(pkg.spec) + '</div>' +
-          '<div style="font-size:10.5px;color:var(--text-muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">' + escapeHtml(pkg.description) + '</div>' +
-        '</div>' +
-        '<span class="outline-badge">+ import</span>' +
-      '</div>';
+      '<button type="button" class="pkg-row" data-pkg-insert="' + escapeHtml(pkg.spec) + '" title="Add #import &quot;' + escapeHtml(pkg.spec) + '&quot; to the top of the file">' +
+        '<span class="pkg-row-text">' +
+          '<span class="pkg-row-name">' + escapeHtml(pkg.spec) + '</span>' +
+          '<span class="pkg-row-desc">' + escapeHtml(pkg.description) + '</span>' +
+        '</span>' +
+        '<span class="pkg-row-add">Import</span>' +
+      '</button>';
   }
   pkgListEl.innerHTML = pHtml;
 };
@@ -772,6 +765,10 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
   var textRules = (scope && scope.setRules && scope.setRules.text) || {};
   var isJustifyRule = Boolean(parRules.justify && (parRules.justify.value === true || parRules.justify.value === 'true'));
   var isDoubleSpace = Boolean(scope && scope.vars && scope.vars['double-space'] && scope.vars['double-space'].value === true);
+  var pageRules = (scope && scope.setRules && scope.setRules.page) || {};
+  var paperVal = pageRules.paper && pageRules.paper.value ? String(pageRules.paper.value).toLowerCase() : (pageRules.width ? 'custom' : 'a4');
+  var marginVal = pageRules.margin ? String(pageRules.margin.css || pageRules.margin.value || '').trim() : '';
+  var leadingVal = parRules.leading && parRules.leading.css ? String(parRules.leading.css) : '0.65em';
 
   var isH1 = /^\s*=\s+/.test(lineStr);
   var isH2 = /^\s*==\s+/.test(lineStr);
@@ -843,7 +840,17 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
     'rect': Boolean(rectCall),
     'codeblock': inCodeBlock,
     'justify': isJustify,
-    'double-space': isDoubleSpace,
+    'double-space': isDoubleSpace || leadingVal === '1.35em',
+    'spacing-single': !isDoubleSpace && leadingVal === '0.65em',
+    'spacing-115': leadingVal === '0.8em',
+    'spacing-15': leadingVal === '1.05em',
+    'page-a4': paperVal === 'a4',
+    'page-letter': paperVal === 'us-letter',
+    'page-a5': paperVal === 'a5',
+    'page-custom': paperVal !== 'a4' && paperVal !== 'us-letter' && paperVal !== 'a5',
+    'page-margins-narrow': marginVal === '0.5in',
+    'page-margins-normal': marginVal === '1in',
+    'page-margins-wide': marginVal === '1.25in',
     'bold': Boolean(this.isCursorInsideDelim('*', from, to)),
     'italic': Boolean(this.isCursorInsideDelim('_', from, to)),
     'code': Boolean(this.isCursorInsideDelim('`', from, to)),
@@ -1256,320 +1263,21 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   }
 
   if (action === 'page-a4' || action === 'page-letter' || action === 'page-a5') {
-    var paperName = action === 'page-a4' ? '"a4"' : (action === 'page-letter' ? '"us-letter"' : '"a5"');
-    this.pushUndo();
-    if (/#set\s+page\([^)]*paper\s*:\s*"[^"]+"/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/(#set\s+page\([^)]*paper\s*:\s*)"[^"]+"/, '$1' + paperName);
-    } else if (/#set\s+page\(/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/#set\s+page\(/, '#set page(paper: ' + paperName + ', ');
-    } else {
-      this.rawSource = '#set page(paper: ' + paperName + ')\n' + this.rawSource;
-    }
-    this.render();
-    showToast('Paper: ' + paperName.replace(/"/g, '').toUpperCase());
+    var paperName = action === 'page-a4' ? 'a4' : (action === 'page-letter' ? 'us-letter' : 'a5');
+    this._setPageArgs({ paper: '"' + paperName + '"', width: null, height: null });
+    showToast('Page size: ' + (paperName === 'us-letter' ? 'US Letter' : paperName.toUpperCase()));
+    return;
+  }
+
+  if (action === 'page-custom') {
+    this.promptCustomPageSize();
     return;
   }
 
   if (action === 'page-margins-normal' || action === 'page-margins-narrow' || action === 'page-margins-wide') {
-    var marginVal = action === 'page-margins-narrow' ? '0.5in' : (action === 'page-margins-wide' ? '1.25in' : '1in');
-    this.pushUndo();
-    if (/#set\s+page\([^)]*margin\s*:/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/(#set\s+page\([^)]*margin\s*:\s*)[^,)]+/, '$1' + marginVal);
-    } else if (/#set\s+page\(/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/#set\s+page\(/, '#set page(margin: ' + marginVal + ', ');
-    } else {
-      this.rawSource = '#set page(margin: ' + marginVal + ')\n' + this.rawSource;
-    }
-    this.render();
-    showToast('Margins: ' + marginVal);
-    return;
-  }
-
-  if (action === 'set-font-size' && extraVal) {
-    this.pushUndo();
-    var existingTextCall = this.findEnclosingFuncCall('text', from);
-    if (existingTextCall && existingTextCall.hasBody) {
-      var oldArgs = existingTextCall.hasArgs ? existingTextCall.argsStr : '';
-      var newArgs;
-      if (/\bsize\s*:/.test(oldArgs)) {
-        newArgs = oldArgs.replace(/(\bsize\s*:\s*)[^,)]+/, '$1' + extraVal);
-      } else {
-        newArgs = oldArgs.trim() ? ('size: ' + extraVal + ', ' + oldArgs) : ('size: ' + extraVal);
-      }
-      var updatedCall = '#text(' + newArgs + ')' + this.rawSource.slice(existingTextCall.bodyStart - 1, existingTextCall.end);
-      this.rawSource = this.rawSource.slice(0, existingTextCall.start) + updatedCall + this.rawSource.slice(existingTextCall.end);
-      var newBodyOff = existingTextCall.start + ('#text(' + newArgs + ')[').length;
-      this.cursors = [{ anchor: newBodyOff, head: newBodyOff + (existingTextCall.bodyEnd - existingTextCall.bodyStart), preferredX: null }];
-      this.render();
-      return;
-    }
-    var targetTxt = selText;
-    var wrapStart = from;
-    var wrapEnd = to;
-    if (from === to) {
-      var fsWord = this.getWordBoundsAt(from);
-      if (fsWord.end > fsWord.start) {
-        wrapStart = fsWord.start;
-        wrapEnd = fsWord.end;
-        targetTxt = this.rawSource.slice(wrapStart, wrapEnd);
-      } else {
-        targetTxt = 'text';
-      }
-    }
-    var textWrap = '#text(size: ' + extraVal + ')[' + targetTxt + ']';
-    this.rawSource = this.rawSource.slice(0, wrapStart) + textWrap + this.rawSource.slice(wrapEnd);
-    var fsStart = wrapStart + ('#text(size: ' + extraVal + ')[').length;
-    this.cursors = [{ anchor: fsStart, head: fsStart + targetTxt.length, preferredX: null }];
-    this.render();
-    return;
-  }
-
-  if (action === 'text-color' || action === 'highlight-color') {
-    var colorPicker = document.getElementById('colorPickerInput');
-    if (colorPicker) {
-      var fnNameColor = action === 'text-color' ? 'text' : 'highlight';
-      var activeColorCall = this.findEnclosingFuncCall(fnNameColor, from);
-      var existingHexMatch = activeColorCall && activeColorCall.argsStr ? activeColorCall.argsStr.match(/#([0-9a-fA-F]{6})/) : null;
-      colorPicker.value = existingHexMatch ? ('#' + existingHexMatch[1]) : (action === 'text-color' ? '#1d4ed8' : '#fef08a');
-      colorPicker.onchange = function() {
-        var hex = colorPicker.value;
-        self.pushUndo();
-        if (activeColorCall && activeColorCall.hasBody) {
-          var argsOld = activeColorCall.hasArgs ? activeColorCall.argsStr : '';
-          var argsNew = /\bfill\s*:/.test(argsOld)
-            ? argsOld.replace(/(\bfill\s*:\s*)(?:rgb\([^)]*\)|#[0-9a-fA-F]+|[a-zA-Z_-]+)/, '$1rgb("' + hex + '")')
-            : (argsOld.trim() ? ('fill: rgb("' + hex + '"), ' + argsOld) : ('fill: rgb("' + hex + '")'));
-          var bodySlice = self.rawSource.slice(activeColorCall.bodyStart - 1, activeColorCall.end);
-          var repCall = '#' + fnNameColor + '(' + argsNew + ')' + bodySlice;
-          self.rawSource = self.rawSource.slice(0, activeColorCall.start) + repCall + self.rawSource.slice(activeColorCall.end);
-          var bOff = activeColorCall.start + ('#' + fnNameColor + '(' + argsNew + ')[').length;
-          self.cursors = [{ anchor: bOff, head: bOff + (activeColorCall.bodyEnd - activeColorCall.bodyStart), preferredX: null }];
-          self.render();
-          return;
-        }
-        var inner = selText;
-        var cFrom = from;
-        var cTo = to;
-        if (cFrom === cTo) {
-          var cw = self.getWordBoundsAt(cFrom);
-          if (cw.end > cw.start) {
-            cFrom = cw.start;
-            cTo = cw.end;
-            inner = self.rawSource.slice(cFrom, cTo);
-          } else {
-            inner = 'text';
-          }
-        }
-        var snippet = '#' + fnNameColor + '(fill: rgb("' + hex + '"))[' + inner + ']';
-        self.rawSource = self.rawSource.slice(0, cFrom) + snippet + self.rawSource.slice(cTo);
-        var sOff = cFrom + snippet.indexOf('[') + 1;
-        self.cursors = [{ anchor: sOff, head: sOff + inner.length, preferredX: null }];
-        self.render();
-      };
-      colorPicker.click();
-    }
-    return;
-  }
-
-  if (action === 'bold' || action === 'italic' || action === 'code') {
-    var delim = action === 'bold' ? '*' : (action === 'italic' ? '_' : '`');
-    var existingDelim = this.isCursorInsideDelim(delim, from, to);
-    if (existingDelim) {
-      this.pushUndo();
-      var innerTxt = this.rawSource.slice(existingDelim.open + 1, existingDelim.close);
-      this.rawSource = this.rawSource.slice(0, existingDelim.open) + innerTxt + this.rawSource.slice(existingDelim.close + 1);
-      if (from === to) {
-        var newPos = Math.max(existingDelim.open, from - 1);
-        this.cursors = [{ anchor: newPos, head: newPos, preferredX: null }];
-      } else {
-        this.cursors = [{ anchor: existingDelim.open, head: existingDelim.open + innerTxt.length, preferredX: null }];
-      }
-      this.render();
-      return;
-    }
-    if (from === to) {
-      this.pushUndo();
-      var wBounds = this.getWordBoundsAt(from);
-      if (wBounds.end > wBounds.start) {
-        var wText = this.rawSource.slice(wBounds.start, wBounds.end);
-        this.rawSource = this.rawSource.slice(0, wBounds.start) + delim + wText + delim + this.rawSource.slice(wBounds.end);
-        this.cursors = [{ anchor: from + 1, head: from + 1, preferredX: null }];
-      } else {
-        this.rawSource = this.rawSource.slice(0, from) + delim + delim + this.rawSource.slice(from);
-        this.cursors = [{ anchor: from + 1, head: from + 1, preferredX: null }];
-      }
-      this.render();
-      return;
-    }
-    this.pushUndo();
-    this.rawSource = this.rawSource.slice(0, from) + delim + selText + delim + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 1, head: from + 1 + selText.length, preferredX: null }];
-    this.render();
-    return;
-  }
-
-  if (action === 'underline') {
-    this._toggleSimpleInlineFunc('underline', EditorDefaults.snippets.underline);
-    return;
-  }
-  if (action === 'strike') {
-    this._toggleSimpleInlineFunc('strike', EditorDefaults.snippets.strike);
-    return;
-  }
-  if (action === 'highlight') {
-    this._toggleSimpleInlineFunc('highlight', EditorDefaults.snippets.highlight);
-    return;
-  }
-  if (action === 'superscript') {
-    this._toggleSimpleInlineFunc('super', EditorDefaults.snippets.superscript);
-    return;
-  }
-  if (action === 'subscript') {
-    this._toggleSimpleInlineFunc('sub', EditorDefaults.snippets.subscript);
-    return;
-  }
-  if (action === 'smallcaps') {
-    this._toggleSimpleInlineFunc('smallcaps', EditorDefaults.snippets.smallcaps);
-    return;
-  }
-  if (action === 'footnote') {
-    this._toggleSimpleInlineFunc('footnote', EditorDefaults.snippets.footnote);
-    return;
-  }
-  if (action === 'link') {
-    this.pushUndo();
-    var linkCode = '#link("https://")[' + (selText || 'link text') + ']';
-    this.rawSource = this.rawSource.slice(0, from) + linkCode + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 15, head: from + 15, preferredX: null }];
-    this.render();
-    return;
-  }
-  if (action === 'clear-formatting') {
-    var curEq = this.cursorEngine.getEquationBoundsAt(this.rawSource, from);
-    if (curEq && from >= curEq.outerStart && to <= curEq.outerEnd) {
-      showToast('Equations are preserved by Clear Formatting');
-      return;
-    }
-    if (from === to) {
-      this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
-      return;
-    }
-    this.pushUndo();
-    var stripPlainFormatting = function(txt) {
-      return txt
-        .replace(/^(\s*)(?:={1,6}\s+|[-+]\s+)/gm, '$1')
-        .replace(/#(?:underline|strike|highlight|super|sub|smallcaps|text|align)(?:\([^)]*\))?\[([\s\S]*?)\]/g, '$1')
-        .replace(/[*_`]/g, '');
-    };
-    var preserved = [];
-    var scanIdx = 0;
-    while (scanIdx < selText.length) {
-      if (selText.slice(scanIdx, scanIdx + 3) === '```') {
-        var rawClose = selText.indexOf('```', scanIdx + 3);
-        var rawEnd = rawClose === -1 ? selText.length : rawClose + 3;
-        preserved.push(selText.slice(scanIdx, rawEnd));
-        scanIdx = rawEnd;
-        continue;
-      }
-      if (selText[scanIdx] === '$') {
-        var mClose = TypstBidirectionalTranspiler.findMathClose(selText, scanIdx + 1, selText.length);
-        var mEnd = mClose === -1 ? selText.length : mClose + 1;
-        preserved.push(selText.slice(scanIdx, mEnd));
-        scanIdx = mEnd;
-        continue;
-      }
-      var nextSpecial = selText.length;
-      var nextTick = selText.indexOf('```', scanIdx);
-      if (nextTick !== -1 && nextTick < nextSpecial) nextSpecial = nextTick;
-      var nextDollar = selText.indexOf('$', scanIdx);
-      if (nextDollar !== -1 && nextDollar < nextSpecial) nextSpecial = nextDollar;
-      if (nextSpecial > scanIdx) {
-        preserved.push(stripPlainFormatting(selText.slice(scanIdx, nextSpecial)));
-        scanIdx = nextSpecial;
-      } else {
-        preserved.push(stripPlainFormatting(selText.slice(scanIdx, scanIdx + 1)));
-        scanIdx++;
-      }
-    }
-    var stripped = preserved.join('');
-    this.rawSource = this.rawSource.slice(0, from) + stripped + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from, head: from + stripped.length, preferredX: null }];
-    this.render();
-    return;
-  }
-
-  if (action === 'math') {
-    this.pushUndo();
-    var mDefault = EditorDefaults.snippets.inlineMath;
-    var mWrap = '$' + (selText || mDefault) + '$';
-    this.rawSource = this.rawSource.slice(0, from) + mWrap + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 1, head: from + 1 + (selText || mDefault).length, preferredX: null }];
-    this.render();
-    return;
-  }
-  if (action === 'block-math') {
-    this.pushUndo();
-    var bmDefault = EditorDefaults.snippets.blockMath;
-    var bmWrap = '\n$ ' + (selText || bmDefault) + ' $\n';
-    this.rawSource = this.rawSource.slice(0, from) + bmWrap + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 3, head: from + 3 + (selText || bmDefault).length, preferredX: null }];
-    this.render();
-    return;
-  }
-  if (action === 'normal-text') {
-    var qWrap = this.findEnclosingFuncCall('quote', from);
-    var rWrap = this.findEnclosingFuncCall('rect', from);
-    var targetWrap = qWrap || rWrap;
-    if (targetWrap && targetWrap.hasBody) {
-      this.pushUndo();
-      var wInner = this.rawSource.slice(targetWrap.bodyStart, targetWrap.bodyEnd).trim();
-      this.rawSource = this.rawSource.slice(0, targetWrap.start) + wInner + this.rawSource.slice(targetWrap.end);
-      this.cursors = [{ anchor: targetWrap.start, head: targetWrap.start + wInner.length, preferredX: null }];
-      this.render();
-      return;
-    }
-    this.applyHeadingLevel(0);
-    return;
-  }
-  if (action === 'heading1' || action === 'heading' || action === 'heading3' || action === 'heading4' || action === 'heading5' || action === 'heading6') {
-    var lvlMap = { heading1: 1, heading: 2, heading3: 3, heading4: 4, heading5: 5, heading6: 6 };
-    this.applyHeadingLevel(lvlMap[action]);
-    return;
-  }
-  if (action === 'bullet-list') {
-    this.toggleLinePrefix('- ', EditorConfig.formatting.listPrefixes);
-    return;
-  }
-  if (action === 'enum-list') {
-    this.toggleLinePrefix('+ ', EditorConfig.formatting.listPrefixes);
-    return;
-  }
-  if (action === 'indent' || action === 'outdent') {
-    var ls = this.rawSource.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
-    var le = this.rawSource.indexOf('\n', to);
-    if (le === -1) le = this.rawSource.length;
-    var seg = this.rawSource.slice(ls, le);
-    var updated = action === 'indent'
-      ? seg.replace(/^/gm, '  ')
-      : seg.replace(/^  /gm, '');
-    this.pushUndo();
-    this.rawSource = this.rawSource.slice(0, ls) + updated + this.rawSource.slice(le);
-    this.cursors = [{ anchor: ls, head: ls + updated.length, preferredX: null }];
-    this.render();
-    return;
-  }
-  if (action === 'justify') {
-    this.pushUndo();
-    if (/#set\s+par\([^)]*justify\s*:\s*true/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*justify\s*:\s*)true/, '$1false');
-    } else if (/#set\s+par\([^)]*justify\s*:\s*false/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*justify\s*:\s*)false/, '$1true');
-    } else if (/#set\s+par\(/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/#set\s+par\(/, '#set par(justify: true, ');
-    } else {
-      this.rawSource = '#set par(justify: true)\n' + this.rawSource;
-    }
-    this.render();
+    var marginSet = action === 'page-margins-narrow' ? '0.5in' : (action === 'page-margins-wide' ? '1.25in' : '1in');
+    this._setPageArgs({ margin: marginSet });
+    showToast('Margins: ' + marginSet);
     return;
   }
   if (action === 'spacing-single') {
@@ -1971,4 +1679,102 @@ TypstWYSIWYGEditor.prototype.updateDebugInspector = function() {
     '\nSegments Indexed: ' + this.cursorEngine.segments.length +
     '\nVisual Lines: ' + this.cursorEngine.visualLines.length +
     '\nWASM Snippet Cache: ' + Object.keys(TypstWasmBridge.snippetSvgCache).length + ' items';
+};
+
+// Upserts named arguments of the first `#set page(...)` rule (creating one at
+// the top of the file if needed). A value of null removes that argument.
+TypstWYSIWYGEditor.prototype._setPageArgs = function(updates) {
+  var src = this.rawSource;
+  var m = /#set\s+page\s*\(/.exec(src);
+  this.pushUndo();
+  if (!m) {
+    var parts = [];
+    Object.keys(updates).forEach(function(k) {
+      if (updates[k] !== null && updates[k] !== undefined) parts.push(k + ': ' + updates[k]);
+    });
+    this.rawSource = '#set page(' + parts.join(', ') + ')\n' + src;
+    var shift = this.rawSource.length - src.length;
+    this.cursors = this.cursors.map(function(c) {
+      return { anchor: c.anchor + shift, head: c.head + shift, preferredX: null };
+    });
+    this.render();
+    return;
+  }
+  var argsStart = m.index + m[0].length;
+  var depth = 1;
+  var inStr = false;
+  var k = argsStart;
+  for (; k < src.length && depth > 0; k++) {
+    var ch = src[k];
+    if (inStr) {
+      if (ch === '\\') k++;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') inStr = true;
+    else if (ch === '(' || ch === '[' || ch === '{') depth++;
+    else if (ch === ')' || ch === ']' || ch === '}') depth--;
+  }
+  var argsEnd = k - 1;
+  var argsStr = src.slice(argsStart, argsEnd);
+  // Split top-level comma-separated arguments.
+  var items = [];
+  var d = 0, q = false, last = 0;
+  for (var i = 0; i < argsStr.length; i++) {
+    var c2 = argsStr[i];
+    if (q) { if (c2 === '\\') i++; else if (c2 === '"') q = false; continue; }
+    if (c2 === '"') q = true;
+    else if (c2 === '(' || c2 === '[' || c2 === '{') d++;
+    else if (c2 === ')' || c2 === ']' || c2 === '}') d--;
+    else if (c2 === ',' && d === 0) { items.push(argsStr.slice(last, i)); last = i + 1; }
+  }
+  items.push(argsStr.slice(last));
+  items = items.map(function(it) { return it.trim(); }).filter(Boolean);
+  var seen = {};
+  var out = [];
+  items.forEach(function(it) {
+    var km = /^([A-Za-z][\w-]*)\s*:/.exec(it);
+    var key = km ? km[1] : null;
+    if (key && Object.prototype.hasOwnProperty.call(updates, key)) {
+      seen[key] = true;
+      if (updates[key] !== null && updates[key] !== undefined) out.push(key + ': ' + updates[key]);
+    } else {
+      out.push(it);
+    }
+  });
+  Object.keys(updates).forEach(function(key) {
+    if (!seen[key] && updates[key] !== null && updates[key] !== undefined) out.push(key + ': ' + updates[key]);
+  });
+  var newArgs = out.join(', ');
+  this.rawSource = src.slice(0, argsStart) + newArgs + src.slice(argsEnd);
+  var delta = newArgs.length - argsStr.length;
+  this.cursors = this.cursors.map(function(c) {
+    function adj(o) { return o >= argsEnd ? o + delta : o; }
+    return { anchor: adj(c.anchor), head: adj(c.head), preferredX: null };
+  });
+  this.render();
+};
+
+TypstWYSIWYGEditor.prototype.promptCustomPageSize = function() {
+  var modal = document.getElementById('pageSizeModal');
+  var wIn = document.getElementById('pageWidthInput');
+  var hIn = document.getElementById('pageHeightInput');
+  if (!modal || !wIn || !hIn) return;
+  var mmPerPx = 25.4 / 96;
+  wIn.value = String(Math.round(EditorConfig.page.widthPx * mmPerPx));
+  hIn.value = String(Math.round(EditorConfig.page.heightPx * mmPerPx));
+  modal.classList.add('open');
+  setTimeout(function() { wIn.focus(); wIn.select(); }, EditorConfig.overlays.modalFocusDelayMs);
+};
+
+TypstWYSIWYGEditor.prototype.confirmCustomPageSize = function() {
+  var modal = document.getElementById('pageSizeModal');
+  var w = parseFloat(document.getElementById('pageWidthInput').value);
+  var h = parseFloat(document.getElementById('pageHeightInput').value);
+  if (!(w > 10 && w < 5000) || !(h > 10 && h < 5000)) {
+    showToast('Enter a width and height in millimetres');
+    return;
+  }
+  modal.classList.remove('open');
+  this._setPageArgs({ paper: null, width: w + 'mm', height: h + 'mm' });
+  showToast('Page size: ' + w + ' × ' + h + ' mm');
+  this.hiddenInput.focus();
 };

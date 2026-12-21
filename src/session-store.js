@@ -165,7 +165,7 @@ async function restoreSession(editor) {
     if (!activeEntry || activeEntry.kind !== 'text') return false;
   }
   var activeLabel = document.getElementById('activeFileNameLabel');
-  if (activeLabel) activeLabel.textContent = '/ ' + activeEntry.name;
+  if (activeLabel) activeLabel.textContent = activeEntry.name;
 
   var state = snapshot.editor || {};
   editor.rawSource = !localMode && typeof state.rawSource === 'string' ? state.rawSource : activeEntry.content;

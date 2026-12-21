@@ -6,358 +6,129 @@
         <title>Typst Document Editor</title>
     </head>
     <body>
-        <!-- Primary Menu & Document Header -->
+        <!--
+            App chrome. Every feature lives in exactly one place:
+            - Title menu (file name): folder, save, page setup, print
+            - Mode switch: Edit / Source / Preview
+            - Export button: every export format
+            - More (⋯): find, select all, completions, debug
+            - Toolbar: all text, paragraph, list and insert actions + zoom
+            - Sidebar: pages, outline, errors, files, packages
+        -->
         <header class="app-chrome">
             <div class="topbar">
                 <div class="topbar-left">
                     <button
                         class="tb-btn"
                         id="btnToggleSidebar"
-                        title="Toggle Sidebar (Cmd+\)"
+                        data-tooltip="Sidebar"
+                        data-kbd="⌘\"
+                        aria-label="Toggle sidebar"
                     >
                         <svg viewBox="0 0 24 24">
-                            <rect x="3" y="3" width="18" height="18" rx="2" />
-                            <line x1="9" y1="3" x2="9" y2="21" />
+                            <rect x="3" y="4" width="18" height="16" rx="3" />
+                            <line x1="9" y1="4" x2="9" y2="20" />
                         </svg>
                     </button>
+
                     <div class="brand">
-                        <span class="brand-dot" id="wasmStatusDot"></span>
-                        <span>Typst</span>
-                        <span class="doc-filename" id="activeFileNameLabel"
-                            >/ main.typ</span
-                        >
-                    </div>
-
-                    <div class="menu-wrap" data-top-menu>
-                        <button class="tb-btn" data-menu-toggle="menuFile">
-                            File
-                        </button>
-                        <div class="dropdown-menu" id="menuFile">
-                            <button class="menu-item" data-action="new-file">
-                                <span>New File…</span>
+                        <span class="brand-dot" id="wasmStatusDot" aria-hidden="true">t</span>
+                        <div class="menu-wrap">
+                            <button
+                                class="doc-title"
+                                data-menu-toggle="menuFile"
+                                aria-haspopup="menu"
+                                data-tooltip="Document menu"
+                            >
+                                <span class="doc-filename" id="activeFileNameLabel">main.typ</span>
+                                <svg class="doc-title-caret" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" /></svg>
                             </button>
-                            <button class="menu-item" data-action="open-file">
-                                <span>Open File…</span>
-                            </button>
-                            <button class="menu-item" data-action="open-folder">
-                                <span>Open Folder…</span
-                                ><span class="menu-kbd">⌘O</span>
-                            </button>
-                            <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="save-typ">
-                                <span>Save</span><span class="menu-kbd">⌘S</span>
-                            </button>
-                            <button class="menu-item" data-action="save-zip">
-                                <span>Save ZIP…</span>
-                            </button>
-                            <div class="menu-item has-submenu">
-                                <span>Page Setup</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu">
-                                    <button class="menu-item" data-action="page-a4">
-                                        <span>A4 (210 × 297 mm)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="page-letter">
-                                        <span>US Letter (8.5 × 11 in)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="page-a5">
-                                        <span>A5 (148 × 210 mm)</span>
-                                    </button>
-                                    <div class="menu-divider"></div>
-                                    <button class="menu-item" data-action="page-margins-normal">
-                                        <span>Margins: Normal (1 in)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="page-margins-narrow">
-                                        <span>Margins: Narrow (0.5 in)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="page-margins-wide">
-                                        <span>Margins: Wide (1.25 in)</span>
-                                    </button>
+                            <div class="dropdown-menu" id="menuFile" role="menu">
+                                <button class="menu-item" data-action="open-folder">
+                                    <svg class="mi" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v1" /><path d="M3 7v10a2 2 0 0 0 2 2h12.5a2 2 0 0 0 1.9-1.4L22 11H7.4a2 2 0 0 0-1.9 1.4L3 19" /></svg>
+                                    <span class="menu-label">Open folder…</span><span class="menu-kbd">⌘O</span>
+                                </button>
+                                <button class="menu-item" data-action="save-typ">
+                                    <svg class="mi" viewBox="0 0 24 24"><path d="M5 3h11l5 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z" /><path d="M7 3v5h8V3M7 21v-7h10v7" /></svg>
+                                    <span class="menu-label">Save</span><span class="menu-kbd">⌘S</span>
+                                </button>
+                                <div class="menu-divider"></div>
+                                <div class="menu-item has-submenu">
+                                    <svg class="mi" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z" /><path d="M14 3v6h6" /></svg>
+                                    <span class="menu-label">Page size</span>
+                                    <svg class="submenu-caret" viewBox="0 0 24 24"><path d="m10 7 5 5-5 5" /></svg>
+                                    <div class="dropdown-submenu">
+                                        <button class="menu-item" data-action="page-a4">
+                                            <span class="paper-glyph" style="--ar: 0.707"></span>
+                                            <span class="menu-label">A4</span><span class="menu-hint">210 × 297 mm</span>
+                                        </button>
+                                        <button class="menu-item" data-action="page-letter">
+                                            <span class="paper-glyph" style="--ar: 0.773"></span>
+                                            <span class="menu-label">US Letter</span><span class="menu-hint">8.5 × 11 in</span>
+                                        </button>
+                                        <button class="menu-item" data-action="page-a5">
+                                            <span class="paper-glyph paper-glyph-sm" style="--ar: 0.705"></span>
+                                            <span class="menu-label">A5</span><span class="menu-hint">148 × 210 mm</span>
+                                        </button>
+                                    </div>
                                 </div>
-                            </div>
-                            <div class="menu-item has-submenu">
-                                <span>Export</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu">
-                                    <button class="menu-item" data-action="save-pdf-tab">
-                                        <span>PDF</span><span class="menu-kbd">⇧⌘S</span>
-                                    </button>
-                                    <button class="menu-item" data-action="save-typ">
-                                        <span>Typst (.typ)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="export-svg">
-                                        <span>SVG</span>
-                                    </button>
-                                    <button class="menu-item" data-action="export-png">
-                                        <span>PNG</span>
-                                    </button>
-                                    <button class="menu-item" data-action="export-html">
-                                        <span>HTML</span>
-                                    </button>
+                                <div class="menu-item has-submenu">
+                                    <svg class="mi" viewBox="0 0 24 24"><rect x="4" y="3" width="16" height="18" rx="2" /><rect x="8" y="7" width="8" height="10" rx="0.5" stroke-dasharray="2 2" /></svg>
+                                    <span class="menu-label">Margins</span>
+                                    <svg class="submenu-caret" viewBox="0 0 24 24"><path d="m10 7 5 5-5 5" /></svg>
+                                    <div class="dropdown-submenu">
+                                        <button class="menu-item" data-action="page-margins-narrow">
+                                            <span class="margin-glyph" style="--m: 2px"></span>
+                                            <span class="menu-label">Narrow</span><span class="menu-hint">0.5 in</span>
+                                        </button>
+                                        <button class="menu-item" data-action="page-margins-normal">
+                                            <span class="margin-glyph" style="--m: 3.5px"></span>
+                                            <span class="menu-label">Normal</span><span class="menu-hint">1 in</span>
+                                        </button>
+                                        <button class="menu-item" data-action="page-margins-wide">
+                                            <span class="margin-glyph" style="--m: 4.5px"></span>
+                                            <span class="menu-label">Wide</span><span class="menu-hint">1.25 in</span>
+                                        </button>
+                                    </div>
                                 </div>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="print">
+                                    <svg class="mi" viewBox="0 0 24 24"><path d="M6 9V3h12v6" /><rect x="3" y="9" width="18" height="8" rx="2" /><path d="M6 14h12v7H6z" /></svg>
+                                    <span class="menu-label">Print…</span><span class="menu-kbd">⌘P</span>
+                                </button>
                             </div>
-                            <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="print">
-                                <span>Print PDF…</span
-                                ><span class="menu-kbd">⌘P</span>
-                            </button>
                         </div>
+                        <span id="saveStatus" class="save-status" data-state="saving" role="status" aria-live="polite">Opening workspace…</span>
                     </div>
+                </div>
 
-                    <div class="menu-wrap" data-top-menu>
-                        <button class="tb-btn" data-menu-toggle="menuEdit">
+                <div class="topbar-center">
+                    <div class="mode-switch" role="group" aria-label="Editor mode">
+                        <span class="mode-switch-indicator" aria-hidden="true"></span>
+                        <button
+                            class="mode-switch-btn active"
+                            id="btnModeWysiwyg"
+                            data-action="mode-wysiwyg"
+                            data-tooltip="Edit the document visually"
+                        >
                             Edit
                         </button>
-                        <div class="dropdown-menu" id="menuEdit">
-                            <button class="menu-item" data-action="undo">
-                                <span>Undo</span><span class="menu-kbd">⌘Z</span>
-                            </button>
-                            <button class="menu-item" data-action="redo">
-                                <span>Redo</span><span class="menu-kbd">⇧⌘Z</span>
-                            </button>
-                            <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="select-all">
-                                <span>Select All</span
-                                ><span class="menu-kbd">⌘A</span>
-                            </button>
-                            <button class="menu-item" data-action="find-replace">
-                                <span>Find &amp; Replace</span
-                                ><span class="menu-kbd">⌘F</span>
-                            </button>
-                            <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="trigger-lsp">
-                                <span>Completions (Tinymist)</span
-                                ><span class="menu-kbd">⌃Space</span>
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="menu-wrap" data-top-menu>
-                        <button class="tb-btn" data-menu-toggle="menuView">
-                            View
+                        <button
+                            class="mode-switch-btn"
+                            id="btnModeSource"
+                            data-action="mode-source"
+                            data-tooltip="Edit the Typst source code"
+                        >
+                            Source
                         </button>
-                        <div class="dropdown-menu" id="menuView">
-                            <button class="menu-item" data-action="mode-wysiwyg">
-                                <span>Document View</span>
-                            </button>
-                            <button class="menu-item" data-action="mode-source">
-                                <span>Typst Source Mode</span>
-                            </button>
-                            <button class="menu-item" data-action="mode-svg">
-                                <span>Rendered Typst Preview</span>
-                            </button>
-                            <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="toggle-sidebar">
-                                <span>Toggle Sidebar</span><span class="menu-kbd">⌘\</span>
-                            </button>
-                            <button class="menu-item" data-action="show-errors">
-                                <span>Errors Panel</span>
-                            </button>
-                            <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="zoom-in">
-                                <span>Zoom In</span>
-                            </button>
-                            <button class="menu-item" data-action="zoom-out">
-                                <span>Zoom Out</span>
-                            </button>
-                            <button class="menu-item" data-action="zoom-100">
-                                <span>Actual Size (100%)</span>
-                            </button>
-                            <button class="menu-item" data-action="zoom-fit">
-                                <span>Fit Page Width</span>
-                            </button>
-                            <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="debug">
-                                <span>Debug</span><span class="menu-kbd">⌥⌘D</span>
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="menu-wrap" data-top-menu>
-                        <button class="tb-btn" data-menu-toggle="menuInsert">
-                            Insert
+                        <button
+                            class="mode-switch-btn"
+                            id="btnModeSvg"
+                            data-action="mode-svg"
+                            data-tooltip="See the compiled pages"
+                        >
+                            Preview
                         </button>
-                        <div class="dropdown-menu" id="menuInsert">
-                            <div class="menu-item has-submenu">
-                                <span>Equation</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu">
-                                    <button class="menu-item" data-action="math">
-                                        <span>Inline ($…$)</span><span class="menu-kbd">⌘E</span>
-                                    </button>
-                                    <button class="menu-item" data-action="block-math">
-                                        <span>Display ($ … $)</span><span class="menu-kbd">⇧⌘E</span>
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="menu-item has-submenu" id="menuInsertTableItem">
-                                <span>Table</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu table-picker-submenu">
-                                    <div class="table-grid-picker" data-table-grid-picker></div>
-                                </div>
-                            </div>
-                            <button class="menu-item" data-action="upload-image">
-                                <span>Image…</span>
-                            </button>
-                            <button class="menu-item" data-action="link">
-                                <span>Link…</span><span class="menu-kbd">⌘K</span>
-                            </button>
-                            <div class="menu-divider"></div>
-                            <div class="menu-item has-submenu">
-                                <span>Layout &amp; Blocks</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu">
-                                    <button class="menu-item" data-action="rect">
-                                        <span>Callout Box (#rect)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="quote">
-                                        <span>Block Quote (#quote)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="columns">
-                                        <span>Two Columns (#columns)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="codeblock">
-                                        <span>Code Block (```)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="figure">
-                                        <span>Figure (#figure)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="line">
-                                        <span>Horizontal Line</span>
-                                    </button>
-                                </div>
-                            </div>
-                            <button class="menu-item" data-action="footnote">
-                                <span>Footnote</span>
-                            </button>
-                            <button class="menu-item" data-action="outline">
-                                <span>Table of Contents</span>
-                            </button>
-                            <button class="menu-item" data-action="label-ref">
-                                <span>Label &amp; Reference</span>
-                            </button>
-                            <button class="menu-item" data-action="pagebreak">
-                                <span>Page Break</span>
-                            </button>
-                        </div>
-                    </div>
-
-                    <div class="menu-wrap" data-top-menu>
-                        <button class="tb-btn" data-menu-toggle="menuFormat">
-                            Format
-                        </button>
-                        <div class="dropdown-menu" id="menuFormat">
-                            <div class="menu-item has-submenu">
-                                <span>Text</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu">
-                                    <button class="menu-item" data-action="bold">
-                                        <span>Bold</span><span class="menu-kbd">⌘B</span>
-                                    </button>
-                                    <button class="menu-item" data-action="italic">
-                                        <span>Italic</span><span class="menu-kbd">⌘I</span>
-                                    </button>
-                                    <button class="menu-item" data-action="underline">
-                                        <span>Underline</span><span class="menu-kbd">⌘U</span>
-                                    </button>
-                                    <button class="menu-item" data-action="strike">
-                                        <span>Strikethrough</span>
-                                    </button>
-                                    <button class="menu-item" data-action="superscript">
-                                        <span>Superscript</span>
-                                    </button>
-                                    <button class="menu-item" data-action="subscript">
-                                        <span>Subscript</span>
-                                    </button>
-                                    <button class="menu-item" data-action="smallcaps">
-                                        <span>Small Caps</span>
-                                    </button>
-                                    <button class="menu-item" data-action="code">
-                                        <span>Inline Code</span>
-                                    </button>
-                                    <div class="menu-divider"></div>
-                                    <button class="menu-item" data-action="text-color">
-                                        <span>Text Color…</span>
-                                    </button>
-                                    <button class="menu-item" data-action="highlight-color">
-                                        <span>Highlight Color…</span>
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="menu-item has-submenu">
-                                <span>Paragraph Styles</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu">
-                                    <button class="menu-item" data-action="normal-text">
-                                        <span>Normal Text</span><span class="menu-kbd">⌘⌥0</span>
-                                    </button>
-                                    <button class="menu-item" data-action="heading1">
-                                        <span>Heading 1</span><span class="menu-kbd">⌘⌥1</span>
-                                    </button>
-                                    <button class="menu-item" data-action="heading">
-                                        <span>Heading 2</span><span class="menu-kbd">⌘⌥2</span>
-                                    </button>
-                                    <button class="menu-item" data-action="heading3">
-                                        <span>Heading 3</span><span class="menu-kbd">⌘⌥3</span>
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="menu-item has-submenu">
-                                <span>Lists</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu">
-                                    <button class="menu-item" data-action="bullet-list">
-                                        <span>Bulleted List</span>
-                                    </button>
-                                    <button class="menu-item" data-action="enum-list">
-                                        <span>Numbered List</span>
-                                    </button>
-                                    <div class="menu-divider"></div>
-                                    <button class="menu-item" data-action="indent">
-                                        <span>Increase Indent</span>
-                                    </button>
-                                    <button class="menu-item" data-action="outdent">
-                                        <span>Decrease Indent</span>
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="menu-item has-submenu">
-                                <span>Alignment &amp; Spacing</span>
-                                <span class="submenu-caret">▸</span>
-                                <div class="dropdown-submenu">
-                                    <button class="menu-item" data-action="align-left">
-                                        <span>Align Left</span>
-                                    </button>
-                                    <button class="menu-item" data-action="center">
-                                        <span>Align Center</span>
-                                    </button>
-                                    <button class="menu-item" data-action="align-right">
-                                        <span>Align Right</span>
-                                    </button>
-                                    <button class="menu-item" data-action="justify">
-                                        <span>Justify</span>
-                                    </button>
-                                    <div class="menu-divider"></div>
-                                    <button class="menu-item" data-action="spacing-single">
-                                        <span>Single Spacing (1.0)</span>
-                                    </button>
-                                    <button class="menu-item" data-action="spacing-115">
-                                        <span>1.15 Spacing</span>
-                                    </button>
-                                    <button class="menu-item" data-action="spacing-15">
-                                        <span>1.5 Spacing</span>
-                                    </button>
-                                    <button class="menu-item" data-action="double-space">
-                                        <span>Double Spacing (2.0)</span>
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="clear-formatting">
-                                <span>Clear Formatting</span>
-                            </button>
-                        </div>
                     </div>
                 </div>
 
@@ -366,290 +137,312 @@
                         type="button"
                         id="compilerBadge"
                         class="compiler-badge wasm-idle"
-                        title="Open Errors Panel"
+                        data-tooltip="Show errors"
                         aria-label="Diagnostics"
                     ></button>
 
-                    <span id="saveStatus" class="save-status" data-state="saving" role="status" aria-live="polite">Opening workspace…</span>
-
-                    <div class="mode-switch" role="group" aria-label="Editor Mode">
-                        <span class="mode-switch-indicator" aria-hidden="true"></span>
-                        <button
-                            class="mode-switch-btn active"
-                            id="btnModeWysiwyg"
-                            data-action="mode-wysiwyg"
-                            title="Document Editor"
-                        >
-                            Edit
+                    <div class="menu-wrap">
+                        <button class="btn btn-primary" data-menu-toggle="menuExport" aria-haspopup="menu">
+                            <svg viewBox="0 0 24 24"><path d="M12 15V3M7 8l5-5 5 5" /><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7" /></svg>
+                            <span>Export</span>
                         </button>
-                        <button
-                            class="mode-switch-btn"
-                            id="btnModeSource"
-                            data-action="mode-source"
-                            title="Typst Source Editor"
-                        >
-                            Source
-                        </button>
-                        <button
-                            class="mode-switch-btn"
-                            id="btnModeSvg"
-                            data-action="mode-svg"
-                            title="Rendered Typst Output"
-                        >
-                            Preview
-                        </button>
+                        <div class="dropdown-menu align-right" id="menuExport" role="menu">
+                            <div class="menu-section-label">Download as</div>
+                            <button class="menu-item" data-action="save-pdf-tab">
+                                <span class="fmt-chip fmt-pdf">PDF</span>
+                                <span class="menu-label">PDF document</span><span class="menu-kbd">⇧⌘S</span>
+                            </button>
+                            <button class="menu-item" data-action="export-png">
+                                <span class="fmt-chip fmt-png">PNG</span>
+                                <span class="menu-label">Image</span>
+                            </button>
+                            <button class="menu-item" data-action="export-svg">
+                                <span class="fmt-chip fmt-svg">SVG</span>
+                                <span class="menu-label">Vector image</span>
+                            </button>
+                            <button class="menu-item" data-action="export-html">
+                                <span class="fmt-chip fmt-html">HTML</span>
+                                <span class="menu-label">Web page</span>
+                            </button>
+                            <div class="menu-divider"></div>
+                            <button class="menu-item" data-action="save-zip">
+                                <span class="fmt-chip fmt-zip">ZIP</span>
+                                <span class="menu-label">Whole project</span>
+                            </button>
+                        </div>
                     </div>
 
                     <div class="menu-wrap">
-                        <button
-                            class="tb-btn"
-                            data-menu-toggle="menuExport"
-                            title="Export"
-                        >
-                            <svg viewBox="0 0 24 24">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                                <polyline points="7 10 12 15 17 10" />
-                                <line x1="12" y1="15" x2="12" y2="3" />
-                            </svg>
+                        <button class="tb-btn" data-menu-toggle="menuMore" aria-haspopup="menu" data-tooltip="More" aria-label="More">
+                            <svg viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" /></svg>
                         </button>
-                        <div class="dropdown-menu align-right" id="menuExport">
-                            <button class="menu-item" data-action="save-pdf-tab">
-                                <span>PDF</span><span class="menu-kbd">⇧⌘S</span>
+                        <div class="dropdown-menu align-right" id="menuMore" role="menu">
+                            <button class="menu-item" data-action="find-replace">
+                                <svg class="mi" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+                                <span class="menu-label">Find and replace</span><span class="menu-kbd">⌘F</span>
                             </button>
-                            <button class="menu-item" data-action="save-typ">
-                                <span>Typst (.typ)</span>
+                            <button class="menu-item" data-action="select-all">
+                                <svg class="mi" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" stroke-dasharray="3 3" /><path d="M8 12h8" /></svg>
+                                <span class="menu-label">Select all</span><span class="menu-kbd">⌘A</span>
                             </button>
-                            <button class="menu-item" data-action="export-svg">
-                                <span>SVG</span>
+                            <button class="menu-item" data-action="trigger-lsp">
+                                <svg class="mi" viewBox="0 0 24 24"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8z" /><path d="M19 16v4M17 18h4" /></svg>
+                                <span class="menu-label">Show suggestions</span><span class="menu-kbd">⌃Space</span>
                             </button>
-                            <button class="menu-item" data-action="export-png">
-                                <span>PNG</span>
-                            </button>
-                            <button class="menu-item" data-action="export-html">
-                                <span>HTML</span>
+                            <div class="menu-divider"></div>
+                            <button class="menu-item" data-action="debug">
+                                <svg class="mi" viewBox="0 0 24 24"><rect x="7" y="8" width="10" height="12" rx="5" /><path d="M9.5 8a2.5 2.5 0 0 1 5 0M3 13h4M17 13h4M5 19l2.5-1.5M19 19l-2.5-1.5M5 7l2.5 1.5M19 7l-2.5 1.5" /></svg>
+                                <span class="menu-label">Developer tools</span><span class="menu-kbd">⌥⌘D</span>
                             </button>
                         </div>
                     </div>
                 </div>
             </div>
 
-            <!-- Grouped Rich Formatting Ribbon -->
-            <div class="formatbar">
+            <!-- Formatting toolbar -->
+            <div class="formatbar" role="toolbar" aria-label="Formatting">
                 <div class="formatbar-scroll">
                     <div class="tb-group">
-                        <button class="tb-btn" data-action="undo" title="Undo (Cmd+Z)">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M3 7v6h6" />
-                                <path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13" />
-                            </svg>
+                        <button class="tb-btn" data-action="undo" data-tooltip="Undo" data-kbd="⌘Z" aria-label="Undo">
+                            <svg viewBox="0 0 24 24"><path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="redo" title="Redo (Cmd+Shift+Z)">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M21 7v6h-6" />
-                                <path d="M3 17a9 9 0 0 1 9-9 9 9 0 0 1 6 2.3l3 2.7" />
-                            </svg>
+                        <button class="tb-btn" data-action="redo" data-tooltip="Redo" data-kbd="⇧⌘Z" aria-label="Redo">
+                            <svg viewBox="0 0 24 24"><path d="m15 14 5-5-5-5" /><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13" /></svg>
                         </button>
                     </div>
                     <span class="tb-sep"></span>
 
                     <div class="tb-group">
-                        <select class="tb-select" id="blockStyleSelect" title="Paragraph Style">
+                        <select class="tb-select tb-select-style" id="blockStyleSelect" data-tooltip="Paragraph style" aria-label="Paragraph style">
                             <option value="normal-text">Normal text</option>
                             <option value="heading1">Heading 1</option>
                             <option value="heading">Heading 2</option>
                             <option value="heading3">Heading 3</option>
-                            <option value="quote">Block Quote</option>
-                            <option value="rect">Callout Box</option>
-                            <option value="codeblock">Code Block</option>
+                            <option value="quote">Quote</option>
+                            <option value="rect">Callout</option>
+                            <option value="codeblock">Code block</option>
                         </select>
-                        <select class="tb-select tb-select-sm" id="fontSizeSelect" title="Text Size">
+                        <select class="tb-select tb-select-sm" id="fontSizeSelect" data-tooltip="Text size" aria-label="Text size">
                             <option value="">Size</option>
-                            <option value="9pt">9 pt</option>
-                            <option value="10pt">10 pt</option>
-                            <option value="11pt">11 pt</option>
-                            <option value="12pt">12 pt</option>
-                            <option value="14pt">14 pt</option>
-                            <option value="18pt">18 pt</option>
-                            <option value="24pt">24 pt</option>
+                            <option value="9pt">9</option>
+                            <option value="10pt">10</option>
+                            <option value="11pt">11</option>
+                            <option value="12pt">12</option>
+                            <option value="14pt">14</option>
+                            <option value="18pt">18</option>
+                            <option value="24pt">24</option>
                         </select>
                     </div>
                     <span class="tb-sep"></span>
 
                     <div class="tb-group">
-                        <button class="tb-btn" data-action="bold" title="Bold (Cmd+B)">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M6 4h8a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" />
-                                <path d="M6 12h9a4 4 0 0 1 4 4 4 4 0 0 1-4 4H6z" />
-                            </svg>
+                        <button class="tb-btn" data-action="bold" data-tooltip="Bold" data-kbd="⌘B" aria-label="Bold">
+                            <svg viewBox="0 0 24 24" class="tb-strong"><path d="M7 4h6.5a4 4 0 0 1 0 8H7z" /><path d="M7 12h7.5a4 4 0 0 1 0 8H7z" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="italic" title="Italic (Cmd+I)">
-                            <svg viewBox="0 0 24 24">
-                                <line x1="19" y1="4" x2="10" y2="4" />
-                                <line x1="14" y1="20" x2="5" y2="20" />
-                                <line x1="15" y1="4" x2="9" y2="20" />
-                            </svg>
+                        <button class="tb-btn" data-action="italic" data-tooltip="Italic" data-kbd="⌘I" aria-label="Italic">
+                            <svg viewBox="0 0 24 24"><path d="M18 4h-8M14 20H6M15 4 9 20" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="underline" title="Underline (Cmd+U)">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M6 4v6a6 6 0 0 0 12 0V4" />
-                                <line x1="4" y1="20" x2="20" y2="20" />
-                            </svg>
+                        <button class="tb-btn" data-action="underline" data-tooltip="Underline" data-kbd="⌘U" aria-label="Underline">
+                            <svg viewBox="0 0 24 24"><path d="M7 4v6a5 5 0 0 0 10 0V4" /><path d="M5 20h14" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="strike" title="Strikethrough">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M16 4H9a3 3 0 0 0-2.83 4" />
-                                <path d="M14 12a4 4 0 0 1 0 8H6" />
-                                <line x1="4" y1="12" x2="20" y2="12" />
-                            </svg>
+                        <button class="tb-btn" data-action="strike" data-tooltip="Strikethrough" aria-label="Strikethrough">
+                            <svg viewBox="0 0 24 24"><path d="M16 5.5A4 4 0 0 0 12.5 4h-1a3.5 3.5 0 0 0-1.5 6.7" /><path d="M8 18.5a4 4 0 0 0 3.5 1.5h1a3.5 3.5 0 0 0 3.2-5" /><path d="M4 12h16" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="code" title="Inline Code">
-                            <svg viewBox="0 0 24 24">
-                                <polyline points="16 18 22 12 16 6" />
-                                <polyline points="8 6 2 12 8 18" />
-                            </svg>
+                        <div class="menu-wrap">
+                            <button class="tb-btn tb-btn-caret" data-menu-toggle="menuTextMore" aria-haspopup="menu" data-tooltip="More text styles" aria-label="More text styles">
+                                <svg viewBox="0 0 24 24"><path d="m7 10 5 5 5-5" /></svg>
+                            </button>
+                            <div class="dropdown-menu" id="menuTextMore" role="menu">
+                                <button class="menu-item" data-action="code">
+                                    <span class="glyph glyph-code">a</span>
+                                    <span class="menu-label">Inline code</span>
+                                </button>
+                                <button class="menu-item" data-action="superscript">
+                                    <span class="glyph">x<sup>2</sup></span>
+                                    <span class="menu-label">Superscript</span>
+                                </button>
+                                <button class="menu-item" data-action="subscript">
+                                    <span class="glyph">x<sub>2</sub></span>
+                                    <span class="menu-label">Subscript</span>
+                                </button>
+                                <button class="menu-item" data-action="smallcaps">
+                                    <span class="glyph glyph-sc">Aa</span>
+                                    <span class="menu-label">Small caps</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    <span class="tb-sep"></span>
+
+                    <div class="tb-group">
+                        <button class="tb-btn" data-action="text-color" data-tooltip="Text color" aria-label="Text color">
+                            <svg viewBox="0 0 24 24"><path d="m7 16 5-12 5 12M8.7 12h6.6" /><path d="M4 20h16" class="tb-swatch tb-swatch-text" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="text-color" title="Text Color">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M6 16L12 4l6 12" />
-                                <path d="M8 12h8" />
-                                <line x1="4" y1="20" x2="20" y2="20" stroke="#2563eb" stroke-width="2.5" />
-                            </svg>
+                        <button class="tb-btn" data-action="highlight-color" data-tooltip="Highlight" aria-label="Highlight color">
+                            <svg viewBox="0 0 24 24"><path d="m14 4 6 6-7.5 7.5H6.5v-6z" /><path d="m11 7 6 6" /><path d="M4 20h16" class="tb-swatch tb-swatch-hl" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="highlight-color" title="Highlight Color">
-                            <svg viewBox="0 0 24 24">
-                                <path d="m9 11-6 6v3h9l3-3" />
-                                <path d="m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4" />
-                            </svg>
-                        </button>
-                        <button class="tb-btn" data-action="clear-formatting" title="Clear Formatting">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M4 7h12" />
-                                <path d="M10 7 6 19" />
-                                <path d="m14 13 6 6" />
-                                <path d="m20 13-6 6" />
-                            </svg>
+                        <button class="tb-btn" data-action="clear-formatting" data-tooltip="Clear formatting" aria-label="Clear formatting">
+                            <svg viewBox="0 0 24 24"><path d="M5 5h11M10 5 7 19M14 13l6 6M20 13l-6 6" /></svg>
                         </button>
                     </div>
                     <span class="tb-sep"></span>
 
                     <div class="tb-group">
-                        <button class="tb-btn" data-action="align-left" title="Align Left">
-                            <svg viewBox="0 0 24 24">
-                                <line x1="3" y1="6" x2="21" y2="6" />
-                                <line x1="3" y1="12" x2="15" y2="12" />
-                                <line x1="3" y1="18" x2="18" y2="18" />
-                            </svg>
+                        <div class="menu-wrap menu-wrap-align">
+                            <button class="tb-btn tb-btn-split" data-menu-toggle="menuAlign" aria-haspopup="menu" data-tooltip="Alignment" aria-label="Alignment">
+                                <svg viewBox="0 0 24 24" class="align-ico align-ico-left"><path d="M4 6h16M4 12h10M4 18h13" /></svg>
+                                <svg viewBox="0 0 24 24" class="align-ico align-ico-center"><path d="M4 6h16M7 12h10M5.5 18h13" /></svg>
+                                <svg viewBox="0 0 24 24" class="align-ico align-ico-right"><path d="M4 6h16M10 12h10M7 18h13" /></svg>
+                                <svg viewBox="0 0 24 24" class="align-ico align-ico-justify"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+                                <svg viewBox="0 0 24 24" class="tb-mini-caret"><path d="m8 10 4 4 4-4" /></svg>
+                            </button>
+                            <div class="dropdown-menu icon-row-menu" id="menuAlign" role="menu">
+                                <button class="tb-btn" data-action="align-left" data-tooltip="Left" aria-label="Align left">
+                                    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h10M4 18h13" /></svg>
+                                </button>
+                                <button class="tb-btn" data-action="center" data-tooltip="Center" aria-label="Align center">
+                                    <svg viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M5.5 18h13" /></svg>
+                                </button>
+                                <button class="tb-btn" data-action="align-right" data-tooltip="Right" aria-label="Align right">
+                                    <svg viewBox="0 0 24 24"><path d="M4 6h16M10 12h10M7 18h13" /></svg>
+                                </button>
+                                <button class="tb-btn" data-action="justify" data-tooltip="Justify" aria-label="Justify">
+                                    <svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16" /></svg>
+                                </button>
+                            </div>
+                        </div>
+                        <div class="menu-wrap">
+                            <button class="tb-btn tb-btn-split" data-menu-toggle="menuSpacing" aria-haspopup="menu" data-tooltip="Line spacing" aria-label="Line spacing">
+                                <svg viewBox="0 0 24 24"><path d="M11 6h9M11 12h9M11 18h9" /><path d="m3 8 2.5-2.5L8 8M3 16l2.5 2.5L8 16M5.5 5.5v13" /></svg>
+                                <svg viewBox="0 0 24 24" class="tb-mini-caret"><path d="m8 10 4 4 4-4" /></svg>
+                            </button>
+                            <div class="dropdown-menu" id="menuSpacing" role="menu">
+                                <button class="menu-item" data-action="spacing-single">
+                                    <span class="spacing-glyph" style="--gap: 2px"><i></i><i></i><i></i></span>
+                                    <span class="menu-label">Single</span><span class="menu-hint">1.0</span>
+                                </button>
+                                <button class="menu-item" data-action="spacing-115">
+                                    <span class="spacing-glyph" style="--gap: 2.5px"><i></i><i></i><i></i></span>
+                                    <span class="menu-label">Comfortable</span><span class="menu-hint">1.15</span>
+                                </button>
+                                <button class="menu-item" data-action="spacing-15">
+                                    <span class="spacing-glyph" style="--gap: 3.5px"><i></i><i></i><i></i></span>
+                                    <span class="menu-label">Relaxed</span><span class="menu-hint">1.5</span>
+                                </button>
+                                <button class="menu-item" data-action="double-space">
+                                    <span class="spacing-glyph" style="--gap: 5px"><i></i><i></i><i></i></span>
+                                    <span class="menu-label">Double</span><span class="menu-hint">2.0</span>
+                                </button>
+                            </div>
+                        </div>
+                    </div>
+                    <span class="tb-sep"></span>
+
+                    <div class="tb-group">
+                        <button class="tb-btn" data-action="bullet-list" data-tooltip="Bulleted list" aria-label="Bulleted list">
+                            <svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11" /><circle cx="4.5" cy="6" r="1" class="fill" /><circle cx="4.5" cy="12" r="1" class="fill" /><circle cx="4.5" cy="18" r="1" class="fill" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="center" title="Align Center">
-                            <svg viewBox="0 0 24 24">
-                                <line x1="3" y1="6" x2="21" y2="6" />
-                                <line x1="7" y1="12" x2="17" y2="12" />
-                                <line x1="5" y1="18" x2="19" y2="18" />
-                            </svg>
+                        <button class="tb-btn" data-action="enum-list" data-tooltip="Numbered list" aria-label="Numbered list">
+                            <svg viewBox="0 0 24 24"><path d="M10 6h10M10 12h10M10 18h10" /><path d="M4 4.5h1.5V9M4 9h3" /><path d="M7 19.5H4c0-1.2 3-1.8 3-3.2 0-.7-.6-1.3-1.5-1.3S4 15.5 4 16" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="align-right" title="Align Right">
-                            <svg viewBox="0 0 24 24">
-                                <line x1="3" y1="6" x2="21" y2="6" />
-                                <line x1="9" y1="12" x2="21" y2="12" />
-                                <line x1="6" y1="18" x2="21" y2="18" />
-                            </svg>
+                        <button class="tb-btn" data-action="outdent" data-tooltip="Decrease indent" aria-label="Decrease indent">
+                            <svg viewBox="0 0 24 24"><path d="M11 6h9M11 12h9M11 18h9" /><path d="M7 9 4 12l3 3" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="justify" title="Justify">
-                            <svg viewBox="0 0 24 24">
-                                <line x1="3" y1="6" x2="21" y2="6" />
-                                <line x1="3" y1="12" x2="21" y2="12" />
-                                <line x1="3" y1="18" x2="21" y2="18" />
-                            </svg>
+                        <button class="tb-btn" data-action="indent" data-tooltip="Increase indent" aria-label="Increase indent">
+                            <svg viewBox="0 0 24 24"><path d="M11 6h9M11 12h9M11 18h9" /><path d="m4 9 3 3-3 3" /></svg>
                         </button>
                     </div>
                     <span class="tb-sep"></span>
 
                     <div class="tb-group">
-                        <button class="tb-btn" data-action="bullet-list" title="Bullet List (-)">
-                            <svg viewBox="0 0 24 24">
-                                <line x1="8" y1="6" x2="21" y2="6" />
-                                <line x1="8" y1="12" x2="21" y2="12" />
-                                <line x1="8" y1="18" x2="21" y2="18" />
-                                <line x1="3" y1="6" x2="3.01" y2="6" />
-                                <line x1="3" y1="12" x2="3.01" y2="12" />
-                                <line x1="3" y1="18" x2="3.01" y2="18" />
-                            </svg>
+                        <button class="tb-btn" data-action="link" data-tooltip="Link" data-kbd="⌘K" aria-label="Insert link">
+                            <svg viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7L11.8 5.2" /><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7" /></svg>
                         </button>
-                        <button class="tb-btn" data-action="enum-list" title="Numbered List (+)">
-                            <svg viewBox="0 0 24 24">
-                                <line x1="10" y1="6" x2="21" y2="6" />
-                                <line x1="10" y1="12" x2="21" y2="12" />
-                                <line x1="10" y1="18" x2="21" y2="18" />
-                                <path d="M4 6h1v4" />
-                                <path d="M4 10h2" />
-                                <path d="M6 18H4c0-1 2-2 2-3s-1-1.5-2-1" />
-                            </svg>
-                        </button>
-                        <button class="tb-btn" data-action="outdent" title="Decrease Indent">
-                            <svg viewBox="0 0 24 24">
-                                <polyline points="7 8 3 12 7 16" />
-                                <line x1="21" y1="6" x2="11" y2="6" />
-                                <line x1="21" y1="12" x2="11" y2="12" />
-                                <line x1="21" y1="18" x2="11" y2="18" />
-                            </svg>
-                        </button>
-                        <button class="tb-btn" data-action="indent" title="Increase Indent">
-                            <svg viewBox="0 0 24 24">
-                                <polyline points="3 8 7 12 3 16" />
-                                <line x1="21" y1="6" x2="11" y2="6" />
-                                <line x1="21" y1="12" x2="11" y2="12" />
-                                <line x1="21" y1="18" x2="11" y2="18" />
-                            </svg>
-                        </button>
-                    </div>
-                    <span class="tb-sep"></span>
-
-                    <div class="tb-group">
-                        <button class="tb-btn" data-action="link" title="Insert Link (Cmd+K)">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
-                                <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
-                            </svg>
-                        </button>
-                        <button class="tb-btn" data-action="math" title="Equation ($...$, Cmd+E)">
-                            <svg viewBox="0 0 24 24">
-                                <path d="M18 4H6l6 8-6 8h12" />
-                            </svg>
+                        <button class="tb-btn" data-action="math" data-tooltip="Equation" data-kbd="⌘E" aria-label="Insert equation">
+                            <svg viewBox="0 0 24 24"><path d="M18 5H7l5.5 7L7 19h11" /></svg>
                         </button>
                         <div class="menu-wrap" id="toolbarTableWrap">
-                            <button class="tb-btn" id="btnToolbarTable" title="Insert 3 × 3 table (hover to pick a size)">
-                                <svg viewBox="0 0 24 24">
-                                    <rect x="3" y="3" width="18" height="18" rx="2" />
-                                    <line x1="3" y1="9" x2="21" y2="9" />
-                                    <line x1="3" y1="15" x2="21" y2="15" />
-                                    <line x1="9" y1="3" x2="9" y2="21" />
-                                    <line x1="15" y1="3" x2="15" y2="21" />
-                                </svg>
+                            <button class="tb-btn" id="btnToolbarTable" data-tooltip="Table" aria-label="Insert table">
+                                <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2.5" /><path d="M3.5 9.5h17M3.5 14.5h17M9.5 4v16M14.5 4v16" /></svg>
                             </button>
                             <div class="dropdown-menu table-picker-dropdown" id="toolbarTableDropdown">
                                 <div class="table-grid-picker" data-table-grid-picker></div>
                             </div>
                         </div>
-                        <button class="tb-btn" data-action="upload-image" title="Insert Image">
-                            <svg viewBox="0 0 24 24">
-                                <rect x="3" y="3" width="18" height="18" rx="2" />
-                                <circle cx="8.5" cy="8.5" r="1.5" />
-                                <polyline points="21 15 16 10 5 21" />
-                            </svg>
+                        <button class="tb-btn" data-action="upload-image" data-tooltip="Image" aria-label="Insert image">
+                            <svg viewBox="0 0 24 24"><rect x="3.5" y="4" width="17" height="16" rx="2.5" /><circle cx="9" cy="9.5" r="1.5" /><path d="m20.5 15-4.5-4.5L6 20" /></svg>
                         </button>
+                        <div class="menu-wrap">
+                            <button class="tb-btn tb-btn-text" data-menu-toggle="menuInsert" aria-haspopup="menu" data-tooltip="Insert more">
+                                <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
+                                <span>Insert</span>
+                            </button>
+                            <div class="dropdown-menu insert-menu" id="menuInsert" role="menu">
+                                <button class="menu-item" data-action="block-math">
+                                    <span class="tile"><svg viewBox="0 0 24 24"><path d="M16 7H8.5l4 5-4 5H16" /></svg></span>
+                                    <span class="menu-text"><span class="menu-label">Display equation</span><span class="menu-desc">Centered on its own line</span></span>
+                                    <span class="menu-kbd">⇧⌘E</span>
+                                </button>
+                                <button class="menu-item" data-action="figure">
+                                    <span class="tile"><svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="10" rx="1.5" /><path d="M8 18h8M10 21h4" /></svg></span>
+                                    <span class="menu-text"><span class="menu-label">Figure</span><span class="menu-desc">Image or table with a caption</span></span>
+                                </button>
+                                <button class="menu-item" data-action="columns">
+                                    <span class="tile"><svg viewBox="0 0 24 24"><path d="M4 6h6M4 10h6M4 14h6M4 18h6M14 6h6M14 10h6M14 14h6M14 18h4" /></svg></span>
+                                    <span class="menu-text"><span class="menu-label">Two columns</span><span class="menu-desc">Split text side by side</span></span>
+                                </button>
+                                <button class="menu-item" data-action="line">
+                                    <span class="tile"><svg viewBox="0 0 24 24"><path d="M4 12h16" /></svg></span>
+                                    <span class="menu-text"><span class="menu-label">Divider</span><span class="menu-desc">Horizontal line</span></span>
+                                </button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="footnote">
+                                    <span class="tile"><span class="glyph">a<sup>1</sup></span></span>
+                                    <span class="menu-text"><span class="menu-label">Footnote</span><span class="menu-desc">Note at the bottom of the page</span></span>
+                                </button>
+                                <button class="menu-item" data-action="label-ref">
+                                    <span class="tile"><svg viewBox="0 0 24 24"><path d="M3.5 12V5a1.5 1.5 0 0 1 1.5-1.5h7l8.5 8.5-8.5 8.5z" /><circle cx="8" cy="8" r="1.3" /></svg></span>
+                                    <span class="menu-text"><span class="menu-label">Label and reference</span><span class="menu-desc">Link to another part of the document</span></span>
+                                </button>
+                                <button class="menu-item" data-action="outline">
+                                    <span class="tile"><svg viewBox="0 0 24 24"><path d="M4 6h12M8 10h12M8 14h12M4 18h12" /></svg></span>
+                                    <span class="menu-text"><span class="menu-label">Table of contents</span><span class="menu-desc">Generated from your headings</span></span>
+                                </button>
+                                <button class="menu-item" data-action="pagebreak">
+                                    <span class="tile"><svg viewBox="0 0 24 24"><path d="M6 3v5h12V3M6 21v-5h12v5" /><path d="M3 12h2M8 12h2M14 12h2M19 12h2" /></svg></span>
+                                    <span class="menu-text"><span class="menu-label">Page break</span><span class="menu-desc">Start a new page</span></span>
+                                </button>
+                            </div>
+                        </div>
                     </div>
                 </div>
 
                 <div class="formatbar-right">
-                    <button class="tb-btn tb-compact" data-action="zoom-out" title="Zoom Out">−</button>
-                    <span
-                        id="zoomBadge"
-                        class="zoom-badge"
-                        data-action="zoom-fit"
-                        title="Fit Page Width"
-                        >100%</span
-                    >
-                    <button class="tb-btn tb-compact" data-action="zoom-in" title="Zoom In">+</button>
+                    <div class="menu-wrap">
+                        <button class="tb-btn tb-btn-zoom" data-menu-toggle="menuZoom" aria-haspopup="menu" data-tooltip="Zoom">
+                            <span id="zoomBadge" class="zoom-badge">100%</span>
+                            <svg viewBox="0 0 24 24" class="tb-mini-caret"><path d="m8 10 4 4 4-4" /></svg>
+                        </button>
+                        <div class="dropdown-menu align-right" id="menuZoom" role="menu">
+                            <button class="menu-item" data-action="zoom-in">
+                                <svg class="mi" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6M11 8v6" /></svg>
+                                <span class="menu-label">Zoom in</span>
+                            </button>
+                            <button class="menu-item" data-action="zoom-out">
+                                <svg class="mi" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5M8 11h6" /></svg>
+                                <span class="menu-label">Zoom out</span>
+                            </button>
+                            <div class="menu-divider"></div>
+                            <button class="menu-item" data-action="zoom-100">
+                                <svg class="mi" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" /><path d="M9 9v6M14 9v6" /></svg>
+                                <span class="menu-label">Actual size</span><span class="menu-hint">100%</span>
+                            </button>
+                            <button class="menu-item" data-action="zoom-fit">
+                                <svg class="mi" viewBox="0 0 24 24"><path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4" /></svg>
+                                <span class="menu-label">Fit to width</span>
+                            </button>
+                        </div>
+                    </div>
                 </div>
             </div>
         </header>
@@ -674,58 +467,54 @@
             <aside class="left-sidebar" id="leftSidebar" aria-hidden="true">
                 <div class="sidebar-tabs" role="tablist" aria-label="Workspace panels">
                     <span class="sidebar-tab-indicator" aria-hidden="true"></span>
-                    <button class="sidebar-tab active" id="sidebar-tab-thumbs" data-side-tab="thumbs" role="tab" aria-selected="true" tabindex="0" title="Pages">
-                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 7h8M8 11h8M8 15h5"/></svg>
+                    <button class="sidebar-tab active" id="sidebar-tab-thumbs" data-side-tab="thumbs" role="tab" aria-selected="true" tabindex="0" data-tooltip="Page thumbnails">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="7.5" height="10" rx="1.5"/><rect x="13.5" y="4" width="7.5" height="10" rx="1.5"/><path d="M3 18h7.5M13.5 18h7.5"/></svg>
                         <span class="sidebar-tab-label">Pages</span>
                     </button>
-                    <button class="sidebar-tab" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="false" tabindex="-1" title="Outline">
-                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4" cy="6" r="1"/><circle cx="4" cy="12" r="1"/><circle cx="4" cy="18" r="1"/></svg>
+                    <button class="sidebar-tab" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Headings and figures">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h10M8 11h12M8 16h10M4 20h8"/></svg>
                         <span class="sidebar-tab-label">Outline</span>
                     </button>
-                    <button class="sidebar-tab" id="sidebar-tab-errors" data-side-tab="errors" role="tab" aria-selected="false" tabindex="-1" title="Errors">
-                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v6M12 17h.01"/></svg>
+                    <button class="sidebar-tab" id="sidebar-tab-errors" data-side-tab="errors" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Errors and warnings">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5 21.5 20h-19z"/><path d="M12 10v4M12 17h.01"/></svg>
                         <span class="sidebar-tab-label">Errors</span><span class="tab-count-badge" id="errorsCountTabBadge"></span>
                     </button>
-                    <button class="sidebar-tab" id="sidebar-tab-files" data-side-tab="files" role="tab" aria-selected="false" tabindex="-1" title="Files">
-                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+                    <button class="sidebar-tab" id="sidebar-tab-files" data-side-tab="files" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Project files">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
                         <span class="sidebar-tab-label">Files</span>
                     </button>
-                    <button class="sidebar-tab" id="sidebar-tab-packages" data-side-tab="packages" role="tab" aria-selected="false" tabindex="-1" title="Universe">
-                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 9 5-9 5-9-5z"/><path d="m3 12 9 5 9-5M3 16l9 5 9-5"/></svg>
-                        <span class="sidebar-tab-label">Universe</span>
+                    <button class="sidebar-tab" id="sidebar-tab-packages" data-side-tab="packages" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Typst Universe packages">
+                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="m4 7.5 8 4.5 8-4.5M12 12v9"/></svg>
+                        <span class="sidebar-tab-label">Packages</span>
                     </button>
                 </div>
 
                 <div class="sidebar-pane active" id="sidePane-thumbs" role="tabpanel" aria-labelledby="sidebar-tab-thumbs"></div>
                 <div class="sidebar-pane" id="sidePane-outline" role="tabpanel" aria-labelledby="sidebar-tab-outline"></div>
                 <div class="sidebar-pane" id="sidePane-errors" role="tabpanel" aria-labelledby="sidebar-tab-errors">
-                    <div class="side-section-header">
-                        <span>Errors &amp; Warnings</span>
-                    </div>
                     <div id="errorsListHost"></div>
                 </div>
 
                 <div class="sidebar-pane" id="sidePane-files" role="tabpanel" aria-labelledby="sidebar-tab-files">
-                    <div class="side-section-header">
-                        <span>Files</span>
-                        <div class="side-header-actions">
-                            <button type="button" class="side-icon-btn" id="btnSideUploadFile" title="Upload files" aria-label="Upload files">
-                                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V3M7 8l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
-                            </button>
-                            <button type="button" class="side-icon-btn side-menu-trigger" id="btnSideNewFile" title="New" aria-label="New file or folder" aria-haspopup="menu" aria-expanded="false" popovertarget="newEntryMenu">
-                                <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6M12 12v6M9 15h6"/></svg>
-                            </button>
-                            <div class="side-popover" id="newEntryMenu" popover="auto">
-                                <div focusgroup="menu nomemory" aria-labelledby="btnSideNewFile">
-                                    <button type="button" class="side-menu-item" data-new-entry="file">
-                                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>
-                                        <span>File</span>
-                                    </button>
-                                    <button type="button" class="side-menu-item" data-new-entry="folder">
-                                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/></svg>
-                                        <span>Folder</span>
-                                    </button>
-                                </div>
+                    <div class="side-actions">
+                        <button type="button" class="side-btn side-btn-icon side-menu-trigger" id="btnSideNewFile" aria-haspopup="menu" aria-expanded="false" popovertarget="newEntryMenu">
+                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+                            <span>New</span>
+                        </button>
+                        <button type="button" class="side-btn side-btn-icon" id="btnSideUploadFile">
+                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 15v4a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-4"/></svg>
+                            <span>Upload</span>
+                        </button>
+                        <div class="side-popover" id="newEntryMenu" popover="auto">
+                            <div focusgroup="menu nomemory" aria-labelledby="btnSideNewFile">
+                                <button type="button" class="side-menu-item" data-new-entry="file">
+                                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg>
+                                    <span>File</span>
+                                </button>
+                                <button type="button" class="side-menu-item" data-new-entry="folder">
+                                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><path d="M12 11v6M9 14h6"/></svg>
+                                    <span>Folder</span>
+                                </button>
                             </div>
                         </div>
                     </div>
@@ -733,19 +522,20 @@
                 </div>
 
                 <div class="sidebar-pane" id="sidePane-packages" role="tabpanel" aria-labelledby="sidebar-tab-packages">
-                    <div class="side-section-header">
-                        <span>Packages</span>
-                        <button class="side-btn" id="btnRefreshUniverse" title="Sync Index">
-                            Sync
-                        </button>
-                    </div>
                     <div class="pkg-input-row">
-                        <input
-                            type="text"
-                            class="pkg-input"
-                            id="pkgSearchInput"
-                            placeholder="Search @preview/…"
-                        />
+                        <div class="search-field">
+                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                            <input
+                                type="search"
+                                class="pkg-input"
+                                id="pkgSearchInput"
+                                placeholder="Search packages"
+                                aria-label="Search Typst Universe packages"
+                            />
+                        </div>
+                        <button class="side-icon-btn" id="btnRefreshUniverse" data-tooltip="Refresh package list" aria-label="Refresh package list">
+                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/></svg>
+                        </button>
                     </div>
                     <div id="pkgRegistryStatus" class="side-status-text">
                         Loading…
@@ -767,16 +557,12 @@
                 <div class="source-mode-container" id="sourceModeContainer"></div>
             </main>
 
-            <!-- Debug Drawer (Accessible only via View -> Debug) -->
+            <!-- Debug Drawer (More → Developer tools) -->
             <aside class="debug-drawer" id="debugDrawer" aria-hidden="true">
                 <div class="debug-header">
-                    <span>Debug</span>
-                    <button
-                        class="tb-btn"
-                        id="btnCloseDebug"
-                        style="color: #94a3b8; padding: 2px 6px"
-                    >
-                        ✕
+                    <span>Developer tools</span>
+                    <button class="debug-close" id="btnCloseDebug" aria-label="Close developer tools">
+                        <svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg>
                     </button>
                 </div>
                 <div class="debug-stats">
@@ -816,7 +602,7 @@
             </aside>
         </div>
 
-        <!-- Unified Document Status Bar -->
+        <!-- Status bar -->
         <footer class="status-footer" id="statusFooter">
             <div class="status-footer-left">
                 <span class="footer-item footer-page-control" id="footerPageInfo">
@@ -829,16 +615,16 @@
                         value="1"
                         size="2"
                         aria-label="Current page number"
-                        title="Click to jump to page"
+                        title="Type a page number to jump to it"
                     />
                     <span id="footerPageTotal">of 1</span>
                 </span>
-                <span class="footer-sep">·</span>
+                <span class="footer-sep"></span>
                 <span class="footer-item" id="footerWordCount">0 words</span>
             </div>
             <div class="status-footer-right">
                 <span class="footer-item" id="footerCompileInfo">Ready</span>
-                <span class="footer-sep">·</span>
+                <span class="footer-sep"></span>
                 <span class="footer-item" id="footerLspInfo">LSP</span>
             </div>
         </footer>
@@ -846,57 +632,50 @@
         <div class="lsp-popup" id="lspPopup"></div>
         <div class="err-hover-tooltip" id="errHoverTooltip"></div>
         <div class="lsp-hover-tooltip" id="lspHoverTooltip" role="tooltip"></div>
+        <div class="ui-tooltip" id="uiTooltip" role="tooltip" aria-hidden="true"></div>
 
         <!-- Table Corner Context Menu -->
         <div class="table-context-menu" id="tableContextMenu">
             <div class="ctx-item">
                 <span>Add</span>
-                <span>▸</span>
+                <svg class="submenu-caret" viewBox="0 0 24 24"><path d="m10 7 5 5-5 5" /></svg>
                 <div class="ctx-submenu">
-                    <div class="ctx-item">
-                        <span>Column</span>
-                        <span>▸</span>
-                        <div class="ctx-submenu">
-                            <div class="ctx-item" data-tbl-op="add-col-before">Add Column Left</div>
-                            <div class="ctx-item" data-tbl-op="add-col-after">Add Column Right</div>
-                        </div>
-                    </div>
-                    <div class="ctx-item">
-                        <span>Row</span>
-                        <span>▸</span>
-                        <div class="ctx-submenu">
-                            <div class="ctx-item" data-tbl-op="add-row-above">Add Row Above</div>
-                            <div class="ctx-item" data-tbl-op="add-row-below">Add Row Below</div>
-                        </div>
-                    </div>
+                    <div class="ctx-item" data-tbl-op="add-col-before">Column left</div>
+                    <div class="ctx-item" data-tbl-op="add-col-after">Column right</div>
+                    <div class="ctx-divider"></div>
+                    <div class="ctx-item" data-tbl-op="add-row-above">Row above</div>
+                    <div class="ctx-item" data-tbl-op="add-row-below">Row below</div>
                 </div>
             </div>
             <div class="ctx-item">
                 <span>Remove</span>
-                <span>▸</span>
+                <svg class="submenu-caret" viewBox="0 0 24 24"><path d="m10 7 5 5-5 5" /></svg>
                 <div class="ctx-submenu">
-                    <div class="ctx-item" data-tbl-op="remove-col">Remove Column</div>
-                    <div class="ctx-item" data-tbl-op="remove-row">Remove Row</div>
+                    <div class="ctx-item ctx-danger" data-tbl-op="remove-col">This column</div>
+                    <div class="ctx-item ctx-danger" data-tbl-op="remove-row">This row</div>
                 </div>
             </div>
         </div>
 
         <!-- Pasted Image Modal -->
         <div class="modal-backdrop" id="imagePasteModal">
-            <div class="modal-card">
-                <div class="modal-title">Add Image</div>
+            <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="imagePasteModalTitle">
+                <div class="modal-title" id="imagePasteModalTitle">Add image</div>
+                <label class="modal-label" for="imagePasteNameInput">File name</label>
                 <input type="text" class="modal-input" id="imagePasteNameInput" value="" />
+                <div class="modal-hint">The image is saved next to the current file.</div>
                 <div class="modal-actions">
                     <button class="side-btn" id="btnCancelImagePaste">Cancel</button>
-                    <button class="side-btn modal-primary-btn" id="btnConfirmImagePaste">Insert</button>
+                    <button class="side-btn modal-primary-btn" id="btnConfirmImagePaste">Insert image</button>
                 </div>
             </div>
         </div>
 
         <!-- New File Modal -->
         <div class="modal-backdrop" id="newFileModal">
-            <div class="modal-card">
-                <div class="modal-title" id="newFileModalTitle">New File</div>
+            <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="newFileModalTitle">
+                <div class="modal-title" id="newFileModalTitle">New file</div>
+                <label class="modal-label" for="newFileNameInput">Name</label>
                 <input
                     type="text"
                     class="modal-input"

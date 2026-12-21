@@ -854,7 +854,7 @@ var TypstWasmBridge = {
         await TypstVFS.syncToTypstWasm($typst);
         var contentWidthPt = Math.max(
           260,
-          (EditorConfig.page.widthPx - EditorConfig.page.paddingH * 2) * EditorConfig.page.ptPerPx,
+          (EditorConfig.page.widthPx - EditorConfig.page.paddingH - (EditorConfig.page.paddingRight != null ? EditorConfig.page.paddingRight : EditorConfig.page.paddingH)) * EditorConfig.page.ptPerPx,
         ).toFixed(1);
 
         var anyUpdated = false;
@@ -1907,15 +1907,15 @@ var TypstWasmBridge = {
         badge.classList.remove('has-err', 'has-warn', 'wasm-idle', 'wasm-live');
         badge.classList.add('wasm-loading');
         badge.setAttribute('aria-label', 'Compiling Typst');
-        badge.title = 'Compiling Typst…';
+        badge.setAttribute('data-tooltip', 'Compiling…');
       } else {
         badge.classList.remove('wasm-loading');
         if (errCount > 0 || warnCount > 0) {
           var isErr = errCount > 0;
           var countNum = isErr ? errCount : warnCount;
           var labelText = isErr
-            ? (errCount + ' Typst error' + (errCount > 1 ? 's' : '') + ' — Open Errors Panel')
-            : (warnCount + ' Typst warning' + (warnCount > 1 ? 's' : '') + ' — Open Errors Panel');
+            ? (errCount + ' error' + (errCount > 1 ? 's' : '') + '. Click to see details.')
+            : (warnCount + ' warning' + (warnCount > 1 ? 's' : '') + '. Click to see details.');
           var badgeIcon = isErr
             ? '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><circle cx="12" cy="16" r="0.6" fill="currentColor"/></svg>'
             : '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><circle cx="12" cy="17" r="0.6" fill="currentColor"/></svg>';
@@ -1923,13 +1923,13 @@ var TypstWasmBridge = {
           badge.classList.remove('wasm-live', 'wasm-idle', 'has-err', 'has-warn');
           badge.classList.add(isErr ? 'has-err' : 'has-warn');
           badge.setAttribute('aria-label', labelText);
-          badge.title = labelText;
+          badge.setAttribute('data-tooltip', labelText);
         } else {
           badge.innerHTML = '';
           badge.classList.remove('has-err', 'has-warn', 'wasm-idle');
           badge.classList.add('wasm-live');
           badge.setAttribute('aria-label', 'No diagnostics');
-          badge.title = 'Open Errors Panel';
+          badge.setAttribute('data-tooltip', 'No errors');
         }
       }
     }

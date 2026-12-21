@@ -345,15 +345,98 @@ TypstWYSIWYGEditor.prototype.getPageStartOffsets = function() {
 
 TypstWYSIWYGEditor.prototype.applyPageDimensionsFromConfig = function() {
   if (!this.pageEl) return;
-  var dimKey = EditorConfig.page.widthPx + '|' + EditorConfig.page.heightPx + '|' + EditorConfig.page.paddingV + '|' + EditorConfig.page.paddingH;
+  var pg = EditorConfig.page;
+  var padR = pg.paddingRight != null ? pg.paddingRight : pg.paddingH;
+  var padB = pg.paddingBottom != null ? pg.paddingBottom : pg.paddingV;
+  var dimKey = [pg.widthPx, pg.heightPx, pg.paddingV, pg.paddingH, padR, padB].join('|');
   if (this._lastPageDimKey === dimKey) return;
+  var widthChanged = this._lastPageDimKey && this._lastPageDimKey.split('|')[0] !== String(pg.widthPx);
   this._lastPageDimKey = dimKey;
-  this.pageEl.style.setProperty('--page-width', EditorConfig.page.widthPx + 'px');
-  this.pageEl.style.setProperty('--page-min-height', EditorConfig.page.heightPx + 'px');
-  this.pageEl.style.setProperty('--page-margin-top', EditorConfig.page.paddingV + 'px');
-  this.pageEl.style.setProperty('--page-margin-bottom', EditorConfig.page.paddingV + 'px');
-  this.pageEl.style.setProperty('--page-margin-left', EditorConfig.page.paddingH + 'px');
-  this.pageEl.style.setProperty('--page-margin-right', EditorConfig.page.paddingH + 'px');
+  this.pageEl.style.setProperty('--page-width', pg.widthPx + 'px');
+  this.pageEl.style.setProperty('--page-min-height', pg.heightPx + 'px');
+  this.pageEl.style.setProperty('--page-margin-top', pg.paddingV + 'px');
+  this.pageEl.style.setProperty('--page-margin-bottom', padB + 'px');
+  this.pageEl.style.setProperty('--page-margin-left', pg.paddingH + 'px');
+  this.pageEl.style.setProperty('--page-margin-right', padR + 'px');
+  if (widthChanged) {
+    this._lastScaleKey = null;
+    if (typeof this.updateResponsiveScale === 'function') this.updateResponsiveScale();
+  }
+};
+
+// Paper sizes in points (Typst names).
+var TYPST_PAPER_PT = {
+  'a3': [841.89, 1190.55],
+  'a4': [595.28, 841.89],
+  'a5': [419.53, 595.28],
+  'a6': [297.64, 419.53],
+  'b5': [498.9, 708.66],
+  'us-letter': [612, 792],
+  'us-legal': [612, 1008],
+  'us-executive': [522, 756]
+};
+
+function typstLengthToPt(raw, fallbackPt) {
+  var m = String(raw || '').trim().match(/^(-?\d+(?:\.\d+)?)\s*(pt|mm|cm|in|em|px)?$/);
+  if (!m) return fallbackPt;
+  var v = parseFloat(m[1]);
+  switch (m[2]) {
+    case 'mm': return v * 72 / 25.4;
+    case 'cm': return v * 72 / 2.54;
+    case 'in': return v * 72;
+    case 'em': return v * 11;
+    case 'px': return v * 0.75;
+    default: return m[2] === 'pt' ? v : fallbackPt;
+  }
+}
+
+// Mirrors `#set page(...)` (paper, width, height, flipped, margin) onto the
+// editable page so Page size and Margins changes are visible immediately.
+TypstWYSIWYGEditor.prototype.applyPageSetRule = function(pageRules) {
+  pageRules = pageRules || {};
+  var ptPerPx = EditorConfig.page.ptPerPx;
+  // Without an explicit paper/size, keep the size the compiler last reported
+  // (it may come from a template the editor cannot see).
+  var paper = pageRules.paper && pageRules.paper.value
+    ? TYPST_PAPER_PT[String(pageRules.paper.value).toLowerCase()]
+    : null;
+  var wPt = paper ? paper[0] : EditorConfig.page.widthPx * ptPerPx;
+  var hPt = paper ? paper[1] : EditorConfig.page.heightPx * ptPerPx;
+  if (pageRules.width && pageRules.width.css) wPt = typstLengthToPt(pageRules.width.css, wPt);
+  if (pageRules.height && pageRules.height.css && pageRules.height.css !== 'auto') hPt = typstLengthToPt(pageRules.height.css, hPt);
+  if (paper && pageRules.flipped && String(pageRules.flipped.value) === 'true') {
+    var t = wPt; wPt = hPt; hPt = t;
+  }
+  var autoMargin = (2.5 / 21) * Math.min(wPt, hPt);
+  var sides = { top: autoMargin, right: autoMargin, bottom: autoMargin, left: autoMargin };
+  var marginRaw = pageRules.margin ? String(pageRules.margin.css || pageRules.margin.value || '').trim() : '';
+  if (marginRaw && marginRaw !== 'auto') {
+    if (marginRaw.charAt(0) === '(') {
+      var dict = {};
+      marginRaw.slice(1, -1).split(',').forEach(function(part) {
+        var kv = part.split(':');
+        if (kv.length === 2) dict[kv[0].trim()] = kv[1].trim();
+      });
+      var rest = dict.rest ? typstLengthToPt(dict.rest, autoMargin) : autoMargin;
+      var x = dict.x ? typstLengthToPt(dict.x, rest) : rest;
+      var y = dict.y ? typstLengthToPt(dict.y, rest) : rest;
+      sides.left = typstLengthToPt(dict.left || dict.inside, x);
+      sides.right = typstLengthToPt(dict.right || dict.outside, x);
+      sides.top = typstLengthToPt(dict.top, y);
+      sides.bottom = typstLengthToPt(dict.bottom, y);
+    } else {
+      var all = typstLengthToPt(marginRaw, autoMargin);
+      sides = { top: all, right: all, bottom: all, left: all };
+    }
+  }
+  var pg = EditorConfig.page;
+  pg.widthPx = +(wPt / ptPerPx).toFixed(1);
+  pg.heightPx = +(hPt / ptPerPx).toFixed(1);
+  pg.paddingH = +(sides.left / ptPerPx).toFixed(1);
+  pg.paddingRight = +(sides.right / ptPerPx).toFixed(1);
+  pg.paddingV = +(sides.top / ptPerPx).toFixed(1);
+  pg.paddingBottom = +(sides.bottom / ptPerPx).toFixed(1);
+  this.applyPageDimensionsFromConfig();
 };
 
 TypstWYSIWYGEditor.prototype.destroyActiveInlineCm = function() {
@@ -1178,6 +1261,7 @@ TypstWYSIWYGEditor.prototype.syncScaleStageHeight = function() {
 
 TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
   if (!this.pageEl) return;
+  this.applyPageSetRule(scope && scope.setRules && scope.setRules.page);
   var parRules = (scope && scope.setRules && scope.setRules.par) || {};
   var textRules = (scope && scope.setRules && scope.setRules.text) || {};
 
@@ -2687,7 +2771,7 @@ TypstWYSIWYGEditor.prototype.setupHoverDelegation = function() {
       var hint = errBadge.getAttribute('data-err-hint') || '';
       var br = errBadge.getBoundingClientRect();
       errTip.innerHTML =
-        '<div class="err-tip-title">Typst Error</div>' +
+        '<div class="err-tip-title">Error</div>' +
         '<div class="err-tip-msg">' + escapeHtml(msg) + '</div>' +
         (hint ? '<div class="err-tip-hint">' + escapeHtml(hint) + '</div>' : '') +
         '<div class="err-tip-action">Click to jump to location</div>';

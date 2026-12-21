@@ -13,6 +13,7 @@ import { WorkspaceSync } from './workspace-sync.js';
 import { TypstPackageCache } from './package-cache.js';
 import { initSidebarMenus } from './sidebar-menu.js';
 import { openFileViewer, isViewerFile } from './file-viewer.js';
+import { initTooltips } from './tooltips.js';
 import './styles.css';
 
 var editor = new TypstWYSIWYGEditor({
@@ -73,6 +74,7 @@ requestAnimationFrame(function() {
 initModeSwitch();
 initSidebarTabs();
 initSidebarMenus();
+initTooltips();
 
 var workspaceSync = null;
 if (TypstVFS.localMode && localApi) {
@@ -261,12 +263,46 @@ var topMenuWraps = document.querySelectorAll('.menu-wrap[data-top-menu]');
 var menuCloseTimer = null;
 var pinnedMenuId = null;
 
+function syncMenuTriggers() {
+  var triggers = document.querySelectorAll('[data-menu-toggle]');
+  for (var i = 0; i < triggers.length; i++) {
+    var menu = document.getElementById(triggers[i].getAttribute('data-menu-toggle'));
+    var isOpen = Boolean(menu && menu.classList.contains('open'));
+    triggers[i].classList.toggle('menu-open', isOpen);
+    triggers[i].setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+}
+
+// Menus inside the horizontally scrollable toolbar would be clipped by it,
+// so they float with fixed positioning anchored to their trigger.
+function placeToolbarMenu(menu) {
+  var scroller = menu.closest('.formatbar-scroll');
+  if (!scroller) return;
+  var anchor = menu.parentElement;
+  var r = anchor.getBoundingClientRect();
+  menu.style.position = 'fixed';
+  menu.style.top = Math.round(r.bottom + 6) + 'px';
+  menu.style.left = '0px';
+  var w = menu.offsetWidth;
+  menu.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - w - 8, r.left))) + 'px';
+}
+
 function openMenuById(targetId) {
   clearTimeout(menuCloseTimer);
   var allMenus = document.querySelectorAll('.dropdown-menu');
   for (var i = 0; i < allMenus.length; i++) {
     allMenus[i].classList.toggle('open', allMenus[i].id === targetId);
+    if (allMenus[i].id === targetId) placeToolbarMenu(allMenus[i]);
   }
+  syncMenuTriggers();
+}
+
+var formatScroller = document.querySelector('.formatbar-scroll');
+if (formatScroller) {
+  formatScroller.addEventListener('scroll', function() {
+    var openMenu = formatScroller.querySelector('.dropdown-menu.open');
+    if (openMenu) placeToolbarMenu(openMenu);
+  }, { passive: true });
 }
 
 function closeAllMenus() {
@@ -280,6 +316,7 @@ function closeAllMenus() {
   for (var s = 0; s < allSubs.length; s++) {
     allSubs[s].classList.remove('submenu-open');
   }
+  syncMenuTriggers();
 }
 
 for (var mw = 0; mw < topMenuWraps.length; mw++) {
@@ -346,7 +383,7 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
           gridHtml += '<div class="table-grid-cell" data-row="' + r + '" data-col="' + c + '"></div>';
         }
       }
-      gridHtml += '</div><div class="table-grid-label">Insert Table</div>';
+      gridHtml += '</div><div class="table-grid-label">Insert table</div>';
       pickerEl.innerHTML = gridHtml;
 
       var labelEl = pickerEl.querySelector('.table-grid-label');
@@ -358,7 +395,7 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
           var cc = parseInt(cellEls[i].getAttribute('data-col'), 10);
           cellEls[i].classList.toggle('active', cr <= hRow && cc <= hCol);
         }
-        labelEl.textContent = hRow > 0 && hCol > 0 ? (hRow + ' × ' + hCol + ' Table') : 'Insert Table';
+        labelEl.textContent = hRow > 0 && hCol > 0 ? (hRow + ' × ' + hCol + ' table') : 'Insert table';
       }
 
       pickerEl.addEventListener('mouseover', function(e) {
@@ -444,6 +481,10 @@ document.addEventListener('click', function(e) {
   }
 
   closeAllMenus();
+});
+
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && document.querySelector('.dropdown-menu.open')) closeAllMenus();
 });
 
 // Toolbar & Menu Action Buttons

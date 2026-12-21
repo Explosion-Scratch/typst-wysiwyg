@@ -1,5 +1,5 @@
-// "Search menus": one box that finds every command in the header, its menus,
-// the paragraph style and text size lists, and the sidebar. Results run the
+// "Search the menus": one box that finds every command in the menubar,
+// toolbar, status bar and sidebar. Results run the
 // same control the user would have clicked, so behaviour never diverges.
 
 function text(el) {
@@ -19,39 +19,33 @@ function groupPath(el) {
 function collectCommands(editor) {
   var cmds = [];
   var seen = {};
-  function add(cmd) {
-    var key = cmd.group + '|' + cmd.label;
+  function add(cmd, key) {
+    key = key || (cmd.group + '|' + cmd.label);
     if (!cmd.label || seen[key]) return;
     seen[key] = true;
     cmds.push(cmd);
   }
 
-  document.querySelectorAll('.app-chrome [data-action], .status-footer [data-action]').forEach(function(el) {
-    var label = text(el.querySelector('.menu-label')) || el.getAttribute('data-tooltip') || el.getAttribute('aria-label') || text(el);
-    var group = groupPath(el) || (el.closest('.mode-switch') ? 'View' : 'Toolbar');
-    var kbd = text(el.querySelector('.menu-kbd')) || el.getAttribute('data-kbd') || '';
+  // The menubar is the canonical home of every command, so it names and
+  // groups them; toolbar and status-bar duplicates are skipped by action.
+  document.querySelectorAll('.menubar [data-action], .app-chrome [data-action], .status-footer [data-action]').forEach(function(el) {
     var action = el.getAttribute('data-action');
-    add({ label: label, group: group, kbd: kbd, run: function() { editor.executeAction(action); } });
+    if (action === 'menu-search') return;
+    var label = text(el.querySelector('.menu-label')) || el.getAttribute('data-label') || el.getAttribute('data-tooltip') || el.getAttribute('aria-label') || text(el);
+    var small = el.querySelector('.menu-label small');
+    if (small) label = label.replace(text(small), '').trim();
+    var group = groupPath(el) || 'Toolbar';
+    var kbd = text(el.querySelector('.menu-kbd')) || el.getAttribute('data-kbd') || '';
+    add({ label: label, group: group, kbd: kbd, run: function() { editor.executeAction(action); } }, 'action:' + action);
   });
 
-  document.querySelectorAll('#blockStyleSelect option').forEach(function(opt) {
-    add({ label: opt.textContent.trim(), group: 'Paragraph style', run: function() { editor.executeAction(opt.value); } });
+  add({ label: 'Table (3 × 3)', group: 'Insert', run: function() { editor.insertTable(3, 3); } });
+  [8, 9, 10, 11, 12, 14, 18, 24, 36].forEach(function(n) {
+    add({ label: 'Font size ' + n, group: 'Format', run: function() { editor.executeAction('set-font-size', n + 'pt'); } });
   });
-  document.querySelectorAll('#fontSizeSelect option').forEach(function(opt) {
-    if (!opt.value) return;
-    add({ label: opt.textContent.trim() + ' pt', group: 'Text size', run: function() { editor.executeAction('set-font-size', opt.value); } });
-  });
-
-  add({ label: 'Table', group: 'Insert', run: function() { editor.insertTable(3, 3); } });
-
   document.querySelectorAll('.sidebar-tab[data-side-tab]').forEach(function(tab) {
     add({ label: text(tab.querySelector('.sidebar-tab-label')), group: 'Sidebar', run: function() { editor.openSidebarTab(tab.getAttribute('data-side-tab')); } });
   });
-  add({ label: 'Toggle sidebar', group: 'View', kbd: '⌘\\', run: function() { editor.toggleSidebar(); } });
-  add({ label: 'New file', group: 'Files', run: function() { editor.promptNewEntryModal('file'); } });
-  add({ label: 'New folder', group: 'Files', run: function() { editor.promptNewEntryModal('folder'); } });
-  add({ label: 'Upload from computer', group: 'Files', run: function() { document.getElementById('btnSideUploadFile').click(); } });
-  add({ label: 'Show all tools', group: 'View', run: function() { document.getElementById('btnToggleTools').click(); } });
 
   return cmds;
 }
@@ -79,7 +73,7 @@ export function initMenuSearch(editor) {
   var input = document.getElementById('menuSearchInput');
   var list = document.getElementById('menuSearchList');
   var trigger = document.getElementById('btnMenuSearch');
-  if (!modal || !input || !list) return;
+  if (!modal || !input || !list) return { open: function() {} };
 
   var commands = [];
   var results = [];
@@ -178,4 +172,6 @@ export function initMenuSearch(editor) {
     e.preventDefault();
     run(Number(item.getAttribute('data-idx')));
   });
+
+  return { open: open };
 }

@@ -1582,6 +1582,15 @@ TypstBidirectionalCursor.prototype.renderCarets = function(cursors) {
     return;
   }
 
+  // Other views (Preview) clear the caret layer directly; drop carets that
+  // are no longer attached or they'd be positioned while invisible.
+  for (var d = this._caretEls.length - 1; d >= 0; d--) {
+    if (this._caretEls[d].parentNode !== this.caretLayerEl) {
+      this._caretEls.splice(d, 1);
+      this._prevCaretCoords.splice(d, 1);
+    }
+  }
+
   while (this._caretEls.length > cursors.length) {
     var rem = this._caretEls.pop();
     if (rem && rem.parentNode) rem.parentNode.removeChild(rem);

@@ -1,3 +1,4 @@
+import { lookupReference, describeReference } from './references.js';
 import { EditorConfig, escapeHtml, showToast } from './config.js';
 import { TypstBidirectionalCursor } from './cursor.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
@@ -362,6 +363,7 @@ TypstWYSIWYGEditor.prototype.applyPageDimensionsFromConfig = function() {
     this._lastScaleKey = null;
     if (typeof this.updateResponsiveScale === 'function') this.updateResponsiveScale();
   }
+  if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
 };
 
 // Paper sizes in points (Typst names).
@@ -494,6 +496,8 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
 
   this.render(true);
   this.updateResponsiveScale();
+  if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
+  if (nextMode === 'wysiwyg' && this.hiddenInput) this.hiddenInput.focus({ preventScroll: true });
   this.scheduleSessionSave();
 };
 
@@ -1313,6 +1317,40 @@ TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
 TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
   this._injectPageBreakMarkersOnly();
   this.layoutFootnoteAreas();
+  this._fitPageHeights();
+  if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
+};
+
+// Give every page its real height: each page-break divider is pushed down so
+// the page above it ends exactly one page body below where it started, and
+// the last page is padded out to a full page too.
+TypstWYSIWYGEditor.prototype._fitPageHeights = function() {
+  var root = this.contentEl;
+  if (!root) return;
+  var divs = root.querySelectorAll('.auto-page-break-divider, .page-break-divider');
+  for (var r0 = 0; r0 < divs.length; r0++) divs[r0].style.marginTop = '';
+  root.style.paddingBottom = '';
+  if (this.viewMode !== 'wysiwyg' || !divs.length) return;
+  var cfg = EditorConfig.page;
+  var bodyH = cfg.heightPx - cfg.paddingV - (cfg.paddingBottom != null ? cfg.paddingBottom : cfg.paddingV);
+  if (!(bodyH > 0)) return;
+  var rootRect = root.getBoundingClientRect();
+  var k = root.offsetHeight ? rootRect.height / root.offsetHeight : 1;
+  if (!(k > 0)) k = 1;
+  var startY = 0;
+  for (var i = 0; i < divs.length; i++) {
+    var d = divs[i];
+    var cs = getComputedStyle(d);
+    var mt = parseFloat(cs.marginTop) || 0;
+    var mb = parseFloat(cs.marginBottom) || 0;
+    var top = (d.getBoundingClientRect().top - rootRect.top) / k;
+    var used = top - mt - startY;
+    if (used < bodyH) d.style.marginTop = (mt + bodyH - used) + 'px';
+    startY = (d.getBoundingClientRect().bottom - rootRect.top) / k + mb;
+  }
+  var endY = root.getBoundingClientRect().height / k;
+  var lastUsed = endY - startY;
+  if (lastUsed < bodyH) root.style.paddingBottom = (bodyH - lastUsed) + 'px';
 };
 
 // Footnotes render as superscript numbers inline; their text is collected
@@ -1332,7 +1370,7 @@ TypstWYSIWYGEditor.prototype.layoutFootnoteAreas = function() {
     area.setAttribute('contenteditable', 'false');
     var html = '';
     for (var p = 0; p < pending.length; p++) {
-      html += '<div class="typ-footnote-item"><sup>' + escapeHtml(pending[p].num) + '</sup> ' + pending[p].body + '</div>';
+      html += '<div class="typ-footnote-item" data-fn-focus="' + escapeHtml(pending[p].focus) + '" title="Click to edit footnote"><sup>' + escapeHtml(pending[p].num) + '</sup> ' + pending[p].body + '</div>';
     }
     area.innerHTML = html;
     if (beforeEl) {
@@ -1348,7 +1386,7 @@ TypstWYSIWYGEditor.prototype.layoutFootnoteAreas = function() {
   for (var i = 0; i < nodes.length; i++) {
     var el = nodes[i];
     if (el.classList.contains('typ-fn-ref')) {
-      pending.push({ num: el.getAttribute('data-fn-num') || '', body: el.getAttribute('data-fn-body') || '' });
+      pending.push({ num: el.getAttribute('data-fn-num') || '', body: el.getAttribute('data-fn-body') || '', focus: el.getAttribute('data-fn-focus') || '' });
     } else {
       flush(el);
     }
@@ -1384,6 +1422,16 @@ TypstWYSIWYGEditor.prototype._injectPageBreakMarkersOnly = function() {
     if (oldMarkers[m].parentNode) oldMarkers[m].parentNode.removeChild(oldMarkers[m]);
   }
 
+  // Pages are hard breaks: a break may split the plain lines of a paragraph,
+  // but a break that falls inside a table, code box or other nested block
+  // moves that whole block to the next page instead of cutting through it.
+  var contentRoot = this.contentEl;
+  var atomicHost = function(vl) {
+    var blk = vl.closest ? vl.closest('.wysiwyg-block') : null;
+    if (blk && vl.parentNode !== blk && blk.parentNode === contentRoot) return blk;
+    return null;
+  };
+
   var pageNum = 2;
   for (var b = 0; b < naturalBreaks.length; b++) {
     var breakOffset = naturalBreaks[b];
@@ -1402,6 +1450,13 @@ TypstWYSIWYGEditor.prototype._injectPageBreakMarkersOnly = function() {
       var lStart = parseInt(vl.getAttribute('data-line-start'), 10);
       var lEnd = parseInt(vl.getAttribute('data-line-end'), 10);
       if (isNaN(lStart) || isNaN(lEnd)) continue;
+
+      var atomBlk = (breakOffset >= lStart && breakOffset <= lEnd) ? atomicHost(vl) : null;
+      if (atomBlk) {
+        contentRoot.insertBefore(marker, atomBlk);
+        inserted = true;
+        break;
+      }
 
       if (breakOffset === lStart) {
         vl.parentNode.insertBefore(marker, vl);
@@ -1599,7 +1654,40 @@ TypstWYSIWYGEditor.prototype.isErrorParagraphRegion = function(n) {
   return null;
 };
 
+// A snippet only sees its own code, so `#outline()` alone would list nothing.
+// Append the document's headings, hidden and out of flow, each preceded by a
+// page-counter update to the page it really lands on, so the table of
+// contents shows the real entries and page numbers.
+TypstWYSIWYGEditor.prototype.outlineHeadingsSuffix = function() {
+  var src = this.rawSource || '';
+  var breaks = TypstWasmBridge.naturalPageBreakOffsets || [];
+  var lines = src.split('\n');
+  var out = [];
+  var off = 0, fence = false, bi = 0, lastPage = 1;
+  for (var i = 0; i < lines.length; i++) {
+    var line = lines[i];
+    if (/^\s*```/.test(line)) {
+      fence = !fence;
+    } else if (!fence) {
+      var m = /^[ \t]*(=+)[ \t]+(.*\S)/.exec(line);
+      if (m) {
+        while (bi < breaks.length && breaks[bi] <= off) bi++;
+        var page = bi + 1;
+        if (page !== lastPage) {
+          out.push('#counter(page).update(' + page + ')');
+          lastPage = page;
+        }
+        var body = m[2].replace(/\s*<[\w:.-]+>\s*$/, '');
+        out.push('#heading(level: ' + m[1].length + ')[' + body + ']');
+      }
+    }
+    off += line.length + 1;
+  }
+  return out.length ? '\n#place(hide[\n' + out.join('\n') + '\n])' : '';
+};
+
 TypstWYSIWYGEditor.prototype.renderTypstBlockSvgState = function(rawBlockCode, fnName, slotKey, blockStartOffset) {
+  if (fnName === 'outline') rawBlockCode = String(rawBlockCode || '#outline()') + this.outlineHeadingsSuffix();
   var previewLine = String(rawBlockCode || ('#' + (fnName || 'block'))).split('\n')[0].trim();
   if (previewLine.length > 48) previewLine = previewLine.slice(0, 47) + '…';
   var fallback = '<span class="code-chip">' + escapeHtml(previewLine || ('#' + (fnName || 'block'))) + '</span>';
@@ -2467,10 +2555,13 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
 
       if (tok.fnName === 'footnote' && !this.isRangeFocused(tok.start, tok.end, true)) {
         this._footnoteSeq = (this._footnoteSeq || 0) + 1;
+        // Source offsets survive under data-fn-seg-* (ignored by caret
+        // mapping) so a click in the footnote area lands at that character.
         var fnBodyHtml = this.renderInlineNodes(tok.children, scope)
-          .replace(/\sdata-(?:seg-start|seg-end|seg-kind|focus-offset|owner-id|owner-chip|inner-start|inner-end)="[^"]*"/g, '');
+          .replace(/\sdata-(?:seg-kind|focus-offset|owner-id|owner-chip|inner-start|inner-end)="[^"]*"/g, '')
+          .replace(/\sdata-seg-(start|end)="/g, ' data-fn-seg-$1="');
         out +=
-          '<sup class="typ-fn-ref" data-fn-num="' + this._footnoteSeq + '" data-fn-body="' + escapeHtml(fnBodyHtml) + '"' +
+          '<sup class="typ-fn-ref" data-fn-num="' + this._footnoteSeq + '" data-fn-body="' + escapeHtml(fnBodyHtml) + '" data-fn-focus="' + tok.bodyStart + '"' +
             ' data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(tok.end, tok.bodyStart) + '"' +
             ' title="Footnote ' + this._footnoteSeq + ' (click to edit)">' + this._footnoteSeq + '</sup>';
         continue;
@@ -2588,7 +2679,7 @@ TypstWYSIWYGEditor.prototype.renderCiteToken = function(tok, scope) {
   var raw = this.rawSource.slice(tok.start, tok.end);
   var focused = this.isInlinePillFocused(tok.start, tok.end);
   var segAttrs = ' data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(tok.end, tok.start + 1) + '"';
-  var title = ' title="' + escapeHtml(raw) + '"';
+  var title = '';
 
   if (focused) {
     var parts = '';
@@ -2682,6 +2773,35 @@ TypstWYSIWYGEditor.prototype.resolveHoverOffsetFromEvent = function(e, chipTarge
   return isNaN(fallbackOff) ? null : Math.max(0, Math.min(this.rawSource.length, fallbackOff));
 };
 
+function referenceKeyAt(src, offset) {
+  var start = Math.max(0, offset - 80);
+  var before = src.slice(start, offset + 1);
+  var at = before.lastIndexOf('@');
+  if (at === -1) return null;
+  var m = /^@([A-Za-z0-9_:.-]*[A-Za-z0-9_])/.exec(src.slice(start + at));
+  if (!m) return null;
+  var end = start + at + m[0].length;
+  return offset <= end ? m[1] : null;
+}
+
+function referenceCardHtml(ref) {
+  if (ref.kind === 'cite') {
+    var meta = [ref.author, ref.year].filter(Boolean).join(' · ');
+    return '<div class="ref-card">' +
+      '<div class="ref-card-kind">Citation · ' + escapeHtml(ref.key) + '</div>' +
+      (ref.title ? '<div class="ref-card-title">' + escapeHtml(ref.title) + '</div>' : '') +
+      (meta ? '<div class="ref-card-meta">' + escapeHtml(meta) + '</div>' : '') +
+      (ref.venue ? '<div class="ref-card-meta">' + escapeHtml(ref.venue) + '</div>' : '') +
+      '<div class="ref-card-file">' + escapeHtml(ref.file) + '</div>' +
+      '</div>';
+  }
+  return '<div class="ref-card">' +
+    '<div class="ref-card-kind">Reference · ' + escapeHtml(ref.key) + '</div>' +
+    '<div class="ref-card-title">' + escapeHtml(describeReference(ref)) + '</div>' +
+    '<div class="ref-card-file">' + escapeHtml(ref.file) + '</div>' +
+    '</div>';
+}
+
 TypstWYSIWYGEditor.prototype.showLspHoverAt = async function(offset, anchorRect) {
   var tip = document.getElementById('lspHoverTooltip');
   if (!tip) return;
@@ -2719,6 +2839,14 @@ TypstWYSIWYGEditor.prototype.showLspHoverAt = async function(offset, anchorRect)
   }
 
   if (seq !== this._lspHoverSeq) return;
+
+  // Citations and references: show the bibliography entry or label target
+  // from the project, even when Tinymist has nothing to say about the key.
+  if (!hoverHtml) {
+    var refKey = referenceKeyAt(raw, offset);
+    var ref = refKey ? lookupReference(refKey, raw) : null;
+    if (ref) hoverHtml = referenceCardHtml(ref);
+  }
 
   // Hover shows documentation only. Completions belong to typing, not to
   // pointing at code, so they are never listed here.

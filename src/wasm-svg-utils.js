@@ -3,6 +3,10 @@ import { EditorConfig } from './config.js';
 export function stripSvgFileUris(svgStr) {
   if (!svgStr) return svgStr;
   return String(svgStr)
+    // typst.ts adds onclick="handleTypstLocation(...)" to links; the CSP
+    // blocks inline handlers, and the editor handles those clicks itself.
+    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
+    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
     .replace(/\b(?:xlink:)?(href|src)\s*=\s*(["'])\s*file:[^"']*\2/gi, '')
     .replace(/\b(?:xlink:)?(href|src)\s*=\s*file:[^\s>]+/gi, '');
 }

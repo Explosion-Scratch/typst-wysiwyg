@@ -7,196 +7,308 @@
     </head>
     <body>
         <!--
-            App chrome. Each feature has exactly one home:
-            - File name menu: folder, save, page size, margins, print
-            - Toolbar (by priority): search menus, styles, formatting, lists, insert
-            - Mode switch: Edit / Source / Preview
-            - Export: every output format
-            - More (⋯): find, select all, developer tools
+            App chrome, laid out like Google Docs:
+            - Title bar: sidebar toggle, file name, menubar (File … Help), diagnostics, Export
+            - Toolbar (rounded): most-used formatting; low-priority groups hide
+              on narrow screens (everything stays reachable from the menubar)
+            - Mode (Editing / Source / Preview) sits at the toolbar's right end
             - Status bar: page, words, save state, zoom
-            - Sidebar: pages, outline, errors, files, packages
-            The toolbar collapses low-priority groups to stay on one line;
-            the expand button switches to a two-row header with every tool.
         -->
-        <header class="app-chrome" id="appChrome" data-layout="compact">
-            <div class="topbar-left">
-                <button class="tb-btn" id="btnToggleSidebar" data-tooltip="Sidebar" data-kbd="⌘\" aria-label="Toggle sidebar"><i data-icon="sidebar"></i></button>
-                <div class="menu-wrap">
-                    <button class="doc-title" data-menu-toggle="menuFile" aria-haspopup="menu" data-tooltip="Document">
-                        <span class="doc-filename" id="activeFileNameLabel">main.typ</span><i data-icon="caretDown" class="doc-title-caret"></i>
-                    </button>
-                    <div class="dropdown-menu" id="menuFile" role="menu" data-group="Document">
-                        <button class="menu-item" data-action="open-folder"><i data-icon="folderOpen" class="mi"></i><span class="menu-label">Open folder…</span><span class="menu-kbd">⌘O</span></button>
-                        <button class="menu-item" data-action="save-typ"><i data-icon="save" class="mi"></i><span class="menu-label">Save</span><span class="menu-kbd">⌘S</span></button>
-                        <div class="menu-divider"></div>
-                        <div class="menu-item has-submenu"><i data-icon="paper" class="mi"></i><span class="menu-label">Page size</span><i data-icon="caretRight" class="submenu-caret"></i>
-                            <div class="dropdown-submenu" data-group="Page size">
-                                <button class="menu-item" data-action="page-a4"><span class="mi-space"></span><span class="menu-label">A4</span><span class="menu-hint">210 × 297 mm</span></button>
-                                <button class="menu-item" data-action="page-letter"><span class="mi-space"></span><span class="menu-label">US Letter</span><span class="menu-hint">8.5 × 11 in</span></button>
-                                <button class="menu-item" data-action="page-a5"><span class="mi-space"></span><span class="menu-label">A5</span><span class="menu-hint">148 × 210 mm</span></button>
+        <header class="app-chrome" id="appChrome" data-menus="shown">
+            <div class="titlebar">
+                <button class="tb-btn titlebar-sidebar" id="btnToggleSidebar" data-tooltip="Sidebar" data-kbd="⌘\" aria-label="Toggle sidebar"><i data-icon="sidebar"></i></button>
+                <div class="doc-block">
+                    <div class="doc-name-row">
+                        <input class="doc-title-input" id="docTitleInput" type="text" placeholder="Document title" aria-label="Document title" autocomplete="off" spellcheck="false" />
+                        <div class="menu-wrap doc-file-wrap">
+                            <button class="doc-filename" id="activeFileNameLabel" data-menu-toggle="menuDocFiles" aria-haspopup="menu" data-tooltip="Switch file">main.typ</button>
+                            <div class="dropdown-menu menu-doc-files" id="menuDocFiles" role="menu"></div>
+                        </div>
+                    </div>
+                    <nav class="menubar" role="menubar" aria-label="Main menu">
+                        <div class="menu-wrap">
+                            <button class="menubar-btn" data-menu-toggle="menuFile" aria-haspopup="menu">File</button>
+                            <div class="dropdown-menu" id="menuFile" role="menu" data-group="File">
+                                <button class="menu-item" data-action="new-file"><i data-icon="new" class="mi"></i><span class="menu-label">New file…</span></button>
+                                <button class="menu-item" data-action="new-folder"><i data-icon="folderPlus" class="mi"></i><span class="menu-label">New folder…</span></button>
+                                <button class="menu-item" data-action="open-file"><i data-icon="upload" class="mi"></i><span class="menu-label">Upload files…</span></button>
+                                <button class="menu-item" data-action="open-folder"><i data-icon="folderOpen" class="mi"></i><span class="menu-label">Open folder…</span><span class="menu-kbd">⌘O</span></button>
                                 <div class="menu-divider"></div>
-                                <button class="menu-item" data-action="page-custom"><span class="mi-space"></span><span class="menu-label">Custom…</span></button>
+                                <button class="menu-item" data-action="save-typ"><i data-icon="save" class="mi"></i><span class="menu-label">Save</span><span class="menu-kbd">⌘S</span></button>
+                                <div class="menu-divider"></div>
+                                <div class="menu-item has-submenu"><i data-icon="paper" class="mi"></i><span class="menu-label">Page size</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Page size">
+                                        <button class="menu-item" data-action="page-a4"><span class="menu-label">A4</span><span class="menu-hint">210 × 297 mm</span></button>
+                                        <button class="menu-item" data-action="page-letter"><span class="menu-label">US Letter</span><span class="menu-hint">8.5 × 11 in</span></button>
+                                        <button class="menu-item" data-action="page-a5"><span class="menu-label">A5</span><span class="menu-hint">148 × 210 mm</span></button>
+                                        <div class="menu-divider"></div>
+                                        <button class="menu-item" data-action="page-custom"><span class="menu-label">Custom size…</span></button>
+                                    </div>
+                                </div>
+                                <div class="menu-item has-submenu"><i data-icon="margins" class="mi"></i><span class="menu-label">Margins</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Margins">
+                                        <button class="menu-item" data-action="page-margins-narrow"><span class="menu-label">Narrow</span><span class="menu-hint">0.5 in</span></button>
+                                        <button class="menu-item" data-action="page-margins-normal"><span class="menu-label">Normal</span><span class="menu-hint">1 in</span></button>
+                                        <button class="menu-item" data-action="page-margins-wide"><span class="menu-label">Wide</span><span class="menu-hint">1.25 in</span></button>
+                                    </div>
+                                </div>
+                                <div class="menu-divider"></div>
+                                <div class="menu-item has-submenu"><i data-icon="export" class="mi"></i><span class="menu-label">Download</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Download">
+                                        <button class="menu-item" data-action="save-pdf-tab"><span class="menu-label">PDF document</span><span class="menu-hint">.pdf</span></button>
+                                        <button class="menu-item" data-action="export-png"><span class="menu-label">PNG image</span><span class="menu-hint">.png</span></button>
+                                        <button class="menu-item" data-action="export-svg"><span class="menu-label">SVG image</span><span class="menu-hint">.svg</span></button>
+                                        <button class="menu-item" data-action="export-html"><span class="menu-label">Web page</span><span class="menu-hint">.html</span></button>
+                                        <div class="menu-divider"></div>
+                                        <button class="menu-item" data-action="save-zip"><span class="menu-label">Whole project</span><span class="menu-hint">.zip</span></button>
+                                    </div>
+                                </div>
+                                <button class="menu-item" data-action="print"><i data-icon="printer" class="mi"></i><span class="menu-label">Print</span><span class="menu-kbd">⌘P</span></button>
                             </div>
                         </div>
-                        <div class="menu-item has-submenu"><i data-icon="margins" class="mi"></i><span class="menu-label">Margins</span><i data-icon="caretRight" class="submenu-caret"></i>
-                            <div class="dropdown-submenu" data-group="Margins">
-                                <button class="menu-item" data-action="page-margins-narrow"><span class="mi-space"></span><span class="menu-label">Narrow</span><span class="menu-hint">0.5 in</span></button>
-                                <button class="menu-item" data-action="page-margins-normal"><span class="mi-space"></span><span class="menu-label">Normal</span><span class="menu-hint">1 in</span></button>
-                                <button class="menu-item" data-action="page-margins-wide"><span class="mi-space"></span><span class="menu-label">Wide</span><span class="menu-hint">1.25 in</span></button>
-                            </div>
-                        </div>
-                        <div class="menu-divider"></div>
-                        <button class="menu-item" data-action="print"><i data-icon="printer" class="mi"></i><span class="menu-label">Print…</span><span class="menu-kbd">⌘P</span></button>
-                    </div>
-                </div>
-            </div>
-
-            <div class="formatbar" role="toolbar" aria-label="Formatting">
-                <div class="formatbar-scroll" id="formatbarScroll">
-                    <div class="tb-group" data-priority="0">
-                        <button class="tb-btn" id="btnMenuSearch" data-tooltip="Search menus" data-kbd="⌥/" aria-label="Search menus"><i data-icon="search"></i></button>
-                    </div>
-                    <div class="tb-group" data-priority="3">
-                        <button class="tb-btn" data-action="undo" data-tooltip="Undo" data-kbd="⌘Z" aria-label="Undo"><i data-icon="undo"></i></button>
-                        <button class="tb-btn" data-action="redo" data-tooltip="Redo" data-kbd="⇧⌘Z" aria-label="Redo"><i data-icon="redo"></i></button>
-                    </div>
-                    <div class="tb-group" data-priority="1">
-                        <select class="tb-select tb-select-style" id="blockStyleSelect" data-tooltip="Paragraph style" aria-label="Paragraph style">
-                            <option value="normal-text">Normal text</option>
-                            <option value="heading1">Heading 1</option>
-                            <option value="heading">Heading 2</option>
-                            <option value="heading3">Heading 3</option>
-                            <option value="quote">Quote</option>
-                            <option value="rect">Callout</option>
-                            <option value="codeblock">Code block</option>
-                        </select>
-                    </div>
-                    <div class="tb-group" data-priority="3">
-                        <select class="tb-select tb-select-sm" id="fontSizeSelect" data-tooltip="Text size" aria-label="Text size">
-                            <option value="">Size</option>
-                            <option value="9pt">9</option>
-                            <option value="10pt">10</option>
-                            <option value="11pt">11</option>
-                            <option value="12pt">12</option>
-                            <option value="14pt">14</option>
-                            <option value="18pt">18</option>
-                            <option value="24pt">24</option>
-                        </select>
-                    </div>
-                    <div class="tb-group" data-priority="1">
-                        <button class="tb-btn" data-action="bold" data-tooltip="Bold" data-kbd="⌘B" aria-label="Bold"><i data-icon="bold"></i></button>
-                        <button class="tb-btn" data-action="italic" data-tooltip="Italic" data-kbd="⌘I" aria-label="Italic"><i data-icon="italic"></i></button>
-                        <button class="tb-btn" data-action="underline" data-tooltip="Underline" data-kbd="⌘U" aria-label="Underline"><i data-icon="underline"></i></button>
-                    </div>
-                    <div class="tb-group" data-priority="3">
-                        <button class="tb-btn" data-action="strike" data-tooltip="Strikethrough" aria-label="Strikethrough"><i data-icon="strike"></i></button>
                         <div class="menu-wrap">
-                            <button class="tb-btn tb-btn-caret" data-menu-toggle="menuTextMore" aria-haspopup="menu" data-tooltip="More text styles" aria-label="More text styles"><i data-icon="caretDown"></i></button>
-                            <div class="dropdown-menu" id="menuTextMore" role="menu" data-group="Text style">
-                                <button class="menu-item" data-action="code"><i data-icon="code" class="mi"></i><span class="menu-label">Inline code</span></button>
-                                <button class="menu-item" data-action="superscript"><i data-icon="superscript" class="mi"></i><span class="menu-label">Superscript</span></button>
-                                <button class="menu-item" data-action="subscript"><i data-icon="subscript" class="mi"></i><span class="menu-label">Subscript</span></button>
-                                <button class="menu-item" data-action="smallcaps"><i data-icon="smallcaps" class="mi"></i><span class="menu-label">Small caps</span></button>
+                            <button class="menubar-btn" data-menu-toggle="menuEdit" aria-haspopup="menu">Edit</button>
+                            <div class="dropdown-menu" id="menuEdit" role="menu" data-group="Edit">
+                                <button class="menu-item" data-action="undo"><i data-icon="undo" class="mi"></i><span class="menu-label">Undo</span><span class="menu-kbd">⌘Z</span></button>
+                                <button class="menu-item" data-action="redo"><i data-icon="redo" class="mi"></i><span class="menu-label">Redo</span><span class="menu-kbd">⇧⌘Z</span></button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="select-all"><i data-icon="selectAll" class="mi"></i><span class="menu-label">Select all</span><span class="menu-kbd">⌘A</span></button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="find-replace"><i data-icon="search" class="mi"></i><span class="menu-label">Find and replace</span><span class="menu-kbd">⌘F</span></button>
                             </div>
                         </div>
-                    </div>
-                    <div class="tb-group" data-priority="3">
-                        <button class="tb-btn" data-action="text-color" data-tooltip="Text color" aria-label="Text color"><i data-icon="textColor"></i></button>
-                        <button class="tb-btn" data-action="highlight-color" data-tooltip="Highlight" aria-label="Highlight"><i data-icon="highlight"></i></button>
-                        <button class="tb-btn" data-action="clear-formatting" data-tooltip="Clear formatting" aria-label="Clear formatting"><i data-icon="clearFormat"></i></button>
-                    </div>
-                    <div class="tb-group" data-priority="2">
-                        <div class="menu-wrap menu-wrap-align">
-                            <button class="tb-btn tb-btn-split" data-menu-toggle="menuAlign" aria-haspopup="menu" data-tooltip="Alignment" aria-label="Alignment">
-                                <i data-icon="alignLeft" class="align-ico align-ico-left"></i><i data-icon="alignCenter" class="align-ico align-ico-center"></i><i data-icon="alignRight" class="align-ico align-ico-right"></i><i data-icon="alignJustify" class="align-ico align-ico-justify"></i><i data-icon="caretDown" class="tb-mini-caret"></i>
-                            </button>
-                            <div class="dropdown-menu" id="menuAlign" role="menu" data-group="Alignment">
-                                <button class="menu-item" data-action="align-left"><i data-icon="alignLeft" class="mi"></i><span class="menu-label">Left</span></button>
-                                <button class="menu-item" data-action="center"><i data-icon="alignCenter" class="mi"></i><span class="menu-label">Center</span></button>
-                                <button class="menu-item" data-action="align-right"><i data-icon="alignRight" class="mi"></i><span class="menu-label">Right</span></button>
-                                <button class="menu-item" data-action="justify"><i data-icon="alignJustify" class="mi"></i><span class="menu-label">Justify</span></button>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="tb-group" data-priority="4">
                         <div class="menu-wrap">
-                            <button class="tb-btn tb-btn-split" data-menu-toggle="menuSpacing" aria-haspopup="menu" data-tooltip="Line spacing" aria-label="Line spacing"><i data-icon="spacing"></i><i data-icon="caretDown" class="tb-mini-caret"></i></button>
-                            <div class="dropdown-menu" id="menuSpacing" role="menu" data-group="Line spacing">
-                                <button class="menu-item" data-action="spacing-single"><span class="mi-space"></span><span class="menu-label">Single</span><span class="menu-hint">1.0</span></button>
-                                <button class="menu-item" data-action="spacing-115"><span class="mi-space"></span><span class="menu-label">1.15</span></button>
-                                <button class="menu-item" data-action="spacing-15"><span class="mi-space"></span><span class="menu-label">1.5</span></button>
-                                <button class="menu-item" data-action="double-space"><span class="mi-space"></span><span class="menu-label">Double</span><span class="menu-hint">2.0</span></button>
+                            <button class="menubar-btn" data-menu-toggle="menuView" aria-haspopup="menu">View</button>
+                            <div class="dropdown-menu" id="menuView" role="menu" data-group="View">
+                                <button class="menu-item" data-action="mode-wysiwyg"><i data-icon="pencil" class="mi"></i><span class="menu-label">Editing</span></button>
+                                <button class="menu-item" data-action="mode-source"><i data-icon="fileCode" class="mi"></i><span class="menu-label">Typst source</span></button>
+                                <button class="menu-item" data-action="mode-svg"><i data-icon="eye" class="mi"></i><span class="menu-label">Preview</span></button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="toggle-sidebar"><i data-icon="sidebar" class="mi"></i><span class="menu-label">Sidebar</span><span class="menu-kbd">⌘\</span></button>
+                                <button class="menu-item" data-action="show-outline"><i data-icon="outline" class="mi"></i><span class="menu-label">Outline</span></button>
+                                <button class="menu-item" data-action="toggle-rulers"><i data-icon="ruler" class="mi"></i><span class="menu-label">Rulers</span></button>
+                                <button class="menu-item" data-action="toggle-menus"><i data-icon="caretUp" class="mi"></i><span class="menu-label">Hide the menus</span><span class="menu-kbd">⌃⇧F</span></button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="zoom-in" data-keep-open><i data-icon="plus" class="mi"></i><span class="menu-label">Zoom in</span><span class="menu-kbd">⌘=</span></button>
+                                <button class="menu-item" data-action="zoom-out" data-keep-open><i data-icon="minus" class="mi"></i><span class="menu-label">Zoom out</span><span class="menu-kbd">⌘−</span></button>
+                                <button class="menu-item" data-action="zoom-fit"><i data-icon="fitWidth" class="mi"></i><span class="menu-label">Fit to width</span></button>
                             </div>
                         </div>
-                    </div>
-                    <div class="tb-group" data-priority="2">
-                        <button class="tb-btn" data-action="bullet-list" data-tooltip="Bulleted list" aria-label="Bulleted list"><i data-icon="bullets"></i></button>
-                        <button class="tb-btn" data-action="enum-list" data-tooltip="Numbered list" aria-label="Numbered list"><i data-icon="numbers"></i></button>
-                    </div>
-                    <div class="tb-group" data-priority="4">
-                        <button class="tb-btn" data-action="outdent" data-tooltip="Decrease indent" aria-label="Decrease indent"><i data-icon="outdent"></i></button>
-                        <button class="tb-btn" data-action="indent" data-tooltip="Increase indent" aria-label="Increase indent"><i data-icon="indent"></i></button>
-                    </div>
-                    <div class="tb-group" data-priority="2">
-                        <button class="tb-btn" data-action="link" data-tooltip="Link" data-kbd="⌘K" aria-label="Link"><i data-icon="link"></i></button>
-                        <button class="tb-btn" data-action="math" data-tooltip="Equation" data-kbd="⌘E" aria-label="Equation"><i data-icon="math"></i></button>
-                        <div class="menu-wrap" id="toolbarTableWrap">
-                            <button class="tb-btn" id="btnToolbarTable" data-tooltip="Table" aria-label="Insert table"><i data-icon="table"></i></button>
-                            <div class="dropdown-menu table-picker-dropdown" id="toolbarTableDropdown" data-group="Insert">
-                                <div class="table-grid-picker" data-table-grid-picker></div>
-                            </div>
-                        </div>
-                        <button class="tb-btn" data-action="upload-image" data-tooltip="Image" aria-label="Image"><i data-icon="image"></i></button>
-                    </div>
-                    <div class="tb-group" data-priority="1">
                         <div class="menu-wrap">
-                            <button class="tb-btn tb-btn-text" data-menu-toggle="menuInsert" aria-haspopup="menu" data-tooltip="Insert"><i data-icon="plus"></i><span>Insert</span></button>
+                            <button class="menubar-btn" data-menu-toggle="menuInsert" aria-haspopup="menu">Insert</button>
                             <div class="dropdown-menu" id="menuInsert" role="menu" data-group="Insert">
+                                <button class="menu-item" data-action="upload-image"><i data-icon="image" class="mi"></i><span class="menu-label">Image…</span></button>
+                                <div class="menu-item has-submenu"><i data-icon="table" class="mi"></i><span class="menu-label">Table</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu table-picker-sub" data-group="Table">
+                                        <div class="table-grid-picker" data-table-grid-picker></div>
+                                    </div>
+                                </div>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="math"><i data-icon="math" class="mi"></i><span class="menu-label">Inline equation</span><span class="menu-kbd">⌘E</span></button>
                                 <button class="menu-item" data-action="block-math"><i data-icon="equation" class="mi"></i><span class="menu-label">Display equation</span><span class="menu-kbd">⇧⌘E</span></button>
+                                <button class="menu-item" data-action="codeblock"><i data-icon="code" class="mi"></i><span class="menu-label">Code block</span></button>
+                                <button class="menu-item" data-action="quote"><i data-icon="quote" class="mi"></i><span class="menu-label">Quote</span></button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="link"><i data-icon="link" class="mi"></i><span class="menu-label">Link</span><span class="menu-kbd">⌘K</span></button>
+                                <button class="menu-item" data-action="footnote"><i data-icon="footnote" class="mi"></i><span class="menu-label">Footnote</span></button>
+                                <button class="menu-item" data-action="cite"><i data-icon="at" class="mi"></i><span class="menu-label">Citation or reference</span><span class="menu-kbd">@</span></button>
+                                <button class="menu-item" data-action="label-ref"><i data-icon="label" class="mi"></i><span class="menu-label">Label</span></button>
+                                <div class="menu-divider"></div>
                                 <button class="menu-item" data-action="figure"><i data-icon="figure" class="mi"></i><span class="menu-label">Figure</span></button>
                                 <button class="menu-item" data-action="columns"><i data-icon="columns" class="mi"></i><span class="menu-label">Two columns</span></button>
-                                <button class="menu-item" data-action="line"><i data-icon="divider" class="mi"></i><span class="menu-label">Divider</span></button>
-                                <div class="menu-divider"></div>
-                                <button class="menu-item" data-action="footnote"><i data-icon="footnote" class="mi"></i><span class="menu-label">Footnote</span></button>
-                                <button class="menu-item" data-action="label-ref"><i data-icon="label" class="mi"></i><span class="menu-label">Label and reference</span></button>
-                                <button class="menu-item" data-action="outline"><i data-icon="toc" class="mi"></i><span class="menu-label">Table of contents</span></button>
+                                <button class="menu-item" data-action="line"><i data-icon="divider" class="mi"></i><span class="menu-label">Horizontal line</span></button>
                                 <button class="menu-item" data-action="pagebreak"><i data-icon="pagebreak" class="mi"></i><span class="menu-label">Page break</span></button>
+                                <button class="menu-item" data-action="outline"><i data-icon="toc" class="mi"></i><span class="menu-label">Table of contents</span></button>
                             </div>
+                        </div>
+                        <div class="menu-wrap">
+                            <button class="menubar-btn" data-menu-toggle="menuFormat" aria-haspopup="menu">Format</button>
+                            <div class="dropdown-menu" id="menuFormat" role="menu" data-group="Format">
+                                <div class="menu-item has-submenu"><i data-icon="bold" class="mi"></i><span class="menu-label">Text</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Text">
+                                        <button class="menu-item" data-action="bold"><i data-icon="bold" class="mi"></i><span class="menu-label">Bold</span><span class="menu-kbd">⌘B</span></button>
+                                        <button class="menu-item" data-action="italic"><i data-icon="italic" class="mi"></i><span class="menu-label">Italic</span><span class="menu-kbd">⌘I</span></button>
+                                        <button class="menu-item" data-action="underline"><i data-icon="underline" class="mi"></i><span class="menu-label">Underline</span><span class="menu-kbd">⌘U</span></button>
+                                        <button class="menu-item" data-action="strike"><i data-icon="strike" class="mi"></i><span class="menu-label">Strikethrough</span></button>
+                                        <button class="menu-item" data-action="superscript"><i data-icon="superscript" class="mi"></i><span class="menu-label">Superscript</span></button>
+                                        <button class="menu-item" data-action="subscript"><i data-icon="subscript" class="mi"></i><span class="menu-label">Subscript</span></button>
+                                        <button class="menu-item" data-action="smallcaps"><i data-icon="smallcaps" class="mi"></i><span class="menu-label">Small caps</span></button>
+                                        <button class="menu-item" data-action="code"><i data-icon="code" class="mi"></i><span class="menu-label">Inline code</span></button>
+                                    </div>
+                                </div>
+                                <div class="menu-item has-submenu"><i data-icon="paragraph" class="mi"></i><span class="menu-label">Paragraph styles</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Paragraph styles">
+                                        <button class="menu-item" data-action="normal-text"><span class="menu-label">Normal text</span><span class="menu-kbd">⌥⌘0</span></button>
+                                        <button class="menu-item" data-action="heading1"><span class="menu-label">Heading 1</span><span class="menu-kbd">⌥⌘1</span></button>
+                                        <button class="menu-item" data-action="heading"><span class="menu-label">Heading 2</span><span class="menu-kbd">⌥⌘2</span></button>
+                                        <button class="menu-item" data-action="heading3"><span class="menu-label">Heading 3</span><span class="menu-kbd">⌥⌘3</span></button>
+                                        <div class="menu-divider"></div>
+                                        <button class="menu-item" data-action="rect"><span class="menu-label">Callout box</span></button>
+                                    </div>
+                                </div>
+                                <div class="menu-item has-submenu"><i data-icon="alignLeft" class="mi"></i><span class="menu-label">Align and indent</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Align and indent">
+                                        <button class="menu-item" data-action="align-left"><i data-icon="alignLeft" class="mi"></i><span class="menu-label">Left</span></button>
+                                        <button class="menu-item" data-action="center"><i data-icon="alignCenter" class="mi"></i><span class="menu-label">Center</span></button>
+                                        <button class="menu-item" data-action="align-right"><i data-icon="alignRight" class="mi"></i><span class="menu-label">Right</span></button>
+                                        <button class="menu-item" data-action="justify"><i data-icon="alignJustify" class="mi"></i><span class="menu-label">Justified</span></button>
+                                        <div class="menu-divider"></div>
+                                        <button class="menu-item" data-action="indent"><i data-icon="indent" class="mi"></i><span class="menu-label">Increase indent</span><span class="menu-kbd">⌘]</span></button>
+                                        <button class="menu-item" data-action="outdent"><i data-icon="outdent" class="mi"></i><span class="menu-label">Decrease indent</span><span class="menu-kbd">⌘[</span></button>
+                                    </div>
+                                </div>
+                                <div class="menu-item has-submenu"><i data-icon="spacing" class="mi"></i><span class="menu-label">Line spacing</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Line spacing">
+                                        <button class="menu-item" data-action="spacing-single"><span class="menu-label">Single</span></button>
+                                        <button class="menu-item" data-action="spacing-115"><span class="menu-label">1.15</span></button>
+                                        <button class="menu-item" data-action="spacing-15"><span class="menu-label">1.5</span></button>
+                                        <button class="menu-item" data-action="double-space"><span class="menu-label">Double</span></button>
+                                    </div>
+                                </div>
+                                <div class="menu-item has-submenu"><i data-icon="bullets" class="mi"></i><span class="menu-label">Bullets and numbering</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Bullets and numbering">
+                                        <button class="menu-item" data-action="bullet-list"><i data-icon="bullets" class="mi"></i><span class="menu-label">Bulleted list</span><span class="menu-kbd">⇧⌘8</span></button>
+                                        <button class="menu-item" data-action="enum-list"><i data-icon="numbers" class="mi"></i><span class="menu-label">Numbered list</span><span class="menu-kbd">⇧⌘7</span></button>
+                                    </div>
+                                </div>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="text-color"><i data-icon="textColor" class="mi"></i><span class="menu-label">Text color…</span></button>
+                                <button class="menu-item" data-action="highlight-color"><i data-icon="highlight" class="mi"></i><span class="menu-label">Highlight color…</span></button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="clear-formatting"><i data-icon="clearFormat" class="mi"></i><span class="menu-label">Clear formatting</span></button>
+                            </div>
+                        </div>
+                        <div class="menu-wrap">
+                            <button class="menubar-btn" data-menu-toggle="menuTools" aria-haspopup="menu">Tools</button>
+                            <div class="dropdown-menu" id="menuTools" role="menu" data-group="Tools">
+                                <button class="menu-item" data-action="show-errors"><i data-icon="errors" class="mi"></i><span class="menu-label">Problems</span></button>
+                                <button class="menu-item" data-action="show-packages"><i data-icon="universe" class="mi"></i><span class="menu-label">Packages</span></button>
+                                <button class="menu-item" data-action="show-files"><i data-icon="files" class="mi"></i><span class="menu-label">Project files</span></button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="debug"><i data-icon="bug" class="mi"></i><span class="menu-label">Developer tools</span><span class="menu-kbd">⌥⌘D</span></button>
+                            </div>
+                        </div>
+                        <div class="menu-wrap">
+                            <button class="menubar-btn" data-menu-toggle="menuHelp" aria-haspopup="menu">Help</button>
+                            <div class="dropdown-menu" id="menuHelp" role="menu" data-group="Help">
+                                <button class="menu-item" data-action="menu-search"><i data-icon="search" class="mi"></i><span class="menu-label">Search the menus</span><span class="menu-kbd">⌥/</span></button>
+                                <div class="menu-divider"></div>
+                                <button class="menu-item" data-action="typst-docs"><i data-icon="book" class="mi"></i><span class="menu-label">Typst documentation</span><i data-icon="arrowSquareOut" class="menu-ext"></i></button>
+                            </div>
+                        </div>
+                    </nav>
+                </div>
+                <div class="titlebar-right">
+                    <button type="button" id="compilerBadge" class="compiler-badge wasm-idle" data-tooltip="Show problems" aria-label="Diagnostics"></button>
+                    <div class="menu-wrap">
+                        <button class="btn btn-export" data-menu-toggle="menuExport" aria-haspopup="menu"><i data-icon="export"></i><span>Export</span></button>
+                        <div class="dropdown-menu align-right" id="menuExport" role="menu" data-group="Export">
+                            <button class="menu-item" data-action="save-pdf-tab"><i data-icon="pdf" class="mi"></i><span class="menu-label">PDF document</span><span class="menu-kbd">⇧⌘S</span></button>
+                            <button class="menu-item" data-action="export-png"><i data-icon="png" class="mi"></i><span class="menu-label">PNG image</span></button>
+                            <button class="menu-item" data-action="export-svg"><i data-icon="svg" class="mi"></i><span class="menu-label">SVG image</span></button>
+                            <button class="menu-item" data-action="export-html"><i data-icon="html" class="mi"></i><span class="menu-label">Web page</span></button>
+                            <div class="menu-divider"></div>
+                            <button class="menu-item" data-action="save-zip"><i data-icon="zip" class="mi"></i><span class="menu-label">Whole project (.zip)</span></button>
                         </div>
                     </div>
                 </div>
-                <button class="tb-btn tb-expand" id="btnToggleTools" data-tooltip="Show all tools" aria-label="Show all tools" aria-expanded="false"><i data-icon="caretDown"></i></button>
             </div>
 
-            <div class="topbar-center">
-                <div class="mode-switch" role="group" aria-label="Editor mode">
-                    <span class="mode-switch-indicator" aria-hidden="true"></span>
-                    <button class="mode-switch-btn active" id="btnModeWysiwyg" data-action="mode-wysiwyg" data-tooltip="Edit the document visually">Edit</button>
-                    <button class="mode-switch-btn" id="btnModeSource" data-action="mode-source" data-tooltip="Edit the Typst source">Source</button>
-                    <button class="mode-switch-btn" id="btnModeSvg" data-action="mode-svg" data-tooltip="See the compiled pages">Preview</button>
-                </div>
-            </div>
-
-            <div class="topbar-right">
-                <button type="button" id="compilerBadge" class="compiler-badge wasm-idle" data-tooltip="Show errors" aria-label="Diagnostics"></button>
-                <div class="menu-wrap">
-                    <button class="btn btn-quiet" data-menu-toggle="menuExport" aria-haspopup="menu">Export<i data-icon="caretDown" class="btn-caret"></i></button>
-                    <div class="dropdown-menu align-right" id="menuExport" role="menu" data-group="Export">
-                        <button class="menu-item" data-action="save-pdf-tab"><i data-icon="pdf" class="mi"></i><span class="menu-label">PDF</span><span class="menu-kbd">⇧⌘S</span></button>
-                        <button class="menu-item" data-action="export-png"><i data-icon="png" class="mi"></i><span class="menu-label">PNG image</span></button>
-                        <button class="menu-item" data-action="export-svg"><i data-icon="svg" class="mi"></i><span class="menu-label">SVG image</span></button>
-                        <button class="menu-item" data-action="export-html"><i data-icon="html" class="mi"></i><span class="menu-label">HTML</span></button>
-                        <div class="menu-divider"></div>
-                        <button class="menu-item" data-action="save-zip"><i data-icon="zip" class="mi"></i><span class="menu-label">Project as ZIP</span></button>
+            <div class="toolbar-row">
+                <div class="formatbar" role="toolbar" aria-label="Formatting">
+                    <div class="formatbar-scroll" id="formatbarScroll">
+                        <div class="tb-group" data-priority="0">
+                            <button class="tb-btn" id="btnMenuSearch" data-tooltip="Search the menus" data-kbd="⌥/" aria-label="Search the menus"><i data-icon="search"></i></button>
+                        </div>
+                        <div class="tb-group" data-priority="3">
+                            <button class="tb-btn" data-action="undo" data-tooltip="Undo" data-kbd="⌘Z" aria-label="Undo"><i data-icon="undo"></i></button>
+                            <button class="tb-btn" data-action="redo" data-tooltip="Redo" data-kbd="⇧⌘Z" aria-label="Redo"><i data-icon="redo"></i></button>
+                            <button class="tb-btn" data-action="print" data-tooltip="Print" data-kbd="⌘P" aria-label="Print"><i data-icon="printer"></i></button>
+                        </div>
+                        <div class="tb-group" data-priority="1">
+                            <div class="menu-wrap menu-wrap-style">
+                                    <button class="tb-btn tb-style-trigger" id="blockStyleTrigger" data-menu-toggle="menuBlockStyle" aria-haspopup="menu" data-tooltip="Styles" aria-label="Paragraph style"><span class="tb-style-label" id="blockStyleLabel">Normal text</span><i data-icon="caretDown" class="tb-mini-caret"></i></button>
+                                    <div class="dropdown-menu menu-styles" id="menuBlockStyle" role="menu" data-group="Paragraph styles">
+                                        <button class="menu-item style-item" data-action="normal-text" data-style-preview="Normal text" data-label="Normal text"><span class="style-preview" data-style="normal-text">Normal text</span></button>
+                                        <button class="menu-item style-item" data-action="heading1" data-style-preview="#heading(level: 1, outlined: false)[Heading 1]" data-label="Heading 1"><span class="style-preview" data-style="heading1">Heading 1</span></button>
+                                        <button class="menu-item style-item" data-action="heading" data-style-preview="#heading(level: 2, outlined: false)[Heading 2]" data-label="Heading 2"><span class="style-preview" data-style="heading">Heading 2</span></button>
+                                        <button class="menu-item style-item" data-action="heading3" data-style-preview="#heading(level: 3, outlined: false)[Heading 3]" data-label="Heading 3"><span class="style-preview" data-style="heading3">Heading 3</span></button>
+                                        <button class="menu-item style-item" data-action="quote" data-style-preview="#quote(block: true)[Quote]" data-label="Quote"><span class="style-preview" data-style="quote">Quote</span></button>
+                                        <button class="menu-item style-item" data-action="rect" data-style-preview="#rect(inset: 10pt, radius: 4pt)[Callout]" data-label="Callout"><span class="style-preview" data-style="rect">Callout</span></button>
+                                        <button class="menu-item style-item" data-action="codeblock" data-style-preview="#raw(&quot;Code block&quot;, block: true)" data-label="Code block"><span class="style-preview" data-style="codeblock">Code block</span></button>
+                                    </div>
+                                </div>
+                        </div>
+                        <div class="tb-group tb-fontsize" data-priority="2">
+                            <button class="tb-btn tb-btn-sm" id="btnFontSizeDown" data-tooltip="Decrease font size" data-kbd="⇧⌘," aria-label="Decrease font size"><i data-icon="minus"></i></button>
+                            <input class="tb-size-input" id="fontSizeInput" type="text" inputmode="decimal" value="11" maxlength="4" data-tooltip="Type a size, or drag up or down" aria-label="Font size" autocomplete="off" spellcheck="false" />
+                            <button class="tb-btn tb-btn-sm" id="btnFontSizeUp" data-tooltip="Increase font size" data-kbd="⇧⌘." aria-label="Increase font size"><i data-icon="plus"></i></button>
+                        </div>
+                        <div class="tb-group" data-priority="1">
+                            <button class="tb-btn" data-action="bold" data-tooltip="Bold" data-kbd="⌘B" aria-label="Bold"><i data-icon="bold"></i></button>
+                            <button class="tb-btn" data-action="italic" data-tooltip="Italic" data-kbd="⌘I" aria-label="Italic"><i data-icon="italic"></i></button>
+                            <button class="tb-btn" data-action="underline" data-tooltip="Underline" data-kbd="⌘U" aria-label="Underline"><i data-icon="underline"></i></button>
+                            <button class="tb-btn tb-color" data-action="text-color" data-tooltip="Text color" aria-label="Text color"><i data-icon="textT"></i><span class="tb-color-bar"></span></button>
+                            <button class="tb-btn tb-color tb-color-hl" data-action="highlight-color" data-tooltip="Highlight color" aria-label="Highlight color"><i data-icon="highlight"></i><span class="tb-color-bar"></span></button>
+                        </div>
+                        <div class="tb-group" data-priority="2">
+                            <button class="tb-btn" data-action="link" data-tooltip="Insert link" data-kbd="⌘K" aria-label="Insert link"><i data-icon="link"></i></button>
+                            <button class="tb-btn" data-action="upload-image" data-tooltip="Insert image" aria-label="Insert image"><i data-icon="image"></i></button>
+                            <div class="menu-wrap" id="toolbarTableWrap">
+                                <button class="tb-btn" id="btnToolbarTable" data-tooltip="Insert table" aria-label="Insert table"><i data-icon="table"></i></button>
+                                <div class="dropdown-menu table-picker-dropdown" id="toolbarTableDropdown" data-group="Insert">
+                                    <div class="table-grid-picker" data-table-grid-picker></div>
+                                </div>
+                            </div>
+                            <button class="tb-btn" data-action="math" data-tooltip="Insert equation" data-kbd="⌘E" aria-label="Insert equation"><i data-icon="math"></i></button>
+                        </div>
+                        <div class="tb-group" data-priority="2">
+                            <div class="menu-wrap menu-wrap-align">
+                                <button class="tb-btn tb-btn-split" data-menu-toggle="menuAlign" aria-haspopup="menu" data-tooltip="Align" aria-label="Align">
+                                    <i data-icon="alignLeft" class="align-ico align-ico-left"></i><i data-icon="alignCenter" class="align-ico align-ico-center"></i><i data-icon="alignRight" class="align-ico align-ico-right"></i><i data-icon="alignJustify" class="align-ico align-ico-justify"></i><i data-icon="caretDown" class="tb-mini-caret"></i>
+                                </button>
+                                <div class="dropdown-menu menu-icons-row" id="menuAlign" role="menu" data-group="Align">
+                                    <button class="tb-btn" data-action="align-left" data-tooltip="Left" aria-label="Align left"><i data-icon="alignLeft"></i></button>
+                                    <button class="tb-btn" data-action="center" data-tooltip="Center" aria-label="Center"><i data-icon="alignCenter"></i></button>
+                                    <button class="tb-btn" data-action="align-right" data-tooltip="Right" aria-label="Align right"><i data-icon="alignRight"></i></button>
+                                    <button class="tb-btn" data-action="justify" data-tooltip="Justified" aria-label="Justify"><i data-icon="alignJustify"></i></button>
+                                </div>
+                            </div>
+                            <div class="menu-wrap">
+                                <button class="tb-btn tb-btn-split" data-menu-toggle="menuSpacing" aria-haspopup="menu" data-tooltip="Line spacing" aria-label="Line spacing"><i data-icon="spacing"></i><i data-icon="caretDown" class="tb-mini-caret"></i></button>
+                                <div class="dropdown-menu" id="menuSpacing" role="menu" data-group="Line spacing">
+                                    <button class="menu-item" data-action="spacing-single"><span class="menu-label">Single</span></button>
+                                    <button class="menu-item" data-action="spacing-115"><span class="menu-label">1.15</span></button>
+                                    <button class="menu-item" data-action="spacing-15"><span class="menu-label">1.5</span></button>
+                                    <button class="menu-item" data-action="double-space"><span class="menu-label">Double</span></button>
+                                </div>
+                            </div>
+                        </div>
+                        <div class="tb-group" data-priority="3">
+                            <button class="tb-btn" data-action="bullet-list" data-tooltip="Bulleted list" data-kbd="⇧⌘8" aria-label="Bulleted list"><i data-icon="bullets"></i></button>
+                            <button class="tb-btn" data-action="enum-list" data-tooltip="Numbered list" data-kbd="⇧⌘7" aria-label="Numbered list"><i data-icon="numbers"></i></button>
+                        </div>
+                        <div class="tb-group" data-priority="4">
+                            <button class="tb-btn" data-action="outdent" data-tooltip="Decrease indent" data-kbd="⌘[" aria-label="Decrease indent"><i data-icon="outdent"></i></button>
+                            <button class="tb-btn" data-action="indent" data-tooltip="Increase indent" data-kbd="⌘]" aria-label="Increase indent"><i data-icon="indent"></i></button>
+                            <button class="tb-btn" data-action="clear-formatting" data-tooltip="Clear formatting" aria-label="Clear formatting"><i data-icon="clearFormat"></i></button>
+                        </div>
                     </div>
-                </div>
-                <div class="menu-wrap">
-                    <button class="tb-btn" data-menu-toggle="menuMore" aria-haspopup="menu" data-tooltip="More" aria-label="More"><i data-icon="more"></i></button>
-                    <div class="dropdown-menu align-right" id="menuMore" role="menu" data-group="More">
-                        <button class="menu-item" data-action="find-replace"><i data-icon="search" class="mi"></i><span class="menu-label">Find and replace</span><span class="menu-kbd">⌘F</span></button>
-                        <button class="menu-item" data-action="select-all"><i data-icon="selectAll" class="mi"></i><span class="menu-label">Select all</span><span class="menu-kbd">⌘A</span></button>
-                        <div class="menu-divider"></div>
-                        <button class="menu-item" data-action="debug"><i data-icon="bug" class="mi"></i><span class="menu-label">Developer tools</span><span class="menu-kbd">⌥⌘D</span></button>
+                    <div class="formatbar-end">
+                        <div class="menu-wrap mode-wrap">
+                            <button class="tb-btn mode-trigger" data-menu-toggle="menuMode" aria-haspopup="menu" data-tooltip="Mode">
+                                <span class="mode-lbl mode-lbl-wysiwyg"><i data-icon="pencil"></i><span class="mode-text">Editing</span></span>
+                                <span class="mode-lbl mode-lbl-source"><i data-icon="fileCode"></i><span class="mode-text">Source</span></span>
+                                <span class="mode-lbl mode-lbl-svg"><i data-icon="eye"></i><span class="mode-text">Preview</span></span>
+                                <i data-icon="caretDown" class="tb-mini-caret"></i>
+                            </button>
+                            <div class="dropdown-menu align-right mode-menu" id="menuMode" role="menu" data-group="Mode">
+                                <button class="menu-item active" id="btnModeWysiwyg" data-action="mode-wysiwyg"><i data-icon="pencil" class="mi"></i><span class="menu-label">Editing<small>Edit the document directly</small></span></button>
+                                <button class="menu-item" id="btnModeSource" data-action="mode-source"><i data-icon="fileCode" class="mi"></i><span class="menu-label">Source<small>Edit the Typst code</small></span></button>
+                                <button class="menu-item" id="btnModeSvg" data-action="mode-svg"><i data-icon="eye" class="mi"></i><span class="menu-label">Preview<small>See the compiled pages</small></span></button>
+                            </div>
+                        </div>
+                        <button class="tb-btn tb-collapse" id="btnToggleTools" data-tooltip="Hide the menus" data-kbd="⌃⇧F" aria-label="Hide the menus" aria-expanded="true"><i data-icon="caretUp"></i></button>
                     </div>
                 </div>
             </div>
@@ -222,29 +334,26 @@
             <aside class="left-sidebar" id="leftSidebar" aria-hidden="true">
                 <div class="sidebar-tabs" role="tablist" aria-label="Workspace panels">
                     <span class="sidebar-tab-indicator" aria-hidden="true"></span>
-                    <button class="sidebar-tab active" id="sidebar-tab-thumbs" data-side-tab="thumbs" role="tab" aria-selected="true" tabindex="0" data-tooltip="Page thumbnails"><i data-icon="pages"></i><span class="sidebar-tab-label">Pages</span></button>
-                    <button class="sidebar-tab" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Headings and figures"><i data-icon="outline"></i><span class="sidebar-tab-label">Outline</span></button>
+                    <button class="sidebar-tab active" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="true" tabindex="0" data-tooltip="Headings and figures"><i data-icon="outline"></i><span class="sidebar-tab-label">Outline</span></button>
+                    <button class="sidebar-tab" id="sidebar-tab-thumbs" data-side-tab="thumbs" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Page thumbnails"><i data-icon="pages"></i><span class="sidebar-tab-label">Pages</span></button>
                     <button class="sidebar-tab" id="sidebar-tab-errors" data-side-tab="errors" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Errors and warnings"><i data-icon="errors"></i><span class="sidebar-tab-label">Errors</span><span class="tab-count-badge" id="errorsCountTabBadge"></span></button>
                     <button class="sidebar-tab" id="sidebar-tab-files" data-side-tab="files" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Project files"><i data-icon="files"></i><span class="sidebar-tab-label">Files</span></button>
                     <button class="sidebar-tab" id="sidebar-tab-packages" data-side-tab="packages" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Typst Universe packages"><i data-icon="universe"></i><span class="sidebar-tab-label">Packages</span></button>
                 </div>
 
-                <div class="sidebar-pane active" id="sidePane-thumbs" role="tabpanel" aria-labelledby="sidebar-tab-thumbs"></div>
-                <div class="sidebar-pane" id="sidePane-outline" role="tabpanel" aria-labelledby="sidebar-tab-outline"></div>
+                <div class="sidebar-pane" id="sidePane-thumbs" role="tabpanel" aria-labelledby="sidebar-tab-thumbs"></div>
+                <div class="sidebar-pane active" id="sidePane-outline" role="tabpanel" aria-labelledby="sidebar-tab-outline"></div>
                 <div class="sidebar-pane" id="sidePane-errors" role="tabpanel" aria-labelledby="sidebar-tab-errors">
                     <div id="errorsListHost"></div>
                 </div>
 
                 <div class="sidebar-pane" id="sidePane-files" role="tabpanel" aria-labelledby="sidebar-tab-files">
-                    <div class="side-actions">
-                        <button type="button" class="side-btn side-menu-trigger" id="btnSideNewFile" aria-haspopup="menu" aria-expanded="false" popovertarget="newEntryMenu"><i data-icon="plus"></i><span>New</span></button>
-                        <div class="side-popover" id="newEntryMenu" popover="auto">
-                            <div focusgroup="menu nomemory" aria-labelledby="btnSideNewFile">
-                                <button type="button" class="side-menu-item" data-new-entry="file"><i data-icon="new"></i><span>File</span></button>
-                                <button type="button" class="side-menu-item" data-new-entry="folder"><i data-icon="folderPlus"></i><span>Folder</span></button>
-                                <div class="menu-divider"></div>
-                                <button type="button" class="side-menu-item" id="btnSideUploadFile"><i data-icon="upload"></i><span>Upload from computer…</span></button>
-                            </div>
+                    <div class="pane-header">
+                        <span class="pane-title">Files</span>
+                        <div class="pane-actions">
+                            <button type="button" class="side-icon-btn" data-new-entry="file" data-tooltip="New file" aria-label="New file"><i data-icon="new"></i></button>
+                            <button type="button" class="side-icon-btn" data-new-entry="folder" data-tooltip="New folder" aria-label="New folder"><i data-icon="folderPlus"></i></button>
+                            <button type="button" class="side-icon-btn" id="btnSideUploadFile" data-tooltip="Upload files" aria-label="Upload files"><i data-icon="upload"></i></button>
                         </div>
                     </div>
                     <div id="fileTreeList" class="file-tree-list"></div>
@@ -263,16 +372,21 @@
             <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
 
             <!-- Main Workspace (WYSIWYG / Source / Preview) -->
-            <main class="workspace" id="workspace">
-                <div class="page-scale-stage" id="pageScaleStage">
-                    <div class="typst-page" id="typstPage" spellcheck="false">
-                        <div class="page-content" id="pageContent"></div>
-                        <div class="selection-layer" id="selectionLayer"></div>
-                        <div class="caret-layer" id="caretLayer"></div>
+            <div class="workspace-wrap" id="workspaceWrap">
+                <div class="ruler-corner" aria-hidden="true"></div>
+                <div class="ruler-h" id="rulerH" aria-hidden="true"></div>
+                <div class="ruler-v" id="rulerV" aria-hidden="true"></div>
+                <main class="workspace" id="workspace">
+                    <div class="page-scale-stage" id="pageScaleStage">
+                        <div class="typst-page" id="typstPage" spellcheck="false">
+                            <div class="page-content" id="pageContent"></div>
+                            <div class="selection-layer" id="selectionLayer"></div>
+                            <div class="caret-layer" id="caretLayer"></div>
+                        </div>
                     </div>
-                </div>
-                <div class="source-mode-container" id="sourceModeContainer"></div>
-            </main>
+                    <div class="source-mode-container" id="sourceModeContainer"></div>
+                </main>
+            </div>
 
             <!-- Debug Drawer (More → Developer tools) -->
             <aside class="debug-drawer" id="debugDrawer" aria-hidden="true">
@@ -281,32 +395,15 @@
                     <button class="debug-close" id="btnCloseDebug" aria-label="Close developer tools"><i data-icon="x"></i></button>
                 </div>
                 <div class="debug-stats">
-                    <div class="stat-box">
-                        <div class="stat-label">Cursors</div>
-                        <div class="stat-val" id="dbgCaret">0</div>
-                    </div>
-                    <div class="stat-box">
-                        <div class="stat-label">Visual Line</div>
-                        <div class="stat-val" id="dbgVLine">0 / 0</div>
-                    </div>
-                    <div class="stat-box">
-                        <div class="stat-label">AST / WASM</div>
-                        <div class="stat-val" id="dbgTime">0.0 ms</div>
-                    </div>
+                    <div class="stat-box"><span class="stat-label">Cursors</span><span class="stat-val" id="dbgCaret">0</span></div>
+                    <div class="stat-box"><span class="stat-label">Line</span><span class="stat-val" id="dbgVLine">0 / 0</span></div>
+                    <div class="stat-box"><span class="stat-label">Render</span><span class="stat-val" id="dbgTime">0.0 ms</span></div>
                 </div>
-                <div class="debug-tabs">
-                    <button type="button" class="debug-tab active" data-debug-tab="inter">
-                        Intermediate
-                    </button>
-                    <button type="button" class="debug-tab" data-debug-tab="diagnostics">
-                        Diagnostics
-                    </button>
-                    <button type="button" class="debug-tab" data-debug-tab="heals">
-                        Heals &amp; Scope
-                    </button>
-                    <button type="button" class="debug-tab" data-debug-tab="segments">
-                        AST &amp; VLines
-                    </button>
+                <div class="debug-tabs" role="tablist">
+                    <button type="button" class="debug-tab active" data-debug-tab="inter">Output</button>
+                    <button type="button" class="debug-tab" data-debug-tab="diagnostics">Problems</button>
+                    <button type="button" class="debug-tab" data-debug-tab="heals">Scope</button>
+                    <button type="button" class="debug-tab" data-debug-tab="segments">Layout</button>
                 </div>
                 <div class="debug-body">
                     <div class="debug-pane active" id="dbgPane-inter"></div>
@@ -316,6 +413,8 @@
                 </div>
             </aside>
         </div>
+
+        <button type="button" class="fab-outline" id="btnFabOutline" aria-label="Outline" data-tooltip="Outline"><i data-icon="listBullets"></i></button>
 
         <!-- Status bar -->
         <footer class="status-footer" id="statusFooter">
@@ -334,18 +433,21 @@
                 <span class="footer-item footer-dim" id="footerCompileInfo">Ready</span>
                 <span class="footer-item footer-dim" id="footerLspInfo">LSP</span>
                 <div class="zoom-control">
-                    <button class="footer-btn" data-action="zoom-out" data-tooltip="Zoom out" aria-label="Zoom out"><i data-icon="zoomOut"></i></button>
+                    <button class="footer-btn" data-action="zoom-out" data-tooltip="Zoom out" data-kbd="⌘−" aria-label="Zoom out"><i data-icon="minus"></i></button>
                     <div class="menu-wrap">
-                        <button class="footer-btn footer-zoom" data-menu-toggle="menuZoom" aria-haspopup="menu" data-tooltip="Zoom"><span id="zoomBadge" class="zoom-badge">100%</span></button>
+                        <span class="zoom-field"><input id="zoomInput" class="zoom-input" type="text" inputmode="numeric" value="100%" aria-label="Zoom" data-tooltip="Type a zoom level, or drag up or down" autocomplete="off" spellcheck="false" /><button class="footer-btn footer-zoom-caret" data-menu-toggle="menuZoom" aria-haspopup="menu" aria-label="Zoom presets"><i data-icon="caretUp"></i></button></span>
                         <div class="dropdown-menu drop-up align-right" id="menuZoom" role="menu" data-group="Zoom">
-                            <button class="menu-item" data-action="zoom-in" data-keep-open><i data-icon="zoomIn" class="mi"></i><span class="menu-label">Zoom in</span></button>
-                            <button class="menu-item" data-action="zoom-out" data-keep-open><i data-icon="zoomOut" class="mi"></i><span class="menu-label">Zoom out</span></button>
+                            <button class="menu-item" data-action="zoom-fit"><span class="menu-label">Fit to width</span></button>
                             <div class="menu-divider"></div>
-                            <button class="menu-item" data-action="zoom-fit"><i data-icon="fitWidth" class="mi"></i><span class="menu-label">Fit to width</span></button>
-                            <button class="menu-item" data-action="zoom-100"><span class="mi-space"></span><span class="menu-label">Actual size</span><span class="menu-hint">100%</span></button>
+                            <button class="menu-item" data-action="zoom-50"><span class="menu-label">50%</span></button>
+                            <button class="menu-item" data-action="zoom-75"><span class="menu-label">75%</span></button>
+                            <button class="menu-item" data-action="zoom-100"><span class="menu-label">100%</span></button>
+                            <button class="menu-item" data-action="zoom-125"><span class="menu-label">125%</span></button>
+                            <button class="menu-item" data-action="zoom-150"><span class="menu-label">150%</span></button>
+                            <button class="menu-item" data-action="zoom-200"><span class="menu-label">200%</span></button>
                         </div>
                     </div>
-                    <button class="footer-btn" data-action="zoom-in" data-tooltip="Zoom in" aria-label="Zoom in"><i data-icon="zoomIn"></i></button>
+                    <button class="footer-btn" data-action="zoom-in" data-tooltip="Zoom in" data-kbd="⌘=" aria-label="Zoom in"><i data-icon="plus"></i></button>
                 </div>
             </div>
         </footer>

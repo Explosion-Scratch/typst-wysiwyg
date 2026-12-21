@@ -6,6 +6,7 @@ import { TypstWYSIWYGEditor } from './editor.js';
 import { TypstWasmBridge, formatCompileErrorMessage } from './wasm-bridge.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
 import { TypstScopeEvaluator } from './scope.js';
+import { closeFileViewer } from './file-viewer.js';
 import { saveDirectoryHandle } from './session-store.js';
 import { icon } from './icons.js';
 
@@ -181,6 +182,7 @@ TypstWYSIWYGEditor.prototype.renameWorkspaceFile = async function(oldName) {
 };
 
 TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
+  closeFileViewer();
   var fObj = TypstVFS.getFile(fileName);
   if (!fObj || fObj.kind !== 'text') return;
   if (!opts || !opts.skipSync) {
@@ -657,14 +659,14 @@ TypstWYSIWYGEditor.prototype.updateResponsiveScale = function() {
   this.pageEl.style.transform = scale !== 1 ? ('scale(' + scale + ')') : 'none';
   this.syncScaleStageHeight();
 
-  var zoomBadge = document.getElementById('zoomBadge');
-  if (zoomBadge) zoomBadge.textContent = Math.round(scale * 100) + '%';
+  var zoomInput = document.getElementById('zoomInput');
+  if (zoomInput && document.activeElement !== zoomInput) zoomInput.value = Math.round(scale * 100) + '%';
 
   if (this.viewMode === 'wysiwyg') {
     this.cursorEngine.buildVisualLines();
     this.cursorEngine.renderSelections(this._activeInlineCm ? [] : this.cursors);
     this.cursorEngine.renderCarets(this._activeInlineCm ? [] : this.cursors);
-  }
+  }  if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
 };
 
 TypstWYSIWYGEditor.prototype.updateFooterStats = function() {
@@ -765,6 +767,7 @@ TypstWYSIWYGEditor.prototype.jumpToPage = function(pageNumber) {
 };
 
 TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
+  if (this._ui && this._ui.syncDocTitle) this._ui.syncDocTitle();
   var c = this.cursors[0] || { anchor: 0, head: 0 };
   var from = Math.min(c.anchor, c.head);
   var to = Math.max(c.anchor, c.head);
@@ -796,14 +799,23 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
   var rectCall = this.findEnclosingFuncCall('rect', head);
   var inCodeBlock = this.isCursorInsideCodeblock(head);
 
-  var blockSel = document.getElementById('blockStyleSelect');
-  if (blockSel) {
-    blockSel.value = isH1 ? 'heading1'
-      : (isH2 ? 'heading'
-      : (isH3 ? 'heading3'
-      : (quoteCall ? 'quote'
-      : (rectCall ? 'rect'
-      : (inCodeBlock ? 'codeblock' : 'normal-text')))));
+  var blockStyle = isH1 ? 'heading1'
+    : (isH2 ? 'heading'
+    : (isH3 ? 'heading3'
+    : (quoteCall ? 'quote'
+    : (rectCall ? 'rect'
+    : (inCodeBlock ? 'codeblock' : 'normal-text')))));
+  var styleMenu = document.getElementById('menuBlockStyle');
+  if (styleMenu) {
+    var styleItems = styleMenu.querySelectorAll('.style-item');
+    for (var si = 0; si < styleItems.length; si++) {
+      var on = styleItems[si].getAttribute('data-action') === blockStyle;
+      styleItems[si].classList.toggle('active', on);
+      if (on) {
+        var styleLabel = document.getElementById('blockStyleLabel');
+        if (styleLabel) styleLabel.textContent = styleItems[si].getAttribute('data-label');
+      }
+    }
   }
 
   var textCall = this.findEnclosingFuncCall('text', head);
@@ -824,16 +836,12 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
   if (!activeFontSize && textRules.size && textRules.size.css) {
     activeFontSize = textRules.size.css;
   }
-  var fontSizeSel = document.getElementById('fontSizeSelect');
-  if (fontSizeSel) {
-    var hasOption = false;
-    for (var oi = 0; oi < fontSizeSel.options.length; oi++) {
-      if (fontSizeSel.options[oi].value === activeFontSize) {
-        hasOption = true;
-        break;
-      }
-    }
-    fontSizeSel.value = hasOption ? activeFontSize : '';
+  var fontSizeInput = document.getElementById('fontSizeInput');
+  if (fontSizeInput && document.activeElement !== fontSizeInput && !document.body.classList.contains('scrubbing')) {
+    var fsPt = String(activeFontSize || '').match(/^([\d.]+)\s*pt$/);
+    var fsVal = fsPt ? String(+(+fsPt[1]).toFixed(1)) : '11';
+    fontSizeInput.value = fsVal;
+    fontSizeInput.setAttribute('data-value', fsVal);
   }
 
   var enclAlign = this.findEnclosingAlignAt(head);
@@ -1229,6 +1237,36 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     this.toggleSidebar();
     return;
   }
+  if (action === 'show-outline' || action === 'show-packages' || action === 'show-files') {
+    this.openSidebarTab(action === 'show-outline' ? 'outline' : (action === 'show-files' ? 'files' : 'packages'));
+    return;
+  }
+  if (action === 'new-folder') {
+    this.promptNewEntryModal('folder');
+    return;
+  }
+  if (action === 'toggle-menus') {
+    if (this._ui) this._ui.toggleMenus();
+    return;
+  }
+  if (action === 'menu-search') {
+    if (this._ui) this._ui.openMenuSearch();
+    return;
+  }
+  if (action === 'toggle-rulers') {
+    this.setRulersVisible(!this.rulersVisible);
+    return;
+  }
+  if (action === 'typst-docs') {
+    window.open('https://typst.app/docs/', '_blank', 'noopener');
+    return;
+  }
+  if (action === 'cite') {
+    this.insertTextAtCursors('@');
+    TypstCompletionEngine.triggerManualCompletion(this.rawSource, this.cursors[0].head, TypstVFS.activeFile);
+    this.updateLspPopup(true);
+    return;
+  }
 
   if (action === 'show-errors') {
     this.openSidebarTab('errors');
@@ -1248,11 +1286,12 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
 
-  if (action === 'zoom-in' || action === 'zoom-out' || action === 'zoom-fit' || action === 'zoom-100') {
-    if (action === 'zoom-fit') {
+  var zoomPreset = /^zoom-(\d+)$/.exec(action);
+  if (zoomPreset || action === 'zoom-in' || action === 'zoom-out' || action === 'zoom-fit') {
+    if (zoomPreset) {
+      this.zoomFactor = parseInt(zoomPreset[1], 10) / 100;
+    } else if (action === 'zoom-fit') {
       this.zoomFactor = null;
-    } else if (action === 'zoom-100') {
-      this.zoomFactor = 1.0;
     } else {
       var curScale = this.cursorEngine.scale || 1;
       var delta = action === 'zoom-in' ? EditorConfig.page.zoomStep : -EditorConfig.page.zoomStep;
@@ -1292,6 +1331,293 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     var marginSet = action === 'page-margins-narrow' ? '0.5in' : (action === 'page-margins-wide' ? '1.25in' : '1in');
     this._setPageArgs({ margin: marginSet });
     showToast('Margins: ' + marginSet);
+    return;
+  }
+  if (action === 'set-font-size' && extraVal) {
+    this.pushUndo();
+    var existingTextCall = this.findEnclosingFuncCall('text', from);
+    if (existingTextCall && existingTextCall.hasBody) {
+      var oldArgs = existingTextCall.hasArgs ? existingTextCall.argsStr : '';
+      var newArgs;
+      if (/\bsize\s*:/.test(oldArgs)) {
+        newArgs = oldArgs.replace(/(\bsize\s*:\s*)[^,)]+/, '$1' + extraVal);
+      } else {
+        newArgs = oldArgs.trim() ? ('size: ' + extraVal + ', ' + oldArgs) : ('size: ' + extraVal);
+      }
+      var updatedCall = '#text(' + newArgs + ')' + this.rawSource.slice(existingTextCall.bodyStart - 1, existingTextCall.end);
+      this.rawSource = this.rawSource.slice(0, existingTextCall.start) + updatedCall + this.rawSource.slice(existingTextCall.end);
+      var newBodyOff = existingTextCall.start + ('#text(' + newArgs + ')[').length;
+      this.cursors = [{ anchor: newBodyOff, head: newBodyOff + (existingTextCall.bodyEnd - existingTextCall.bodyStart), preferredX: null }];
+      this.render();
+      return;
+    }
+    var targetTxt = selText;
+    var wrapStart = from;
+    var wrapEnd = to;
+    if (from === to) {
+      var fsWord = this.getWordBoundsAt(from);
+      if (fsWord.end > fsWord.start) {
+        wrapStart = fsWord.start;
+        wrapEnd = fsWord.end;
+        targetTxt = this.rawSource.slice(wrapStart, wrapEnd);
+      } else {
+        targetTxt = 'text';
+      }
+    }
+    var textWrap = '#text(size: ' + extraVal + ')[' + targetTxt + ']';
+    this.rawSource = this.rawSource.slice(0, wrapStart) + textWrap + this.rawSource.slice(wrapEnd);
+    var fsStart = wrapStart + ('#text(size: ' + extraVal + ')[').length;
+    this.cursors = [{ anchor: fsStart, head: fsStart + targetTxt.length, preferredX: null }];
+    this.render();
+    return;
+  }
+
+  if (action === 'text-color' || action === 'highlight-color') {
+    var colorPicker = document.getElementById('colorPickerInput');
+    if (colorPicker) {
+      var fnNameColor = action === 'text-color' ? 'text' : 'highlight';
+      var activeColorCall = this.findEnclosingFuncCall(fnNameColor, from);
+      var existingHexMatch = activeColorCall && activeColorCall.argsStr ? activeColorCall.argsStr.match(/#([0-9a-fA-F]{6})/) : null;
+      colorPicker.value = existingHexMatch ? ('#' + existingHexMatch[1]) : (action === 'text-color' ? '#1d4ed8' : '#fef08a');
+      colorPicker.onchange = function() {
+        var hex = colorPicker.value;
+        self.pushUndo();
+        if (activeColorCall && activeColorCall.hasBody) {
+          var argsOld = activeColorCall.hasArgs ? activeColorCall.argsStr : '';
+          var argsNew = /\bfill\s*:/.test(argsOld)
+            ? argsOld.replace(/(\bfill\s*:\s*)(?:rgb\([^)]*\)|#[0-9a-fA-F]+|[a-zA-Z_-]+)/, '$1rgb("' + hex + '")')
+            : (argsOld.trim() ? ('fill: rgb("' + hex + '"), ' + argsOld) : ('fill: rgb("' + hex + '")'));
+          var bodySlice = self.rawSource.slice(activeColorCall.bodyStart - 1, activeColorCall.end);
+          var repCall = '#' + fnNameColor + '(' + argsNew + ')' + bodySlice;
+          self.rawSource = self.rawSource.slice(0, activeColorCall.start) + repCall + self.rawSource.slice(activeColorCall.end);
+          var bOff = activeColorCall.start + ('#' + fnNameColor + '(' + argsNew + ')[').length;
+          self.cursors = [{ anchor: bOff, head: bOff + (activeColorCall.bodyEnd - activeColorCall.bodyStart), preferredX: null }];
+          self.render();
+          return;
+        }
+        var inner = selText;
+        var cFrom = from;
+        var cTo = to;
+        if (cFrom === cTo) {
+          var cw = self.getWordBoundsAt(cFrom);
+          if (cw.end > cw.start) {
+            cFrom = cw.start;
+            cTo = cw.end;
+            inner = self.rawSource.slice(cFrom, cTo);
+          } else {
+            inner = 'text';
+          }
+        }
+        var snippet = '#' + fnNameColor + '(fill: rgb("' + hex + '"))[' + inner + ']';
+        self.rawSource = self.rawSource.slice(0, cFrom) + snippet + self.rawSource.slice(cTo);
+        var sOff = cFrom + snippet.indexOf('[') + 1;
+        self.cursors = [{ anchor: sOff, head: sOff + inner.length, preferredX: null }];
+        self.render();
+      };
+      colorPicker.click();
+    }
+    return;
+  }
+
+  if (action === 'bold' || action === 'italic' || action === 'code') {
+    var delim = action === 'bold' ? '*' : (action === 'italic' ? '_' : '`');
+    var existingDelim = this.isCursorInsideDelim(delim, from, to);
+    if (existingDelim) {
+      this.pushUndo();
+      var innerTxt = this.rawSource.slice(existingDelim.open + 1, existingDelim.close);
+      this.rawSource = this.rawSource.slice(0, existingDelim.open) + innerTxt + this.rawSource.slice(existingDelim.close + 1);
+      if (from === to) {
+        var newPos = Math.max(existingDelim.open, from - 1);
+        this.cursors = [{ anchor: newPos, head: newPos, preferredX: null }];
+      } else {
+        this.cursors = [{ anchor: existingDelim.open, head: existingDelim.open + innerTxt.length, preferredX: null }];
+      }
+      this.render();
+      return;
+    }
+    if (from === to) {
+      this.pushUndo();
+      var wBounds = this.getWordBoundsAt(from);
+      if (wBounds.end > wBounds.start) {
+        var wText = this.rawSource.slice(wBounds.start, wBounds.end);
+        this.rawSource = this.rawSource.slice(0, wBounds.start) + delim + wText + delim + this.rawSource.slice(wBounds.end);
+        this.cursors = [{ anchor: from + 1, head: from + 1, preferredX: null }];
+      } else {
+        this.rawSource = this.rawSource.slice(0, from) + delim + delim + this.rawSource.slice(from);
+        this.cursors = [{ anchor: from + 1, head: from + 1, preferredX: null }];
+      }
+      this.render();
+      return;
+    }
+    this.pushUndo();
+    this.rawSource = this.rawSource.slice(0, from) + delim + selText + delim + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 1, head: from + 1 + selText.length, preferredX: null }];
+    this.render();
+    return;
+  }
+
+  if (action === 'underline') {
+    this._toggleSimpleInlineFunc('underline', EditorDefaults.snippets.underline);
+    return;
+  }
+  if (action === 'strike') {
+    this._toggleSimpleInlineFunc('strike', EditorDefaults.snippets.strike);
+    return;
+  }
+  if (action === 'highlight') {
+    this._toggleSimpleInlineFunc('highlight', EditorDefaults.snippets.highlight);
+    return;
+  }
+  if (action === 'superscript') {
+    this._toggleSimpleInlineFunc('super', EditorDefaults.snippets.superscript);
+    return;
+  }
+  if (action === 'subscript') {
+    this._toggleSimpleInlineFunc('sub', EditorDefaults.snippets.subscript);
+    return;
+  }
+  if (action === 'smallcaps') {
+    this._toggleSimpleInlineFunc('smallcaps', EditorDefaults.snippets.smallcaps);
+    return;
+  }
+  if (action === 'footnote') {
+    this._toggleSimpleInlineFunc('footnote', EditorDefaults.snippets.footnote);
+    return;
+  }
+  if (action === 'link') {
+    this.pushUndo();
+    var linkCode = '#link("https://")[' + (selText || 'link text') + ']';
+    this.rawSource = this.rawSource.slice(0, from) + linkCode + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 15, head: from + 15, preferredX: null }];
+    this.render();
+    return;
+  }
+  if (action === 'clear-formatting') {
+    var curEq = this.cursorEngine.getEquationBoundsAt(this.rawSource, from);
+    if (curEq && from >= curEq.outerStart && to <= curEq.outerEnd) {
+      showToast('Equations are preserved by Clear Formatting');
+      return;
+    }
+    if (from === to) {
+      this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
+      return;
+    }
+    this.pushUndo();
+    var stripPlainFormatting = function(txt) {
+      return txt
+        .replace(/^(\s*)(?:={1,6}\s+|[-+]\s+)/gm, '$1')
+        .replace(/#(?:underline|strike|highlight|super|sub|smallcaps|text|align)(?:\([^)]*\))?\[([\s\S]*?)\]/g, '$1')
+        .replace(/[*_`]/g, '');
+    };
+    var preserved = [];
+    var scanIdx = 0;
+    while (scanIdx < selText.length) {
+      if (selText.slice(scanIdx, scanIdx + 3) === '```') {
+        var rawClose = selText.indexOf('```', scanIdx + 3);
+        var rawEnd = rawClose === -1 ? selText.length : rawClose + 3;
+        preserved.push(selText.slice(scanIdx, rawEnd));
+        scanIdx = rawEnd;
+        continue;
+      }
+      if (selText[scanIdx] === '$') {
+        var mClose = TypstBidirectionalTranspiler.findMathClose(selText, scanIdx + 1, selText.length);
+        var mEnd = mClose === -1 ? selText.length : mClose + 1;
+        preserved.push(selText.slice(scanIdx, mEnd));
+        scanIdx = mEnd;
+        continue;
+      }
+      var nextSpecial = selText.length;
+      var nextTick = selText.indexOf('```', scanIdx);
+      if (nextTick !== -1 && nextTick < nextSpecial) nextSpecial = nextTick;
+      var nextDollar = selText.indexOf('$', scanIdx);
+      if (nextDollar !== -1 && nextDollar < nextSpecial) nextSpecial = nextDollar;
+      if (nextSpecial > scanIdx) {
+        preserved.push(stripPlainFormatting(selText.slice(scanIdx, nextSpecial)));
+        scanIdx = nextSpecial;
+      } else {
+        preserved.push(stripPlainFormatting(selText.slice(scanIdx, scanIdx + 1)));
+        scanIdx++;
+      }
+    }
+    var stripped = preserved.join('');
+    this.rawSource = this.rawSource.slice(0, from) + stripped + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from, head: from + stripped.length, preferredX: null }];
+    this.render();
+    return;
+  }
+
+  if (action === 'math') {
+    this.pushUndo();
+    var mDefault = EditorDefaults.snippets.inlineMath;
+    var mWrap = '$' + (selText || mDefault) + '$';
+    this.rawSource = this.rawSource.slice(0, from) + mWrap + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 1, head: from + 1 + (selText || mDefault).length, preferredX: null }];
+    this.render();
+    return;
+  }
+  if (action === 'block-math') {
+    this.pushUndo();
+    var bmDefault = EditorDefaults.snippets.blockMath;
+    var bmWrap = '\n$ ' + (selText || bmDefault) + ' $\n';
+    this.rawSource = this.rawSource.slice(0, from) + bmWrap + this.rawSource.slice(to);
+    this.cursors = [{ anchor: from + 3, head: from + 3 + (selText || bmDefault).length, preferredX: null }];
+    this.render();
+    return;
+  }
+  if (action === 'normal-text') {
+    var qWrap = this.findEnclosingFuncCall('quote', from);
+    var rWrap = this.findEnclosingFuncCall('rect', from);
+    var targetWrap = qWrap || rWrap;
+    if (targetWrap && targetWrap.hasBody) {
+      this.pushUndo();
+      var wInner = this.rawSource.slice(targetWrap.bodyStart, targetWrap.bodyEnd).trim();
+      this.rawSource = this.rawSource.slice(0, targetWrap.start) + wInner + this.rawSource.slice(targetWrap.end);
+      this.cursors = [{ anchor: targetWrap.start, head: targetWrap.start + wInner.length, preferredX: null }];
+      this.render();
+      return;
+    }
+    this.applyHeadingLevel(0);
+    return;
+  }
+  if (action === 'heading1' || action === 'heading' || action === 'heading3' || action === 'heading4' || action === 'heading5' || action === 'heading6') {
+    var lvlMap = { heading1: 1, heading: 2, heading3: 3, heading4: 4, heading5: 5, heading6: 6 };
+    this.applyHeadingLevel(lvlMap[action]);
+    return;
+  }
+  if (action === 'bullet-list') {
+    this.toggleLinePrefix('- ', EditorConfig.formatting.listPrefixes);
+    return;
+  }
+  if (action === 'enum-list') {
+    this.toggleLinePrefix('+ ', EditorConfig.formatting.listPrefixes);
+    return;
+  }
+  if (action === 'indent' || action === 'outdent') {
+    var ls = this.rawSource.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
+    var le = this.rawSource.indexOf('\n', to);
+    if (le === -1) le = this.rawSource.length;
+    var seg = this.rawSource.slice(ls, le);
+    var updated = action === 'indent'
+      ? seg.replace(/^/gm, '  ')
+      : seg.replace(/^  /gm, '');
+    this.pushUndo();
+    this.rawSource = this.rawSource.slice(0, ls) + updated + this.rawSource.slice(le);
+    this.cursors = [{ anchor: ls, head: ls + updated.length, preferredX: null }];
+    this.render();
+    return;
+  }
+  if (action === 'justify') {
+    this.pushUndo();
+    if (/#set\s+par\([^)]*justify\s*:\s*true/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*justify\s*:\s*)true/, '$1false');
+    } else if (/#set\s+par\([^)]*justify\s*:\s*false/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*justify\s*:\s*)false/, '$1true');
+    } else if (/#set\s+par\(/.test(this.rawSource)) {
+      this.rawSource = this.rawSource.replace(/#set\s+par\(/, '#set par(justify: true, ');
+    } else {
+      this.rawSource = '#set par(justify: true)\n' + this.rawSource;
+    }
+    this.render();
     return;
   }
   if (action === 'spacing-single') {
@@ -1659,22 +1985,22 @@ TypstWYSIWYGEditor.prototype.updateDebugInspector = function() {
     var diags = TypstWasmBridge.getAllDiagnostics();
     var lspErr = TypstCompletionEngine.getLastError();
     var lspStatusLine = TypstCompletionEngine.isReady()
-      ? '<div style="color:#38bdf8;margin-top:4px;">Tinymist LSP: connected</div>'
+      ? '<div style="color:var(--accent-text);margin-top:4px;">Tinymist LSP: connected</div>'
       : (lspErr
-        ? '<div class="diag-card"><div style="font-weight:600;color:#fca5a5;">TINYMIST LSP ERROR</div><div>' + escapeHtml(lspErr) + '</div></div>'
-        : '<div style="color:#94a3b8;margin-top:4px;">Tinymist LSP: loading worker…</div>');
+        ? '<div class="diag-card"><div style="font-weight:600;color:var(--danger);">TINYMIST LSP ERROR</div><div>' + escapeHtml(lspErr) + '</div></div>'
+        : '<div style="color:var(--text-muted);margin-top:4px;">Tinymist LSP: loading worker…</div>');
 
     if (diags.length === 0) {
       diagPane.innerHTML =
-        '<div style="color:#10b981;font-weight:600;">✓ 0 Diagnostics</div>' +
-        '<div style="color:#94a3b8;margin-top:6px;">Compiled ' + TypstWasmBridge.pageCount + ' page(s) in ' + TypstWasmBridge.lastCompileMs + ' ms.</div>' +
+        '<div style="color:var(--success);font-weight:600;">✓ 0 Diagnostics</div>' +
+        '<div style="color:var(--text-muted);margin-top:6px;">Compiled ' + TypstWasmBridge.pageCount + ' page(s) in ' + TypstWasmBridge.lastCompileMs + ' ms.</div>' +
         lspStatusLine;
     } else {
       diagPane.innerHTML =
         diags.map(function(d) {
           return (
             '<div class="diag-card ' + escapeHtml(d.severity) + '">' +
-              '<div style="font-weight:600;color:#fca5a5;margin-bottom:4px;">' + escapeHtml((d.source ? d.source + ' · ' : '') + d.severity.toUpperCase()) + '</div>' +
+              '<div style="font-weight:600;color:var(--danger);margin-bottom:4px;">' + escapeHtml((d.source ? d.source + ' · ' : '') + d.severity.toUpperCase()) + '</div>' +
               '<div>' + escapeHtml(d.message) + '</div>' +
             '</div>'
           );
@@ -1698,15 +2024,22 @@ TypstWYSIWYGEditor.prototype.updateDebugInspector = function() {
 // Upserts named arguments of the first `#set page(...)` rule (creating one at
 // the top of the file if needed). A value of null removes that argument.
 TypstWYSIWYGEditor.prototype._setPageArgs = function(updates) {
+  return this._setSetRuleArgs('page', updates);
+};
+
+// Update (or add) named arguments of the first top-level `#set <fn>(...)`.
+// A null value removes that argument.
+TypstWYSIWYGEditor.prototype._setSetRuleArgs = function(fnName, updates) {
   var src = this.rawSource;
-  var m = /#set\s+page\s*\(/.exec(src);
+  var m = new RegExp('#set\\s+' + fnName + '\\s*\\(').exec(src);
   this.pushUndo();
   if (!m) {
     var parts = [];
     Object.keys(updates).forEach(function(k) {
       if (updates[k] !== null && updates[k] !== undefined) parts.push(k + ': ' + updates[k]);
     });
-    this.rawSource = '#set page(' + parts.join(', ') + ')\n' + src;
+    if (!parts.length) return;
+    this.rawSource = '#set ' + fnName + '(' + parts.join(', ') + ')\n' + src;
     var shift = this.rawSource.length - src.length;
     this.cursors = this.cursors.map(function(c) {
       return { anchor: c.anchor + shift, head: c.head + shift, preferredX: null };

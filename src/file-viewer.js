@@ -93,24 +93,47 @@ let activeView = null;
 let activeObjectUrl = null;
 let pendingCommit = null;
 
+// The viewer takes the main editor's place (like opening a file in VS Code),
+// rather than floating over it. "Back" or Esc returns to the Typst document.
 function ensureDialog() {
   if (dialogEl) return dialogEl;
-  dialogEl = document.createElement('dialog');
+  dialogEl = document.createElement('section');
   dialogEl.className = 'file-viewer';
+  dialogEl.hidden = true;
+  dialogEl.setAttribute('aria-label', 'File viewer');
   dialogEl.innerHTML =
     '<div class="file-viewer-head">' +
+      '<button type="button" class="file-viewer-back" data-tooltip="Back to document" data-kbd="Esc" aria-label="Back to document">' +
+        '<svg class="ui-icon" viewBox="0 0 256 256" fill="currentColor" aria-hidden="true"><path d="M224,128a8,8,0,0,1-8,8H59.31l58.35,58.34a8,8,0,0,1-11.32,11.32l-72-72a8,8,0,0,1,0-11.32l72-72a8,8,0,0,1,11.32,11.32L59.31,120H216A8,8,0,0,1,224,128Z"/></svg>' +
+        '<span class="file-viewer-back-label"></span>' +
+      '</button>' +
+      '<span class="file-viewer-sep">/</span>' +
       '<span class="file-viewer-name"></span>' +
       '<div class="file-viewer-tools"></div>' +
-      '<button type="button" class="file-viewer-close" aria-label="Close" title="Close (Esc)">&times;</button>' +
     '</div>' +
     '<div class="file-viewer-body"></div>';
-  document.body.appendChild(dialogEl);
-  dialogEl.querySelector('.file-viewer-close').addEventListener('click', () => dialogEl.close());
-  dialogEl.addEventListener('click', (e) => {
-    if (e.target === dialogEl) dialogEl.close();
+  const workspace = document.getElementById('workspaceWrap') || document.getElementById('workspace');
+  workspace.parentNode.insertBefore(dialogEl, workspace.nextSibling);
+  dialogEl.querySelector('.file-viewer-back').addEventListener('click', () => closeFileViewer());
+  dialogEl.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.cm-panels .cm-search')) {
+      e.preventDefault();
+      closeFileViewer();
+    }
   });
-  dialogEl.addEventListener('close', cleanup);
   return dialogEl;
+}
+
+export function isFileViewerOpen() {
+  return Boolean(dialogEl && !dialogEl.hidden);
+}
+
+export function closeFileViewer() {
+  if (!isFileViewerOpen()) return;
+  cleanup();
+  dialogEl.hidden = true;
+  document.body.classList.remove('file-viewer-open');
+  window.dispatchEvent(new Event('resize'));
 }
 
 function cleanup() {
@@ -147,6 +170,7 @@ export function openFileViewer(editor, fileName) {
   // would deliver the async 'close' event after the new file mounted.
   cleanup();
   dlg.querySelector('.file-viewer-name').textContent = entry.name;
+  dlg.querySelector('.file-viewer-back-label').textContent = (TypstVFS.activeFile || 'Document').split('/').pop();
   const body = dlg.querySelector('.file-viewer-body');
   const tools = dlg.querySelector('.file-viewer-tools');
 
@@ -175,8 +199,10 @@ export function openFileViewer(editor, fileName) {
     const size = entry.bytes ? entry.bytes.byteLength : 0;
     body.innerHTML = '<div class="file-viewer-empty">No preview for this file type' + (size ? ' (' + formatBytes(size) + ')' : '') + '.</div>';
   }
-  if (!dlg.open) dlg.showModal();
+  dlg.hidden = false;
+  document.body.classList.add('file-viewer-open');
   if (activeView) activeView.focus();
+  else dlg.querySelector('.file-viewer-back').focus();
 }
 
 function formatBytes(n) {
@@ -242,7 +268,7 @@ function addInsertImageButton(editor, entry, tools) {
   b.textContent = 'Insert';
   b.title = 'Insert #image at the cursor';
   b.addEventListener('click', () => {
-    dialogEl.close();
+    closeFileViewer();
     editor.insertTextAtCursors('#image("' + entry.name + '", width: ' + EditorConfig.files.defaultImageWidth + ')');
   });
   tools.appendChild(b);

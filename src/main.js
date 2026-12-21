@@ -12,11 +12,14 @@ import { LocalWorkspaceAPI } from './local-api.js';
 import { WorkspaceSync } from './workspace-sync.js';
 import { TypstPackageCache } from './package-cache.js';
 import { initSidebarMenus } from './sidebar-menu.js';
-import { openFileViewer, isViewerFile } from './file-viewer.js';
+import { openFileViewer, isViewerFile, closeFileViewer } from './file-viewer.js';
 import { initTooltips } from './tooltips.js';
 import { hydrateIcons } from './icons.js';
 import { initMenuSearch } from './menu-search.js';
 import { initHeaderLayout } from './header-layout.js';
+import { initRulers } from './rulers.js';
+import { initDocTitle } from './doc-title.js';
+import { makeScrubbable } from './scrub-input.js';
 import './styles.css';
 
 hydrateIcons(document);
@@ -80,8 +83,11 @@ initModeSwitch();
 initSidebarTabs();
 initSidebarMenus();
 initTooltips();
-initHeaderLayout();
-initMenuSearch(editor);
+var headerLayout = initHeaderLayout();
+var menuSearch = initMenuSearch(editor);
+var docTitle = initDocTitle(editor);
+editor._ui = { toggleMenus: headerLayout.toggleMenus, openMenuSearch: menuSearch.open, syncDocTitle: docTitle.sync };
+initRulers(editor);
 
 var workspaceSync = null;
 if (TypstVFS.localMode && localApi) {
@@ -118,6 +124,8 @@ TypstCompletionEngine.onDiagnosticsUpdate = function(diags) {
 };
 TypstWasmBridge.onUpdateCallback = function() {
   editor.render(true);
+  var sm = document.getElementById('menuBlockStyle');
+  if (sm && sm.classList.contains('open')) refreshStylePreviews();
 };
 TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.syncSourceDiagnostics();
@@ -283,12 +291,12 @@ function syncMenuTriggers() {
 // Menus inside the horizontally scrollable toolbar would be clipped by it,
 // so they float with fixed positioning anchored to their trigger.
 function placeToolbarMenu(menu) {
-  var scroller = menu.closest('.formatbar-scroll');
+  var scroller = menu.closest('.formatbar-scroll, .menubar');
   if (!scroller) return;
   var anchor = menu.parentElement;
   var r = anchor.getBoundingClientRect();
   menu.style.position = 'fixed';
-  menu.style.top = Math.round(r.bottom + 6) + 'px';
+  menu.style.top = Math.round(r.bottom + (scroller.classList.contains('menubar') ? 2 : 6)) + 'px';
   menu.style.left = '0px';
   var w = menu.offsetWidth;
   menu.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - w - 8, r.left))) + 'px';
@@ -509,26 +517,97 @@ document.addEventListener('click', function(e) {
   }
 });
 
-// Formatbar Dropdowns (Block Style & Font Size)
-var blockStyleSelect = document.getElementById('blockStyleSelect');
-if (blockStyleSelect) {
-  blockStyleSelect.addEventListener('change', function() {
-    var val = blockStyleSelect.value;
-    if (val) editor.executeAction(val);
-    if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
-      editor.hiddenInput.focus();
+// Paragraph style menu: each item previews its style as Typst renders it
+// with this document's own set/show rules.
+var styleMenuEl = document.getElementById('menuBlockStyle');
+function refreshStylePreviews() {
+  if (!styleMenuEl || !TypstWasmBridge.ready) return;
+  var src = editor.rawSource || '';
+  var items = styleMenuEl.querySelectorAll('[data-style-preview]');
+  for (var i = 0; i < items.length; i++) {
+    var code = items[i].getAttribute('data-style-preview');
+    var slot = items[i].querySelector('.style-preview');
+    var svg = null;
+    try {
+      svg = TypstWasmBridge.getSnippetSvg(code, src, 'inline-typst', 'style-preview:' + i, null, src.length);
+    } catch (e) { svg = null; }
+    if (svg && slot.getAttribute('data-svg') !== svg) {
+      slot.setAttribute('data-svg', svg);
+      slot.innerHTML = svg;
+      slot.classList.add('rendered');
+    }
+  }
+}
+var styleTrigger = document.getElementById('blockStyleTrigger');
+if (styleTrigger) {
+  styleTrigger.addEventListener('pointerdown', refreshStylePreviews);
+  styleTrigger.addEventListener('focus', refreshStylePreviews);
+}
+// Font size: type a number, step with − / +, or drag the box up/down.
+var FONT_SIZE_STEPS = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72, 96];
+var fontSizeInput = document.getElementById('fontSizeInput');
+function currentFontSize() {
+  return parseFloat(fontSizeInput.getAttribute('data-value') || fontSizeInput.value) || 11;
+}
+function applyFontSize(n) {
+  n = Math.round(Math.max(1, Math.min(400, n)) * 10) / 10;
+  if (!isFinite(n)) return;
+  fontSizeInput.value = String(n);
+  fontSizeInput.setAttribute('data-value', String(n));
+  editor.executeAction('set-font-size', n + 'pt');
+  if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) editor.hiddenInput.focus();
+}
+function stepFontSize(dir) {
+  var cur = currentFontSize();
+  var next = dir > 0
+    ? FONT_SIZE_STEPS.find(function(v) { return v > cur; }) || cur + 12
+    : FONT_SIZE_STEPS.slice().reverse().find(function(v) { return v < cur; }) || Math.max(1, cur - 1);
+  applyFontSize(next);
+}
+if (fontSizeInput) {
+  makeScrubbable(fontSizeInput, {
+    get: currentFontSize,
+    commit: applyFontSize,
+    step: 1, min: 1, max: 400, pxPerStep: 5,
+  });
+  document.getElementById('btnFontSizeDown').addEventListener('click', function() { stepFontSize(-1); });
+  document.getElementById('btnFontSizeUp').addEventListener('click', function() { stepFontSize(1); });
+  document.addEventListener('keydown', function(e) {
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '<' || e.key === '>' || e.code === 'Comma' || e.code === 'Period')) {
+      e.preventDefault();
+      stepFontSize(e.code === 'Period' || e.key === '>' ? 1 : -1);
     }
   });
 }
-var fontSizeSelect = document.getElementById('fontSizeSelect');
-if (fontSizeSelect) {
-  fontSizeSelect.addEventListener('change', function() {
-    var val = fontSizeSelect.value;
-    if (val) {
-      editor.executeAction('set-font-size', val);
-    }
-    if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
-      editor.hiddenInput.focus();
+
+// Zoom: type a percentage, or drag the box up/down to zoom live.
+var zoomInput = document.getElementById('zoomInput');
+if (zoomInput) {
+  var currentZoom = function() { return Math.round(((editor.cursorEngine && editor.cursorEngine.scale) || 1) * 100); };
+  var setZoom = function(pct) {
+    editor.zoomFactor = Math.max(EditorConfig.page.zoomMin, Math.min(EditorConfig.page.zoomMax, pct / 100));
+    editor.updateResponsiveScale();
+  };
+  makeScrubbable(zoomInput, {
+    get: currentZoom,
+    preview: setZoom,
+    commit: function(pct) { setZoom(pct); if (editor.viewMode === 'wysiwyg') editor.hiddenInput.focus({ preventScroll: true }); },
+    step: 5, min: Math.round(EditorConfig.page.zoomMin * 100), max: Math.round(EditorConfig.page.zoomMax * 100), pxPerStep: 3,
+    format: function(n) { return n + '%'; },
+  });
+}
+
+// Menubar: once one menu is open, hovering another title switches to it.
+var menubarEl = document.querySelector('.menubar');
+if (menubarEl) {
+  menubarEl.addEventListener('mouseover', function(e) {
+    var btn = e.target.closest ? e.target.closest('.menubar-btn') : null;
+    if (!btn) return;
+    var openMenu = menubarEl.querySelector('.dropdown-menu.open');
+    var targetId = btn.getAttribute('data-menu-toggle');
+    if (openMenu && openMenu.id !== targetId) {
+      pinnedMenuId = targetId;
+      openMenuById(targetId);
     }
   });
 }
@@ -645,6 +724,24 @@ document.getElementById('sidePane-outline').addEventListener('click', function(e
   }
 });
 
+// Phones: the sidebar is a drawer over the page. The floating button opens
+// it at the outline; choosing an entry (or tapping the page) closes it.
+var mobileQuery = window.matchMedia('(max-width: 768px)');
+function closeMobileSidebar() {
+  var sb = document.getElementById('leftSidebar');
+  if (mobileQuery.matches && sb && sb.classList.contains('open')) editor.toggleSidebar(false);
+}
+document.getElementById('btnFabOutline').addEventListener('click', function() {
+  var sb = document.getElementById('leftSidebar');
+  var outlineOpen = sb.classList.contains('open') && document.getElementById('sidePane-outline').classList.contains('active');
+  if (outlineOpen) editor.toggleSidebar(false);
+  else editor.openSidebarTab('outline');
+});
+document.getElementById('sidePane-outline').addEventListener('click', function(e) {
+  if (e.target.closest && e.target.closest('[data-outline-offset]')) closeMobileSidebar();
+});
+document.getElementById('workspace').addEventListener('pointerdown', closeMobileSidebar);
+
 // Sidebar Errors Panel Click-to-Jump
 document.getElementById('sidePane-errors').addEventListener('click', function(e) {
   var errCard = e.target.closest ? e.target.closest('[data-err-jump-offset]') : null;
@@ -687,6 +784,7 @@ document.getElementById('fileTreeList').addEventListener('click', function(e) {
     if (isViewerFile(fObj)) {
       openFileViewer(editor, fObj.name);
     } else if (fObj && fObj.kind === 'text') {
+      closeFileViewer();
       editor.switchToFile(fname);
     }
   }

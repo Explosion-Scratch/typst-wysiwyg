@@ -1121,6 +1121,7 @@ var TypstBidirectionalTranspiler = {
       while (pos < rangeEnd) {
         var curNl = src.indexOf('\n', pos);
         var curLineEnd = (curNl === -1 || curNl > rangeEnd) ? rangeEnd : curNl;
+        curLineEnd = this.extendLineOverInlineCalls(src, pos, curLineEnd, rangeEnd);
         var curLineStr = src.slice(pos, curLineEnd);
 
         var lineInlines = this.parseInlines(src, pos, curLineEnd, scope, heals, activeCursorOffsets);
@@ -1183,6 +1184,32 @@ var TypstBidirectionalTranspiler = {
     }
 
     return nodes;
+  },
+
+  // A paragraph line like `We #rect(...)[` whose call body continues on the
+  // following lines must be parsed as one unit, or the call renders empty and
+  // its closing `]` shows up as stray text. Returns the end of the last line
+  // covered by any inline call that starts on this line (never across a
+  // blank line).
+  extendLineOverInlineCalls: function(src, lineStart, lineEnd, rangeEnd) {
+    var i = lineStart;
+    var end = lineEnd;
+    while (i < end) {
+      var hash = src.indexOf('#', i);
+      if (hash === -1 || hash >= end) break;
+      if (hash > 0 && src[hash - 1] === '\\') { i = hash + 1; continue; }
+      var call = this.matchFunctionCallAt(src, hash, rangeEnd);
+      if (call && !call.healed && call.callEnd > end && (call.hasBody || call.hasArgs)) {
+        var span = src.slice(end, call.callEnd);
+        if (/\n[ \t]*\n/.test(span)) break;
+        var nl = src.indexOf('\n', call.callEnd);
+        end = (nl === -1 || nl > rangeEnd) ? rangeEnd : nl;
+        i = call.callEnd;
+        continue;
+      }
+      i = call && call.callEnd > hash ? call.callEnd : hash + 1;
+    }
+    return end;
   },
 
   parseInlines: function(src, start, end, scope, heals, activeCursorOffsets) {

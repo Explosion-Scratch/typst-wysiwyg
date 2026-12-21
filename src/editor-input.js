@@ -828,6 +828,38 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
 
+    // Footnote text at the page bottom: put the caret at the clicked
+    // character of the footnote's source, which expands it in place.
+    var fnItem = e.target.closest ? e.target.closest('.typ-footnote-item') : null;
+    if (fnItem) {
+      e.preventDefault();
+      e.stopPropagation();
+      var fnOff = parseInt(fnItem.getAttribute('data-fn-focus'), 10);
+      var fnSeg = e.target.closest('[data-fn-seg-start]');
+      if (fnSeg && fnItem.contains(fnSeg)) {
+        var segStart = parseInt(fnSeg.getAttribute('data-fn-seg-start'), 10);
+        var segEnd = parseInt(fnSeg.getAttribute('data-fn-seg-end'), 10);
+        var local = 0;
+        try {
+          var cr = document.caretRangeFromPoint ? document.caretRangeFromPoint(e.clientX, e.clientY) : null;
+          if (cr && fnSeg.contains(cr.startContainer) && cr.startContainer.nodeType === 3) local = cr.startOffset;
+          else if (document.caretPositionFromPoint) {
+            var cp = document.caretPositionFromPoint(e.clientX, e.clientY);
+            if (cp && fnSeg.contains(cp.offsetNode) && cp.offsetNode.nodeType === 3) local = cp.offset;
+          }
+        } catch (_) {}
+        if (!isNaN(segStart)) fnOff = Math.min(isNaN(segEnd) ? segStart + local : segEnd, segStart + local);
+      }
+      if (!isNaN(fnOff)) {
+        fnOff = Math.max(0, Math.min(self.rawSource.length, fnOff));
+        self.cursors = [{ anchor: fnOff, head: fnOff, preferredX: null }];
+        self.render(true);
+        self.hiddenInput.focus({ preventScroll: true });
+        if (self.scrollCursorIntoView) self.scrollCursorIntoView();
+      }
+      return;
+    }
+
     // 1. Table Corner Button click
     var cornerBtn = e.target.closest ? e.target.closest('[data-table-corner]') : null;
     if (cornerBtn) {
@@ -1352,6 +1384,21 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         e.preventDefault();
         if (e.shiftKey) self.executeAction('block-math');
         else self.executeAction('math');
+        return;
+      }
+      if (e.shiftKey && (e.code === 'Digit8' || e.code === 'Digit7')) {
+        e.preventDefault();
+        self.executeAction(e.code === 'Digit8' ? 'bullet-list' : 'enum-list');
+        return;
+      }
+      if (e.code === 'BracketRight' || e.code === 'BracketLeft') {
+        e.preventDefault();
+        self.executeAction(e.code === 'BracketRight' ? 'indent' : 'outdent');
+        return;
+      }
+      if (!e.shiftKey && (e.code === 'Equal' || e.code === 'Minus')) {
+        e.preventDefault();
+        self.executeAction(e.code === 'Equal' ? 'zoom-in' : 'zoom-out');
         return;
       }
     }

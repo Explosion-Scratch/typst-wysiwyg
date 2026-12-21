@@ -8,6 +8,7 @@ import { TypstBidirectionalTranspiler } from './transpiler.js';
 import { renderTypstMarkdownHtml } from './highlight.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
 import { initTinymistLsp, getTinymistLsp } from './tinymist/lsp-transport.js';
+import { getReferenceIndex, describeReference } from './references.js';
 
 const LSP_KIND_MAP = {
   1: 'txt',
@@ -180,6 +181,24 @@ const MARKUP_PRIORITY = new Map([
   ['link', 20], ['ref', 21], ['cite', 22], ['block', 23], ['box', 24],
   ['set', 25], ['let', 26], ['show', 27], ['import', 28],
 ]);
+
+const BUILTIN_FUNCTIONS = Array.from(MARKUP_PRIORITY.keys()).concat([
+  'include', 'heading', 'list', 'enum', 'terms', 'par', 'page', 'grid', 'stack', 'place', 'pad',
+  'circle', 'ellipse', 'square', 'polygon', 'path', 'raw', 'smallcaps', 'super', 'sub', 'lorem',
+  'bibliography', 'numbering', 'counter', 'state', 'repeat', 'colbreak', 'move', 'rotate', 'scale',
+  'hide', 'datetime', 'read', 'json', 'csv', 'yaml', 'toml', 'calc', 'math', 'sym', 'emoji',
+]);
+const BUILTIN_DETAILS = {
+  table: 'Grid of cells with lines', figure: 'Numbered figure with caption', image: 'Insert an image',
+  rect: 'Rectangle box', align: 'Align content', text: 'Text styling', emph: 'Italic emphasis',
+  strong: 'Bold emphasis', underline: 'Underline', strike: 'Strikethrough', highlight: 'Highlight',
+  footnote: 'Footnote', outline: 'Table of contents', pagebreak: 'Start a new page', v: 'Vertical space',
+  h: 'Horizontal space', line: 'Line', quote: 'Quotation', columns: 'Multi-column layout', link: 'Hyperlink',
+  ref: 'Reference a label', cite: 'Cite a source', block: 'Block container', box: 'Inline box',
+  set: 'Set rule', let: 'Define a variable or function', show: 'Show rule', import: 'Import a module or package',
+  include: 'Include another file', heading: 'Section heading', grid: 'Grid layout', bibliography: 'Bibliography',
+  lorem: 'Placeholder text', place: 'Place content absolutely', stack: 'Stack content',
+};
 
 function parseSnippetText(rawInsert) {
   const str = String(rawInsert || '');
@@ -859,6 +878,26 @@ var TypstCompletionEngine = {
       }
     }
 
+    // @-references: labels and bibliography keys from the whole project, so
+    // suggestions appear even before Tinymist has indexed the .bib file.
+    if (ctx.mode === 'label-ref') {
+      const refs = getReferenceIndex(rawSource).entries;
+      for (let r = 0; r < refs.length; r++) {
+        const ref = refs[r];
+        putFallback({
+          modeLabel: ref.kind === 'cite' ? 'Citation' : 'Reference',
+          label: ref.key,
+          kind: ref.kind === 'cite' ? 'cite' : 'label',
+          insert: ref.key,
+          cursorBack: 0,
+          detail: describeReference(ref),
+          sortText: (ref.kind === 'cite' ? '1_' : '0_') + ref.key,
+          tokenStart: ctx.tokenStart,
+          tokenEnd: ctx.tokenEnd,
+        });
+      }
+    }
+
     if (ctx.mode !== 'quote-import' && ctx.mode !== 'quote-image' && ctx.mode !== 'label-ref' && ctx.mode !== 'math' && lspItems.length === 0) {
       const needsHash = ctx.mode === 'manual' && !isCodeRegion;
       for (let v = 0; v < locals.vars.length; v++) {
@@ -889,6 +928,26 @@ var TypstCompletionEngine = {
           tokenEnd: ctx.tokenEnd,
         });
       }
+    }
+
+    // Built-in functions, offered immediately (and kept when Tinymist is slow
+    // or has nothing), so typing `#ta` always suggests `table`.
+    if ((ctx.mode === 'code' || ctx.mode === 'code-ident') && q.indexOf('.') === -1) {
+      const KEYWORDS = { set: 1, let: 1, show: 1, import: 1, include: 1 };
+      BUILTIN_FUNCTIONS.forEach(function(name, idx) {
+        const isKw = Object.prototype.hasOwnProperty.call(KEYWORDS, name);
+        putFallback({
+          modeLabel: isKw ? 'Keyword' : 'Typst',
+          label: name,
+          kind: isKw ? 'kw' : 'fn',
+          insert: isKw ? name + ' ' : name + '()',
+          cursorBack: isKw ? 0 : 1,
+          detail: BUILTIN_DETAILS[name] || '',
+          sortText: '5_' + String(MARKUP_PRIORITY.get(name) || 50 + idx).padStart(3, '0'),
+          tokenStart: ctx.tokenStart,
+          tokenEnd: ctx.tokenEnd,
+        });
+      });
     }
 
     if (ctx.mode === 'quote-import') {
@@ -1132,9 +1191,43 @@ var TypstCompletionEngine = {
 };
 
 export function createTinymistCmCompletionSource({ getFileName, getBlockStart, getRawSource, getScope }) {
+  // Local completions (built-ins, labels, citations, workspace files) for
+  // when Tinymist is not ready, fails, or returns nothing.
+  function localResult(context, fullText, globalOffset, blockStart, ctx) {
+    if (!ctx) return null;
+    const items = TypstCompletionEngine._mergeAndRankCompletions([], fullText, globalOffset, getScope ? getScope() : null, ctx);
+    if (!items || items.length === 0) return null;
+    const from = Math.max(0, Math.min(context.state.doc.length, ctx.tokenStart - blockStart));
+    return {
+      from,
+      to: context.pos,
+      filter: false,
+      options: items.map((it, i) => ({
+        label: it.label,
+        detail: it.detail || undefined,
+        type: it.kind === 'fn' ? 'function' : it.kind === 'kw' ? 'keyword' : it.kind === 'cite' || it.kind === 'label' ? 'constant' : 'variable',
+        boost: -i,
+        apply: (view, _c, aFrom, aTo) => {
+          const ins = String(it.insert || it.label);
+          view.dispatch({
+            changes: { from: aFrom, to: aTo, insert: ins },
+            selection: { anchor: aFrom + ins.length - (it.cursorBack || 0) },
+          });
+        },
+      })),
+    };
+  }
+
   return async function tinymistCmCompletionSource(context) {
     const lsp = getTinymistLsp();
-    if (!lsp || !lsp.isReady()) return null;
+    if (!lsp || !lsp.isReady()) {
+      const docText = getRawSource ? getRawSource() : context.state.doc.toString();
+      const bs = getBlockStart ? getBlockStart() : 0;
+      const gOff = Math.max(0, Math.min(docText.length, bs + context.pos));
+      const c0 = TypstCompletionEngine.detectContext(docText, gOff);
+      if (!context.explicit && (!c0 || c0.midToken)) return null;
+      return localResult(context, docText, gOff, bs, c0);
+    }
 
     const sliceDoc = context.state.doc.toString();
     const localOffset = context.pos;
@@ -1167,12 +1260,12 @@ export function createTinymistCmCompletionSource({ getFileName, getBlockStart, g
           : { triggerKind: 1 },
       });
     } catch (_) {
-      return null;
+      return localResult(context, fullText, globalOffset, blockStart, ctx);
     }
 
     const enriched = TypstCompletionEngine._enrichCmLspCompletion(res, fullText, globalOffset);
     const rawItems = enriched.items || [];
-    if (rawItems.length === 0) return null;
+    if (rawItems.length === 0) return localResult(context, fullText, globalOffset, blockStart, ctx);
 
     const query = ctx ? (ctx.query || '') : (wordBefore ? wordBefore.text.replace(/^#/, '') : '');
     const defaultFrom = ctx

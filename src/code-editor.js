@@ -320,22 +320,23 @@ const typstStreamLanguage = StreamLanguage.define({
   },
 });
 
+// Colors follow VS Code's default "Light+" theme with the Tinymist grammar.
 const typstHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading, color: '#0f172a', fontWeight: '700', textDecoration: 'underline', textUnderlineOffset: '3px' },
+  { tag: tags.heading, color: '#800000', fontWeight: '700' },
   { tag: tags.strong, fontWeight: '700' },
   { tag: tags.emphasis, fontStyle: 'italic' },
-  { tag: tags.monospace, color: '#0f766e', backgroundColor: '#f1f5f9' },
-  { tag: tags.keyword, color: '#7c3aed', fontWeight: '600' },
-  { tag: tags.function(tags.variableName), color: '#2563eb', fontWeight: '500' },
-  { tag: tags.propertyName, color: '#0369a1' },
-  { tag: tags.string, color: '#059669' },
-  { tag: tags.number, color: '#d97706' },
-  { tag: tags.atom, color: '#0d9488' },
-  { tag: tags.comment, color: '#94a3b8', fontStyle: 'italic' },
-  { tag: tags.punctuation, color: '#64748b' },
-  { tag: tags.labelName, color: '#0284c7' },
-  { tag: tags.variableName, color: '#191919' },
-  { tag: tags.escape, color: '#64748b' },
+  { tag: tags.monospace, color: '#a31515' },
+  { tag: tags.keyword, color: '#af00db' },
+  { tag: tags.function(tags.variableName), color: '#795e26' },
+  { tag: tags.propertyName, color: '#001080' },
+  { tag: tags.string, color: '#a31515' },
+  { tag: tags.number, color: '#098658' },
+  { tag: tags.atom, color: '#001080' },
+  { tag: tags.comment, color: '#008000' },
+  { tag: tags.punctuation, color: '#3b3b3b' },
+  { tag: tags.labelName, color: '#267f99' },
+  { tag: tags.variableName, color: '#001080' },
+  { tag: tags.escape, color: '#ee0000' },
 ]);
 
 function createTypstTheme(isFullSource) {
@@ -698,14 +699,17 @@ const semanticDecosField = StateField.define({
       if (e.is(setSemanticDecosEffect)) return e.value;
     }
     if (!tr.docChanged) return decos;
+    // Tokens on edited lines describe text that no longer exists (typing
+    // "a" inside "#t|" must not leave "#t" styled and "a" plain). Drop every
+    // token on those lines; fresh tokens for the new text replace them.
     let mapped = decos.map(tr.changes);
     tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
-      const fFrom = Math.max(0, fromB - 1);
-      const fTo = Math.min(tr.newDoc.length, toB + 1);
+      const fFrom = tr.newDoc.lineAt(fromB).from;
+      const fTo = tr.newDoc.lineAt(Math.min(tr.newDoc.length, toB)).to;
       mapped = mapped.update({
         filterFrom: fFrom,
         filterTo: fTo,
-        filter: (from, to) => to < fromB || from > toB,
+        filter: (from, to) => to < fFrom || from > fTo,
       });
     });
     return mapped;
@@ -761,11 +765,18 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
           const blockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
           const uri = fileUriFor(TypstVFS.activeFile);
           try {
-            await lsp.syncDocument(uri, fullText);
+            const syncedVersion = await lsp.syncDocument(uri, fullText);
             const res = await lsp.requestInternal('textDocument/semanticTokens/full', {
               textDocument: { uri },
             });
             if (this._destroyed || seq !== this._seq || !res || !Array.isArray(res.data)) return;
+            // Another part of the app may have synced a different (often stale)
+            // copy of this file while the request was in flight; tokens for
+            // that text would land on the wrong characters. Ask again.
+            if (lsp.getVersion && lsp.getVersion(uri) !== syncedVersion) {
+              this.scheduleFetch(view, 120);
+              return;
+            }
 
             const currentFull = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
             const currentBlockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);

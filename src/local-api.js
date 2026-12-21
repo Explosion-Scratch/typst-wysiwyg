@@ -81,6 +81,14 @@ export class LocalWorkspaceAPI {
     });
   }
 
+  async revealFile(path) {
+    return this.requestJSON('/api/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+  }
+
   async renameFile(from, to) {
     return this.requestJSON('/api/rename', {
       method: 'POST',

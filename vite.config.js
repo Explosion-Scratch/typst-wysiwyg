@@ -18,6 +18,9 @@ export default defineConfig({
   },
   assetsInclude: ['**/*.wasm'],
   build: {
+    // Browsers with native light-dark(); otherwise the minifier rewrites it into
+    // variables that ignore the color-scheme set on subtrees.
+    cssTarget: ['chrome123', 'safari17.5', 'firefox120'],
     reportCompressedSize: false,
   },
 });

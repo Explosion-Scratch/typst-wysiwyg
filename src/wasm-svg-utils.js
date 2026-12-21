@@ -1,4 +1,5 @@
 import { EditorConfig } from './config.js';
+import { themeSvgColors } from './theme.js';
 
 export function stripSvgFileUris(svgStr) {
   if (!svgStr) return svgStr;
@@ -59,7 +60,8 @@ export function normalizeSnippetSvg(svgStr, kind) {
       }
     }
   }
-  var sanitizedSvg = stripSvgFileUris(svgStr);
+  // Snippets are only ever shown on screen, so theme them here, before caching.
+  var sanitizedSvg = themeSvgColors(stripSvgFileUris(svgStr));
   return sanitizedSvg.replace(/<svg\b([^>]*)>/, function(full, attrs) {
     var wMatch = attrs.match(/\bwidth="([\d.]+)(pt|px)?"/);
     var hMatch = attrs.match(/\bheight="([\d.]+)(pt|px)?"/);

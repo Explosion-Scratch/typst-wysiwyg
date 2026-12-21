@@ -4,7 +4,31 @@ import { TypstVFS } from './vfs.js';
 var DB_NAME = 'typst-workspace';
 var STORE = 'state';
 var MIRROR_KEY = 'typst-workspace-session-v1';
+var CURSOR_KEY = 'typst-cursor-positions-v1';
 var dbPromise = null;
+
+function readCursorPositions() {
+  try {
+    return JSON.parse(localStorage.getItem(CURSOR_KEY) || '{}') || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function rememberCursor(fileName, head) {
+  if (!fileName || typeof head !== 'number') return;
+  try {
+    var positions = readCursorPositions();
+    if (positions[fileName] === head) return;
+    positions[fileName] = head;
+    localStorage.setItem(CURSOR_KEY, JSON.stringify(positions));
+  } catch (_) {}
+}
+
+function recallCursor(fileName) {
+  var head = readCursorPositions()[fileName];
+  return typeof head === 'number' ? head : null;
+}
 
 function openDatabase() {
   if (!globalThis.indexedDB) return Promise.resolve(null);
@@ -84,6 +108,7 @@ function serializeFiles() {
 
 function captureSnapshot(editor) {
   editor.syncToVFS();
+  if (!editor._restoring) rememberCursor(TypstVFS.activeFile, editor.cursors[0]?.head);
   var activeTab = document.querySelector('.sidebar-tab.active');
   var source = editor._sourceCm && editor._sourceCm.view ? editor._sourceCm.view.scrollDOM.scrollTop : 0;
   return {
@@ -230,6 +255,8 @@ function saveDirectoryHandle(handle) {
 export {
   captureSnapshot,
   mirrorSession,
+  recallCursor,
+  rememberCursor,
   restoreSession,
   saveDirectoryHandle,
   saveSession,

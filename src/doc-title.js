@@ -4,6 +4,7 @@
 // files. With no title yet, the file name takes the title's place until it
 // is clicked.
 import { TypstVFS } from './vfs.js';
+import { icon } from './icons.js';
 
 var TITLE_RE = /#set\s+document\s*\(([^)]*?)\btitle\s*:\s*(?:"((?:[^"\\]|\\.)*)"|\[([^\]]*)\])/;
 
@@ -23,7 +24,8 @@ export function initDocTitle(editor) {
   var input = document.getElementById('docTitleInput');
   var fileBtn = document.getElementById('activeFileNameLabel');
   var menu = document.getElementById('menuDocFiles');
-  if (!row || !input || !fileBtn || !menu) return { sync: function() {} };
+  var chevron = document.getElementById('docFileChevron');
+  if (!row || !input || !fileBtn || !menu || !chevron) return { sync: function() {} };
 
   var editing = false;
   var lastTitle = null;
@@ -36,6 +38,7 @@ export function initDocTitle(editor) {
     lastTitle = title;
     input.value = title;
     row.classList.toggle('has-title', !!title);
+    fileBtn.setAttribute('data-tooltip', title ? 'Switch file' : 'Name document');
   }
 
   function beginEdit() {
@@ -71,6 +74,7 @@ export function initDocTitle(editor) {
   });
 
   // Untitled: the big file name is the place to click to name the document.
+  // The chevron beside it switches files.
   // Titled: the file-name subtitle opens the file switcher.
   fileBtn.addEventListener('click', function(e) {
     if (!row.classList.contains('has-title')) {
@@ -100,10 +104,36 @@ export function initDocTitle(editor) {
     if (!names.length) {
       menu.innerHTML = '<div class="menu-empty">No .typ files</div>';
     }
+    // Only the local server knows the real path on disk.
+    if (TypstVFS.localMode && TypstVFS.rootPath) appendFolderRow();
+  }
+
+  function appendFolderRow() {
+    var folder = [TypstVFS.rootPath].concat(TypstVFS.activeFile.split('/').slice(0, -1)).join('/');
+    var divider = document.createElement('div');
+    divider.className = 'menu-divider';
+    var b = document.createElement('button');
+    b.className = 'menu-item menu-folder';
+    b.setAttribute('role', 'menuitem');
+    b.setAttribute('data-reveal-folder', '');
+    b.title = 'Reveal in Finder\n' + folder;
+    b.innerHTML = icon('folderOpen', 'mi') + '<span class="menu-label"><bdi></bdi></span>';
+    b.querySelector('bdi').textContent = folder.replace(/^\/(Users|home)\/[^/]+/, '~');
+    menu.append(divider, b);
   }
   fileBtn.addEventListener('pointerdown', fillMenu);
-  fileBtn.addEventListener('keydown', function(e) { if (e.key === 'Enter' || e.key === ' ') fillMenu(); });
+  chevron.addEventListener('pointerdown', fillMenu);
+  [fileBtn, chevron].forEach(function(btn) {
+    btn.addEventListener('keydown', function(e) { if (e.key === 'Enter' || e.key === ' ') fillMenu(); });
+  });
   menu.addEventListener('click', function(e) {
+    if (e.target.closest('[data-reveal-folder]')) {
+      TypstVFS.localApi.revealFile(TypstVFS.activeFile).catch(function(err) {
+        console.warn('Could not reveal folder:', err);
+        editor.setSaveStatus('Could not open folder', 'error');
+      });
+      return;
+    }
     var item = e.target.closest('[data-switch-file]');
     if (!item) return;
     var name = item.getAttribute('data-switch-file');

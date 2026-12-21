@@ -137,6 +137,8 @@ func (s *DesktopServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleFile(w, r)
 	case r.URL.Path == "/api/directory":
 		s.handleDirectory(w, r)
+	case r.URL.Path == "/api/reveal":
+		s.handleReveal(w, r)
 	case r.URL.Path == "/api/rename":
 		s.handleRename(w, r)
 	case r.URL.Path == "/api/events":
@@ -227,6 +229,30 @@ func (s *DesktopServer) handleDirectory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revision": s.workspace.Revision()})
+}
+
+// handleReveal shows a workspace file, selected in its folder, in the file
+// manager of the machine running the server.
+func (s *DesktopServer) handleReveal(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		return
+	}
+	_, full, err := s.workspace.resolveExisting(body.Path)
+	if err != nil {
+		s.writeWorkspaceError(w, err)
+		return
+	}
+	if err := revealFile(full); err != nil {
+		writeError(w, http.StatusInternalServerError, "reveal_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *DesktopServer) handleRename(w http.ResponseWriter, r *http.Request) {

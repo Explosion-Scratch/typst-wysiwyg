@@ -19,6 +19,7 @@ var TypstVFS = {
   _lastNativeError: null,
   localMode: false,
   localApi: null,
+  rootPath: '',
   _localETags: {},
   _localBaseSources: {},
   _inFlightLocalWrites: {},
@@ -128,6 +129,7 @@ var TypstVFS = {
     this.directoryHandle = null;
     this.pendingDirectoryHandle = null;
     this.directoryName = snapshot.name || '';
+    this.rootPath = snapshot.root || '';
     this._localETags = etags;
     this._localBaseSources = baseSources;
     this._localWriteSeq = {};

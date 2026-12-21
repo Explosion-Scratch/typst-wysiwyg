@@ -13,6 +13,44 @@ if (typeof window !== 'undefined') {
   window.$typst = $typst;
 }
 
+// Snippets compile in isolation, so citations and references (including ones
+// inside #include'd files) cannot see the rest of the document. These find the
+// missing context to append, hidden, before retrying.
+function projectBibliographyCall() {
+  var paths = Object.keys(TypstVFS.files);
+  for (var i = 0; i < paths.length; i++) {
+    var path = paths[i];
+    var content = TypstVFS.files[path].content;
+    if (!/\.typ$/i.test(path) || typeof content !== 'string') continue;
+    var m = content.match(/^[^\/\n]*\bbibliography\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/m);
+    if (!m || !/\.(?:bib|ya?ml)"/i.test(m[1])) continue;
+    var dir = path.slice(0, path.lastIndexOf('/') + 1);
+    var args = m[1].replace(/"([^"\n]+\.(?:bib|ya?ml|csl))"/gi, function(_all, rel) {
+      return '"/' + TypstVFS.normalizePath(rel.charAt(0) === '/' ? rel : dir + rel) + '"';
+    });
+    return '#bibliography(' + args + ')';
+  }
+  return null;
+}
+
+function missingContextFor(message, snippetSource) {
+  var label = /label\s+`?<([^>`\s]+)>`?\s+does not exist/.exec(message);
+  if (!label && !/does not contain a bibliography|does not exist in the bibliography/.test(message)) return null;
+  if (snippetSource.indexOf('bibliography(') === -1) {
+    var bib = projectBibliographyCall();
+    if (bib) return '\n#place(hide[' + bib + '])';
+  }
+  // Stand in for a label defined elsewhere in the project. A label that exists
+  // nowhere stays an error.
+  if (!label) return null;
+  var tag = '<' + label[1] + '>';
+  var defined = Object.keys(TypstVFS.files).some(function(p) {
+    var content = TypstVFS.files[p].content;
+    return /\.typ$/i.test(p) && typeof content === 'string' && content.indexOf(tag) !== -1;
+  });
+  return defined ? '\n#place(hide[#figure(kind: "stub", supplement: [Ref], [])' + tag + '])' : null;
+}
+
 function pxToPt(px) {
   return +(px * EditorConfig.page.ptPerPx).toFixed(2);
 }
@@ -730,11 +768,21 @@ var TypstWasmBridge = {
     }
   },
 
+  // True when the full compile of the newest source had no errors. Snippet and
+  // LSP errors are then artifacts of isolation or staleness, not real errors.
+  isDocumentClean: function() {
+    return this._lastCleanCompiledFile === (TypstVFS.activeFile || EditorConfig.files.defaultMain) &&
+      this._lastCleanCompiledSource !== null &&
+      this._lastCleanCompiledSource === this._requestedSource &&
+      !this.diagnostics.some(function(d) { return d.severity === 'error'; });
+  },
+
   getAllDiagnostics: function() {
     var active = TypstVFS.activeFile || EditorConfig.files.defaultMain;
     var combined = [];
     var seen = new Set();
 
+    var clean = this.isDocumentClean();
     var pushUnique = function(d) {
       if (!d || !d.message) return;
       var k = (d.file || active) + ':' + d.line + ':' + d.character + ':' + d.message;
@@ -755,7 +803,7 @@ var TypstWasmBridge = {
     // Snippet errors only carry an approximate (block-start) position, so the
     // same failure reported by the full compile would otherwise be counted
     // twice. The full-document diagnostic is authoritative.
-    var slotKeys = Object.keys(this.slotErrors);
+    var slotKeys = clean ? [] : Object.keys(this.slotErrors);
     for (var s = 0; s < slotKeys.length; s++) {
       var sErr = this.slotErrors[slotKeys[s]];
       if (!sErr) continue;
@@ -764,7 +812,9 @@ var TypstWasmBridge = {
     }
 
     if (this.diagnostics.length === 0) {
-      for (var j = 0; j < this.lspDiagnostics.length; j++) pushUnique(this.lspDiagnostics[j]);
+      for (var j = 0; j < this.lspDiagnostics.length; j++) {
+        if (!clean || this.lspDiagnostics[j].severity !== 'error') pushUnique(this.lspDiagnostics[j]);
+      }
     }
 
     return combined;
@@ -814,14 +864,14 @@ var TypstWasmBridge = {
     if (this.snippetErrorCache[cacheKey]) {
       var cachedErr = this.snippetErrorCache[cacheKey];
       this.slotErrors[sKey] = cachedErr;
-      return { svg: fallbackSvg, error: cachedErr };
+      return { svg: fallbackSvg, error: this.isDocumentClean() ? null : cachedErr };
     }
 
     if (!this.ready) {
       return { svg: fallbackSvg, error: null };
     }
     if (this.pendingSnippets[cacheKey]) {
-      return { svg: fallbackSvg, error: this.slotErrors[sKey] || null };
+      return { svg: fallbackSvg, error: this.isDocumentClean() ? null : this.slotErrors[sKey] || null };
     }
 
     this.pendingSnippets[cacheKey] = true;
@@ -838,7 +888,7 @@ var TypstWasmBridge = {
     });
     this._scheduleSnippetFlush();
 
-    return { svg: fallbackSvg, error: this.slotErrors[sKey] || null };
+    return { svg: fallbackSvg, error: this.isDocumentClean() ? null : this.slotErrors[sKey] || null };
   },
 
   _scheduleSnippetFlush: function() {
@@ -884,12 +934,22 @@ var TypstWasmBridge = {
           var fullSnippet = headerPrefix + item.snippetCode;
           var snippetPath = TypstVFS.createTempFilePath(item.activeFile, 'typst_snippet');
           try {
-            await $typst.mapShadow(snippetPath, new TextEncoder().encode(fullSnippet));
             var svgStr;
-            try {
-              svgStr = await $typst.svg({ mainFilePath: snippetPath });
-            } finally {
-              await $typst.unmapShadow(snippetPath);
+            var source = fullSnippet;
+            for (var attempt = 0; ; attempt++) {
+              await $typst.mapShadow(snippetPath, new TextEncoder().encode(source));
+              try {
+                svgStr = await $typst.svg({ mainFilePath: snippetPath });
+                break;
+              } catch (compileErr) {
+                var messages = normalizeDiagnosticError(compileErr, source, item.activeFile)
+                  .map(function(d) { return d.message; }).join('\n');
+                var context = attempt < 12 ? missingContextFor(messages, source) : null;
+                if (!context) throw compileErr;
+                source += context;
+              } finally {
+                await $typst.unmapShadow(snippetPath);
+              }
             }
             delete self.pendingSnippets[item.cacheKey];
             if (svgStr && svgStr.indexOf('<svg') !== -1) {
@@ -1560,6 +1620,7 @@ var TypstWasmBridge = {
     if (!this.ready) return;
     var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
     var force = Boolean(opts && opts.force);
+    this._requestedSource = rawSource;
 
     if (!force && this._lastCompiledSource === rawSource && this._lastCompiledFile === activeFile) {
       if (cb) cb(null, this.fullSvg);
@@ -1663,6 +1724,8 @@ var TypstWasmBridge = {
           if (self.diagnostics.length === 0) {
             self.slotErrors = {};
             self.lspDiagnostics = [];
+          }
+          if (!self.diagnostics.some(function(d) { return d.severity === 'error'; })) {
             self._lastCleanCompiledSource = rawSource;
             self._lastCleanCompiledFile = activeFile;
           }

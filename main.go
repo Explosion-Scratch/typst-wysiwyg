@@ -34,27 +34,43 @@ func main() {
 func run(args []string) error {
 	flags := flag.NewFlagSet("typst-wysiwyg", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
+	flags.Usage = func() { printUsage(os.Stderr, flags) }
 	host := flags.String("host", "127.0.0.1", "address to bind")
 	port := flags.Int("port", 0, "port to bind (0 chooses a free port)")
 	noOpen := flags.Bool("no-open", false, "do not open the system browser")
 	packageCacheDir := flags.String("package-cache-dir", "", "directory for cached Typst packages and metadata")
 	showVersion := flags.Bool("version", false, "print version and exit")
-	if err := flags.Parse(args); err != nil {
+	creating := len(args) > 0 && args[0] == "new"
+	if creating {
+		args = args[1:]
+	}
+	paths, err := parseInterspersed(flags, args)
+	if err != nil {
 		return err
 	}
 	if *showVersion {
 		fmt.Println(version)
 		return nil
 	}
-	if flags.NArg() > 1 {
-		return errors.New("expected at most one workspace folder")
+	if len(paths) > 1 {
+		return errors.New("expected at most one folder or file")
 	}
 
-	root := "."
-	if flags.NArg() == 1 {
-		root = flags.Arg(0)
+	target := "."
+	if len(paths) == 1 {
+		target = paths[0]
 	}
-	root, err := prepareRoot(root)
+	if creating {
+		if len(paths) == 0 {
+			return fmt.Errorf("name the project to create, for example: %s new my-paper", programName())
+		}
+		target, err = createProject(target)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("%s %s\n", style(cliFaint, "Created:"), target)
+	}
+	root, openFile, err := resolveTarget(target)
 	if err != nil {
 		return err
 	}
@@ -70,6 +86,7 @@ func run(args []string) error {
 	if err != nil {
 		return fmt.Errorf("could not open workspace: %w", err)
 	}
+	workspace.OpenFile(openFile)
 
 	tokenBytes := make([]byte, 32)
 	if _, err := rand.Read(tokenBytes); err != nil {
@@ -128,7 +145,7 @@ func run(args []string) error {
 		browserHost = "127.0.0.1"
 	}
 	localURL := "http://" + net.JoinHostPort(browserHost, fmt.Sprintf("%d", actualPort)) + "/?token=" + url.QueryEscape(token)
-	printBanner(workspace.Root(), localURL)
+	printBanner(workspace.Root(), openFile, localURL)
 
 	if !*noOpen {
 		if err := openBrowser(localURL); err != nil {
@@ -217,9 +234,12 @@ func style(code, s string) string {
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
-func printBanner(root, localURL string) {
+func printBanner(root, file, localURL string) {
 	fmt.Printf("%s\n", style(cliBold, "Typst WYSIWYG "+version))
 	fmt.Printf("%s %s\n", style(cliFaint, "Workspace:"), root)
+	if file != "" {
+		fmt.Printf("%s %s\n", style(cliFaint, "File:"), file)
+	}
 	fmt.Printf("%s %s\n", style(cliFaint, "Open:"), style(cliGreen+";"+cliBold, localURL))
 	fmt.Printf("%s\n", style(cliFaint, "Press Ctrl+C to stop. Watching for file changes…"))
 }
@@ -242,6 +262,19 @@ func openBrowser(target string) error {
 	cmd.Stdin = nil
 	cmd.Stdout = nil
 	cmd.Stderr = nil
+	return cmd.Start()
+}
+
+func revealFile(full string) error {
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", "-R", full)
+	case "windows":
+		cmd = exec.Command("explorer", "/select,", full)
+	default:
+		cmd = exec.Command("xdg-open", filepath.Dir(full))
+	}
 	return cmd.Start()
 }
 

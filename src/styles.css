@@ -158,55 +158,70 @@
     font-display: swap;
 }
 
+/* Theme. System by default; public/theme.js and src/theme.js set data-theme
+   when the user picks one. Colours use light-dark(), so they follow the
+   element's color-scheme and need no dark selectors of their own. */
+:root {
+    color-scheme: light dark;
+    accent-color: var(--accent);
+    --selection-blend: multiply;
+}
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; --selection-blend: screen; }
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --selection-blend: screen; }
+}
+
 :root {
     /* Surfaces: paper and ink */
-    --bg-canvas: #f6f7f9;
-    --bg-page: #ffffff;
-    --bg-surface: #ffffff;
-    --bg-sidebar: #fbfbfc;
-    --bg-toolbar: #f6f7f9;
-    --bg-pill: #e9edf2;
-    --bg-subtle: #eef0f3;
-    --bg-hover: rgba(31, 41, 55, 0.055);
-    --bg-active: rgba(31, 41, 55, 0.085);
-    --border-subtle: rgba(31, 41, 55, 0.08);
-    --border-strong: rgba(31, 41, 55, 0.15);
+    --bg-canvas: light-dark(#f6f7f9, #111214);
+    --bg-page: light-dark(#ffffff, #1a1a1a);
+    --bg-surface: light-dark(#ffffff, #212325);
+    --bg-sidebar: light-dark(#fbfbfc, #17181a);
+    --bg-toolbar: light-dark(#f6f7f9, #111214);
+    --bg-pill: light-dark(#e9edf2, #24272b);
+    --bg-subtle: light-dark(#eef0f3, #292c30);
+    --bg-hover: light-dark(rgba(31, 41, 55, 0.055), rgba(255, 255, 255, 0.06));
+    --bg-active: light-dark(rgba(31, 41, 55, 0.085), rgba(255, 255, 255, 0.1));
+    --border-subtle: light-dark(rgba(31, 41, 55, 0.08), rgba(255, 255, 255, 0.09));
+    --border-strong: light-dark(rgba(31, 41, 55, 0.15), rgba(255, 255, 255, 0.17));
 
     /* Text */
-    --ink: #1f2328;
-    --text-main: #1f2328;
-    --text-soft: #3d434b;
-    --text-muted: #646b75;
-    --text-faint: #9aa0a8;
-    --page-ink: #191919;
+    --ink: light-dark(#1f2328, #e8eaed);
+    --text-main: light-dark(#1f2328, #e3e5e8);
+    --text-soft: light-dark(#3d434b, #c3c7cd);
+    --text-muted: light-dark(#646b75, #9aa1ab);
+    --text-faint: light-dark(#9aa0a8, #747b85);
+    --page-ink: light-dark(#191919, #e8e8e8);
 
     /* Accent: a deep Typst teal, used only for state */
-    --accent: #1d6f78;
-    --accent-hover: #175e66;
-    --accent-text: #17616a;
-    --accent-soft: rgba(29, 111, 120, 0.09);
-    --accent-soft-strong: rgba(29, 111, 120, 0.16);
-    --focus-ring: #1d6f78;
-    --selection-bg: rgba(29, 111, 120, 0.18);
-    --danger: #b3423a;
-    --danger-soft: #f8e9e7;
-    --warn: #b07a1c;
-    --warn-soft: #f6eed9;
-    --warn-text: #8a5f12;
-    --success: #3d7a58;
+    --accent: light-dark(#1d6f78, #5fb8c2);
+    --accent-hover: light-dark(#175e66, #79c8d1);
+    --accent-text: light-dark(#17616a, #7cc7cf);
+    --accent-soft: light-dark(rgba(29, 111, 120, 0.09), rgba(95, 184, 194, 0.13));
+    --accent-soft-strong: light-dark(rgba(29, 111, 120, 0.16), rgba(95, 184, 194, 0.2));
+    --focus-ring: light-dark(#1d6f78, #5fb8c2);
+    /* Same colour and strength as .selection-layer on the page. */
+    --selection-bg: light-dark(rgba(29, 111, 120, 0.18), rgba(95, 184, 194, 0.18));
+    --danger: light-dark(#b3423a, #f0857c);
+    --danger-soft: light-dark(#f8e9e7, #3b2321);
+    --warn: light-dark(#b07a1c, #d9a54a);
+    --warn-soft: light-dark(#f6eed9, #362c17);
+    --warn-text: light-dark(#8a5f12, #e2b767);
+    --success: light-dark(#3d7a58, #74b991);
 
     /* Shape & depth */
     --radius-sm: 6px;
     --radius: 8px;
     --radius-lg: 12px;
     --shadow-pop:
-        0 0 0 1px rgba(15, 23, 42, 0.07),
-        0 2px 4px rgba(15, 23, 42, 0.05),
-        0 8px 20px rgba(15, 23, 42, 0.09);
+        0 0 0 1px light-dark(rgba(15, 23, 42, 0.07), rgba(255, 255, 255, 0.1)),
+        0 2px 4px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.15)),
+        0 8px 20px light-dark(rgba(15, 23, 42, 0.09), rgba(0, 0, 0, 0.27));
     --shadow-modal:
-        0 0 0 1px rgba(15, 15, 15, 0.05),
-        0 5px 10px rgba(15, 15, 15, 0.08),
-        0 15px 40px rgba(15, 15, 15, 0.18);
+        0 0 0 1px light-dark(rgba(15, 15, 15, 0.05), rgba(255, 255, 255, 0.1)),
+        0 5px 10px light-dark(rgba(15, 15, 15, 0.08), rgba(0, 0, 0, 0.24)),
+        0 15px 40px light-dark(rgba(15, 15, 15, 0.18), rgba(0, 0, 0, 0.54));
 
     /* Motion */
     --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
@@ -214,9 +229,9 @@
     --dur: 110ms;
 
     /* Document chips */
-    --pill-bg: rgba(25, 25, 25, 0.045);
-    --pill-border: rgba(25, 25, 25, 0.13);
-    --pill-text: #2f2f2f;
+    --pill-bg: light-dark(rgba(25, 25, 25, 0.045), rgba(255, 255, 255, 0.07));
+    --pill-border: light-dark(rgba(25, 25, 25, 0.13), rgba(255, 255, 255, 0.16));
+    --pill-text: light-dark(#2f2f2f, #d0d3d8);
     --chip-font-size: 11.5px;
     --chip-line-height: 1.35;
 
@@ -233,6 +248,21 @@
     --font-sans:
         -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter",
         "Segoe UI", system-ui, Roboto, sans-serif;
+}
+
+/* Thin, quiet scrollbars everywhere. scrollbar-color inherits, scrollbar-width
+   does not. */
+:root {
+    --scrollbar-thumb: light-dark(rgba(31, 41, 55, 0.22), rgba(255, 255, 255, 0.253));
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+* {
+    scrollbar-width: thin;
+}
+
+@media (prefers-contrast: more) {
+    :root { --scrollbar-thumb: light-dark(rgba(31, 41, 55, 0.6), rgba(255, 255, 255, 0.69)); }
 }
 
 * {
@@ -410,7 +440,42 @@ button.doc-filename {
 @keyframes docFileSlide {
     from { transform: translateX(-14px); opacity: 0; }
 }
-.menu-doc-files { min-width: 200px; max-height: 50vh; overflow-y: auto; }
+.doc-file-chevron {
+    display: inline-flex;
+    flex-shrink: 0;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 11px;
+    cursor: pointer;
+}
+.doc-file-chevron:hover,
+.doc-file-chevron.menu-open { background: var(--bg-active); color: var(--text-main); }
+/* A named document's file name carries its own caret. */
+.doc-name-row.has-title .doc-file-chevron { display: none; }
+.menu-doc-files { min-width: 200px; max-width: min(320px, 90vw); max-height: 50vh; overflow: hidden auto; }
+/* The hover bridge sticks out past the edges, which a scrolling menu would
+   count as overflow. This menu only opens on click. */
+.menu-doc-files::before { display: none; }
+.menu-doc-files .menu-item { flex-shrink: 0; }
+.menu-doc-files .menu-item:not(.menu-folder) .menu-label { overflow: hidden; text-overflow: ellipsis; }
+/* The path takes no part in sizing the menu, and truncates from the start so
+   the folder's own name stays visible. */
+.menu-folder .menu-label {
+    width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    direction: rtl;
+    text-align: left;
+    color: var(--text-muted);
+    font-size: 12px;
+}
 .menu-empty { padding: 8px 12px; color: var(--text-muted); font-size: 12.5px; }
 
 .menubar {
@@ -470,7 +535,7 @@ button.doc-filename {
 
 .btn.btn-export:hover,
 .btn.btn-export.menu-open {
-    background: rgba(29, 111, 120, 0.22);
+    background: light-dark(rgba(29, 111, 120, 0.22), rgba(95, 184, 194, 0.308));
 }
 
 .btn-export .ui-icon {
@@ -610,7 +675,7 @@ button.doc-filename {
 }
 
 .tb-size-input:hover {
-    border-color: rgba(31, 41, 55, 0.3);
+    border-color: light-dark(rgba(31, 41, 55, 0.3), rgba(255, 255, 255, 0.345));
 }
 
 .tb-size-input:focus {
@@ -691,11 +756,11 @@ button.doc-filename {
 
 .tb-btn:hover,
 .tb-btn.menu-open {
-    background: rgba(31, 41, 55, 0.08);
+    background: light-dark(rgba(31, 41, 55, 0.08), rgba(255, 255, 255, 0.092));
 }
 
 .tb-btn:active {
-    background: rgba(31, 41, 55, 0.12);
+    background: light-dark(rgba(31, 41, 55, 0.12), rgba(255, 255, 255, 0.138));
 }
 
 .tb-btn.active {
@@ -739,7 +804,7 @@ button.doc-filename {
 .btn-quiet:hover,
 .btn-quiet.menu-open {
     background: var(--bg-sidebar);
-    border-color: rgba(31, 41, 55, 0.22);
+    border-color: light-dark(rgba(31, 41, 55, 0.22), rgba(255, 255, 255, 0.253));
 }
 
 .btn-caret {
@@ -769,7 +834,7 @@ button.doc-filename {
 
 .side-btn:hover {
     background: var(--bg-sidebar);
-    border-color: rgba(31, 41, 55, 0.22);
+    border-color: light-dark(rgba(31, 41, 55, 0.22), rgba(255, 255, 255, 0.253));
 }
 
 .side-btn .ui-icon {
@@ -785,12 +850,12 @@ button.doc-filename {
 .modal-primary-btn {
     background: var(--ink);
     border-color: var(--ink);
-    color: #fff;
+    color: light-dark(#fff, #212325);
 }
 
 .modal-primary-btn:hover {
-    background: #000;
-    border-color: #000;
+    background: light-dark(#000, #fff);
+    border-color: light-dark(#000, #fff);
 }
 
 .side-icon-btn {
@@ -895,7 +960,7 @@ button.doc-filename {
 }
 
 .tb-select:hover {
-    background-color: rgba(31, 41, 55, 0.08);
+    background-color: light-dark(rgba(31, 41, 55, 0.08), rgba(255, 255, 255, 0.092));
 }
 
 .tb-select-style { width: 118px; }
@@ -1186,7 +1251,7 @@ button.doc-filename {
 .palette-backdrop {
     align-items: flex-start;
     padding-top: 14vh;
-    background: rgba(15, 23, 42, 0.16);
+    background: light-dark(rgba(15, 23, 42, 0.16), rgba(0, 0, 0, 0.55));
 }
 
 .palette {
@@ -1270,6 +1335,53 @@ button.doc-filename {
     white-space: nowrap;
 }
 
+.palette-item .ui-icon {
+    width: 15px;
+    height: 15px;
+    flex: none;
+    color: var(--text-muted);
+}
+
+::selection {
+    background: var(--selection-bg);
+}
+
+/* A source or asset file is open: only workspace-level commands apply. */
+body.file-viewer-open :is(
+    .formatbar-scroll .tb-group:not([data-priority="0"]),
+    .mode-wrap,
+    .menu-wrap:has(> [data-menu-toggle="menuEdit"], > [data-menu-toggle="menuInsert"], > [data-menu-toggle="menuFormat"], > [data-menu-toggle="menuExport"]),
+    #menuFile [data-action="save-typ"] ~ *,
+    #menuView [data-action^="mode-"],
+    #menuView [data-action="mode-svg"] + .menu-divider,
+    #menuView [data-action="show-outline"],
+    #menuView [data-action="toggle-rulers"],
+    #menuView .menu-divider:has(+ [data-action="zoom-in"]),
+    #menuView [data-action^="zoom-"],
+    #menuTools .menu-divider,
+    #menuTools [data-action="debug"],
+    #footerPageInfo,
+    #footerWordCount,
+    .footer-sep,
+    .zoom-control
+) {
+    display: none !important;
+}
+
+.thumb-loading {
+    display: grid;
+    place-items: center;
+}
+
+.thumb-spinner {
+    width: 18px;
+    height: 18px;
+    border: 2px solid var(--border-strong);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: wasmSpin 0.8s linear infinite;
+}
+
 .palette-group {
     color: var(--text-faint);
     font-size: 12px;
@@ -1296,7 +1408,7 @@ button.doc-filename {
     max-width: 260px;
     padding: 4px 7px;
     border-radius: 5px;
-    background: rgba(28, 27, 25, 0.94);
+    background: light-dark(rgba(28, 27, 25, 0.94), rgba(58, 62, 68, 0.98));
     color: #fff;
     font-size: 12px;
     font-weight: 500;
@@ -1494,7 +1606,7 @@ button.doc-filename {
     padding: 0 4px;
     border-radius: 999px;
     background: var(--danger);
-    color: #fff;
+    color: light-dark(#fff, #212325);
     font-size: 10px;
     font-weight: 700;
     line-height: 16px;
@@ -1586,8 +1698,8 @@ button.doc-filename {
     display: block;
     overflow: hidden;
     border-radius: 8px;
-    background: #fff;
-    box-shadow: 0 0 0 1px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.06);
+    background: var(--bg-page);
+    box-shadow: 0 0 0 1px light-dark(rgba(15, 23, 42, 0.08), rgba(255, 255, 255, 0.1)), 0 1px 3px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.18));
     pointer-events: none;
     transition: box-shadow var(--dur) ease;
 }
@@ -1606,7 +1718,7 @@ button.doc-filename {
 }
 
 .thumb-card.active .thumb-preview {
-    box-shadow: 0 0 0 2px var(--accent), 0 2px 6px rgba(29, 111, 120, 0.15);
+    box-shadow: 0 0 0 2px var(--accent), 0 2px 6px light-dark(rgba(29, 111, 120, 0.15), rgba(95, 184, 194, 0.21));
 }
 
 .thumb-card.active .thumb-label {
@@ -1781,7 +1893,7 @@ button.doc-filename {
 
 .err-panel-card:hover {
     border-color: var(--border-strong);
-    box-shadow: 0 1px 3px rgba(15, 15, 15, 0.06);
+    box-shadow: 0 1px 3px light-dark(rgba(15, 15, 15, 0.06), rgba(0, 0, 0, 0.18));
 }
 
 .err-panel-msg {
@@ -2228,9 +2340,9 @@ button.doc-filename {
     overflow: auto;
     padding: 8px 8px 8px 14px;
     border-radius: 10px;
-    background: #fbf3db;
-    color: #6b4c12;
-    box-shadow: 0 0 0 1px rgba(203, 145, 47, 0.35), 0 8px 24px rgba(15, 15, 15, 0.12);
+    background: light-dark(#fbf3db, #3a2f14);
+    color: light-dark(#6b4c12, #ecd292);
+    box-shadow: 0 0 0 1px rgba(203, 145, 47, 0.35), 0 8px 24px light-dark(rgba(15, 15, 15, 0.12), rgba(0, 0, 0, 0.36));
     font-size: 13px;
     line-height: 1.4;
 }
@@ -2274,7 +2386,7 @@ button.doc-filename {
     overflow: hidden;
     border-radius: 10px;
     background: var(--bg-page);
-    box-shadow: 0 0 0 1px rgba(15, 15, 15, 0.06), 0 2px 10px rgba(15, 15, 15, 0.05);
+    box-shadow: 0 0 0 1px light-dark(rgba(15, 15, 15, 0.06), rgba(255, 255, 255, 0.1)), 0 2px 10px light-dark(rgba(15, 15, 15, 0.05), rgba(0, 0, 0, 0.15));
 }
 
 .source-mode-container.active {
@@ -2547,10 +2659,10 @@ body.scrubbing * {
 
 .lsp-popup {
     position: fixed;
-    min-width: 260px;
-    max-width: 380px;
-    max-height: 260px;
-    overflow-y: auto;
+    width: 360px;
+    max-width: calc(100vw - 16px);
+    max-height: 300px;
+    overflow: hidden;
     padding: 5px;
     border-radius: 10px;
     background: var(--bg-surface);
@@ -2576,7 +2688,25 @@ body.scrubbing * {
     }
 }
 
+.lsp-list {
+    flex: 0 1 auto;
+    min-height: 34px;
+    overflow-y: auto;
+}
+
+.lsp-header > span:first-child {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.lsp-header > span:last-child {
+    flex-shrink: 0;
+}
+
 .lsp-header {
+    flex-shrink: 0;
     display: flex;
     justify-content: space-between;
     gap: 8px;
@@ -2651,7 +2781,7 @@ body.scrubbing * {
     padding: 10px 12px;
     z-index: 150;
     pointer-events: none;
-    box-shadow: 0 0 0 1px rgba(212, 76, 71, 0.25), 0 3px 6px rgba(15, 15, 15, 0.08), 0 9px 24px rgba(15, 15, 15, 0.12);
+    box-shadow: 0 0 0 1px rgba(212, 76, 71, 0.25), 0 3px 6px light-dark(rgba(15, 15, 15, 0.08), rgba(0, 0, 0, 0.24)), 0 9px 24px light-dark(rgba(15, 15, 15, 0.12), rgba(0, 0, 0, 0.36));
 }
 
 .lsp-hover-tooltip {
@@ -2691,7 +2821,7 @@ body.scrubbing * {
     align-items: center;
     justify-content: center;
     padding: 16px;
-    background: rgba(15, 23, 42, 0.24);
+    background: light-dark(rgba(15, 23, 42, 0.24), rgba(0, 0, 0, 0.55));
     opacity: 0;
     transition: opacity 90ms ease, display 100ms allow-discrete;
 }
@@ -2827,10 +2957,10 @@ body.scrubbing * {
     max-width: min(520px, calc(100vw - 32px));
     padding: 7px 12px;
     border-radius: 7px;
-    background: rgba(28, 27, 25, 0.95);
+    background: light-dark(rgba(28, 27, 25, 0.95), rgba(58, 62, 68, 0.98));
     color: #fff;
     font-size: 12.5px;
-    box-shadow: 0 4px 16px rgba(15, 23, 42, 0.18);
+    box-shadow: 0 4px 16px light-dark(rgba(15, 23, 42, 0.18), rgba(0, 0, 0, 0.54));
     opacity: 0;
     transform: translate(-50%, 6px);
     transition: opacity 100ms ease, transform 120ms var(--ease-spring);
@@ -2990,9 +3120,9 @@ body.file-viewer-open .fab-outline {
     padding: var(--page-margin-top, 72px) var(--page-margin-right, 84px) var(--page-margin-bottom, 72px) var(--page-margin-left, 84px);
     background: var(--bg-page);
     box-shadow:
-        0 0 0 1px rgba(15, 15, 15, 0.05),
-        0 1px 3px rgba(15, 15, 15, 0.04),
-        0 8px 28px rgba(15, 15, 15, 0.06);
+        0 0 0 1px light-dark(rgba(15, 15, 15, 0.05), rgba(255, 255, 255, 0.1)),
+        0 1px 3px light-dark(rgba(15, 15, 15, 0.04), rgba(0, 0, 0, 0.12)),
+        0 8px 28px light-dark(rgba(15, 15, 15, 0.06), rgba(0, 0, 0, 0.18));
     border-radius: 3px;
     font-family: var(--font-serif);
     font-size: 11pt;
@@ -3030,11 +3160,11 @@ body.file-viewer-open .fab-outline {
 }
 
 .svg-page-card {
-    background: #ffffff;
+    background: var(--bg-page);
     box-shadow:
-        0 0 0 1px rgba(15, 15, 15, 0.05),
-        0 1px 3px rgba(15, 15, 15, 0.04),
-        0 8px 28px rgba(15, 15, 15, 0.06);
+        0 0 0 1px light-dark(rgba(15, 15, 15, 0.05), rgba(255, 255, 255, 0.1)),
+        0 1px 3px light-dark(rgba(15, 15, 15, 0.04), rgba(0, 0, 0, 0.12)),
+        0 8px 28px light-dark(rgba(15, 15, 15, 0.06), rgba(0, 0, 0, 0.18));
     border-radius: 3px;
     overflow: hidden;
     cursor: text;
@@ -3064,12 +3194,12 @@ body.file-viewer-open .fab-outline {
     pointer-events: none;
     z-index: 6;
     opacity: 0.18;
-    mix-blend-mode: multiply;
+    mix-blend-mode: var(--selection-blend);
 }
 
 .sel-rect {
     position: absolute;
-    background: #1d6f78;
+    background: light-dark(#1d6f78, #5fb8c2);
     border-radius: 2px;
     pointer-events: none;
 }
@@ -3095,7 +3225,7 @@ body.file-viewer-open .fab-outline {
 }
 
 .editor-caret.secondary-caret {
-    background: #7c3aed;
+    background: light-dark(#7c3aed, #b08cf5);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -3103,6 +3233,18 @@ body.file-viewer-open .fab-outline {
     .cm-editor .cm-cursor,
     .cm-editor .cm-dropCursor {
         animation: caretBlink 0.48s ease-in-out infinite alternate;
+    }
+
+    /* Glide between positions; timing matches the CodeMirror cursor. */
+    .editor-caret {
+        transition:
+            left 65ms cubic-bezier(0.22, 1, 0.36, 1),
+            top 65ms cubic-bezier(0.22, 1, 0.36, 1),
+            height 65ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    .editor-caret.caret-no-anim {
+        transition: none;
     }
 
     @keyframes caretBlink {
@@ -3239,13 +3381,13 @@ body.file-viewer-open .fab-outline {
 
 .owner-scope.owner-hovered > .subtle-bracket,
 .owner-scope.owner-hovered > .typ-container-bar > .subtle-bracket {
-    color: rgba(29, 111, 120, 0.72);
+    color: light-dark(rgba(29, 111, 120, 0.72), rgba(95, 184, 194, 0.8));
 }
 
 .intersymbol {
     font-family: var(--font-mono);
     font-size: 10px !important;
-    color: #94a3b8;
+    color: light-dark(#94a3b8, #7d8794);
     padding: 0 2px;
     border-radius: 3px;
     background: rgba(148, 163, 184, 0.1);
@@ -3283,9 +3425,9 @@ body.file-viewer-open .fab-outline {
     font-style: normal !important;
     text-decoration: none !important;
     color: var(--text-main);
-    background: #f8fafc;
-    border: 1px solid rgba(29, 111, 120, 0.4);
-    box-shadow: 0 0 0 1.5px rgba(29, 111, 120, 0.14);
+    background: light-dark(#f8fafc, #242628);
+    border: 1px solid light-dark(rgba(29, 111, 120, 0.4), rgba(95, 184, 194, 0.56));
+    box-shadow: 0 0 0 1.5px light-dark(rgba(29, 111, 120, 0.14), rgba(95, 184, 194, 0.196));
     border-radius: 4px;
     padding: 0 4px;
     margin: 0 1px;
@@ -3295,14 +3437,14 @@ body.file-viewer-open .fab-outline {
 }
 
 .code-chip.chip-owner-hover {
-    background: rgba(29, 111, 120, 0.09);
-    border-color: rgba(29, 111, 120, 0.38);
+    background: light-dark(rgba(29, 111, 120, 0.09), rgba(95, 184, 194, 0.126));
+    border-color: light-dark(rgba(29, 111, 120, 0.38), rgba(95, 184, 194, 0.532));
 }
 
 .chip-badge-icon {
     font-size: 9.5px !important;
     line-height: 1 !important;
-    color: #64748b;
+    color: light-dark(#64748b, #98a2b0);
     font-weight: 600;
     user-select: none;
     margin-right: 2px;
@@ -3317,7 +3459,7 @@ body.file-viewer-open .fab-outline {
     font-family: var(--font-mono) !important;
     font-size: var(--chip-font-size) !important;
     line-height: var(--chip-line-height) !important;
-    background: #f8fafc;
+    background: light-dark(#f8fafc, #242628);
     border: 1px solid var(--border-subtle);
     border-radius: 5px;
     padding: 2px 8px;
@@ -3327,14 +3469,14 @@ body.file-viewer-open .fab-outline {
 }
 
 .code-group-compressed:hover {
-    border-color: rgba(29, 111, 120, 0.4);
-    background: #f1f5f9;
+    border-color: light-dark(rgba(29, 111, 120, 0.4), rgba(95, 184, 194, 0.56));
+    background: light-dark(#f1f5f9, #2b2e31);
     color: var(--text-main);
 }
 
 .code-group-box {
     position: relative;
-    background: #f8fafc;
+    background: light-dark(#f8fafc, #242628);
     border: 1px solid var(--border-subtle);
     border-radius: 6px;
     padding: 7px 10px 7px 30px;
@@ -3350,8 +3492,8 @@ body.file-viewer-open .fab-outline {
 }
 
 .code-group-box.focused {
-    border-color: rgba(29, 111, 120, 0.4);
-    box-shadow: 0 0 0 1.5px rgba(29, 111, 120, 0.12);
+    border-color: light-dark(rgba(29, 111, 120, 0.4), rgba(95, 184, 194, 0.56));
+    box-shadow: 0 0 0 1.5px light-dark(rgba(29, 111, 120, 0.12), rgba(95, 184, 194, 0.168));
 }
 
 .cm-inline-host {
@@ -3375,10 +3517,10 @@ body.file-viewer-open .fab-outline {
     font-family: var(--font-mono);
     font-size: 10px;
     font-weight: 600;
-    color: #64748b;
+    color: light-dark(#64748b, #98a2b0);
     user-select: none;
     pointer-events: none;
-    background: rgba(226, 232, 240, 0.65);
+    background: light-dark(rgba(226, 232, 240, 0.65), rgba(255, 255, 255, 0.08));
     padding: 0 4px;
     border-radius: 3px;
     line-height: 1.4;
@@ -3393,9 +3535,9 @@ body.file-viewer-open .fab-outline {
 }
 
 .comment-chip {
-    background: #fefce8;
-    border-color: #fde047;
-    color: #854d0e !important;
+    background: light-dark(#fefce8, #2c2813);
+    border-color: light-dark(#fde047, #6b5a16);
+    color: light-dark(#854d0e, #e3c063) !important;
     max-width: 100%;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -3409,8 +3551,8 @@ body.file-viewer-open .fab-outline {
 
 .typ-label-chip {
     display: inline;
-    background: rgba(13, 148, 136, 0.08);
-    color: #0f766e !important;
+    background: light-dark(rgba(13, 148, 136, 0.08), rgba(92, 196, 184, 0.128));
+    color: light-dark(#0f766e, #5cc4b8) !important;
     font-family: var(--font-mono) !important;
     font-size: 0.86em !important;
     font-weight: 500;
@@ -3423,20 +3565,20 @@ body.file-viewer-open .fab-outline {
 .typ-comment-inline {
     font-family: var(--font-mono) !important;
     font-size: var(--chip-font-size) !important;
-    color: #94a3b8;
+    color: light-dark(#94a3b8, #7d8794);
     font-style: italic;
 }
 
 .typ-heading-marker {
     font-family: var(--font-mono) !important;
     font-weight: 500;
-    color: #64748b;
+    color: light-dark(#64748b, #98a2b0);
     opacity: 0.78;
 }
 
 .code-group-box.err-code-box {
-    border-color: #fca5a5;
-    background: #fffafa;
+    border-color: light-dark(#fca5a5, #7f3434);
+    background: light-dark(#fffafa, #2b1f1f);
     padding-right: 26px;
 }
 
@@ -3449,13 +3591,13 @@ body.file-viewer-open .fab-outline {
 }
 
 .var-substituted {
-    border-bottom: 1px dotted rgba(29, 111, 120, 0.22);
+    border-bottom: 1px dotted light-dark(rgba(29, 111, 120, 0.22), rgba(95, 184, 194, 0.308));
     padding: 0;
     border-radius: 2px;
 }
 
 .var-substituted:hover {
-    background: rgba(29, 111, 120, 0.06);
+    background: light-dark(rgba(29, 111, 120, 0.06), rgba(95, 184, 194, 0.084));
 }
 
 .color-swatch {
@@ -3463,7 +3605,7 @@ body.file-viewer-open .fab-outline {
     width: 10px;
     height: 10px;
     border-radius: 2px;
-    border: 1px solid rgba(15, 23, 42, 0.28);
+    border: 1px solid light-dark(rgba(15, 23, 42, 0.28), rgba(255, 255, 255, 0.322));
     vertical-align: middle;
     cursor: pointer !important;
     margin: 0 4px 0 2px;
@@ -3472,29 +3614,29 @@ body.file-viewer-open .fab-outline {
 
 /* Syntax highlighting for expanded source in Editing view (VS Code Light+) */
 .tok-kw {
-    color: #af00db;
+    color: light-dark(#af00db, #c586c0);
 }
 .tok-fn {
-    color: #795e26;
+    color: light-dark(#795e26, #dcdcaa);
 }
 .tok-str {
-    color: #a31515;
+    color: light-dark(#a31515, #ce9178);
 }
 .tok-num {
-    color: #098658;
+    color: light-dark(#098658, #b5cea8);
 }
 .tok-sym {
-    color: #3b3b3b;
+    color: light-dark(#3b3b3b, #d4d4d4);
 }
 .tok-math {
-    color: #098658;
+    color: light-dark(#098658, #b5cea8);
 }
 
 .tok-label {
-    color: #267f99;
+    color: light-dark(#267f99, #4ec9b0);
 }
 .tok-comment {
-    color: #008000;
+    color: light-dark(#008000, #6a9955);
 }
 
 .unit-scrub {
@@ -3522,8 +3664,8 @@ body.file-viewer-open .fab-outline {
 
 .typ-container-quote {
     padding: 4pt 14pt;
-    border-left: 2.5pt solid #cbd5e1;
-    color: #334155;
+    border-left: 2.5pt solid light-dark(#cbd5e1, #454a52);
+    color: light-dark(#334155, #c4cad3);
     margin: 6px 0;
 }
 
@@ -3578,7 +3720,7 @@ body.file-viewer-open .fab-outline {
     font-size: 10px !important;
     line-height: 1.4 !important;
     color: var(--pill-text);
-    background: #ffffff;
+    background: light-dark(#ffffff, #212325);
     border: 1px solid var(--border-subtle);
     border-radius: 4px;
     padding: 0 5px;
@@ -3598,8 +3740,8 @@ body.file-viewer-open .fab-outline {
 }
 
 .typ-container-hover-badge:hover {
-    border-color: rgba(29, 111, 120, 0.4);
-    color: #17616a;
+    border-color: light-dark(rgba(29, 111, 120, 0.4), rgba(95, 184, 194, 0.56));
+    color: light-dark(#17616a, #7cc7cf);
 }
 
 .typ-line-el-wrap {
@@ -3635,9 +3777,9 @@ body.file-viewer-open .fab-outline {
 .typ-vspace:hover .vspace-drag-handle,
 .vspace-drag-handle.dragging {
     opacity: 1;
-    background: rgba(29, 111, 120, 0.08);
-    border-color: rgba(29, 111, 120, 0.4);
-    color: #17616a !important;
+    background: light-dark(rgba(29, 111, 120, 0.08), rgba(95, 184, 194, 0.112));
+    border-color: light-dark(rgba(29, 111, 120, 0.4), rgba(95, 184, 194, 0.56));
+    color: light-dark(#17616a, #7cc7cf) !important;
 }
 
 .typ-line-el {
@@ -3652,9 +3794,9 @@ body.file-viewer-open .fab-outline {
     line-height: 1.45;
     padding: 6px 10px;
     margin: 4px 0;
-    border-top: 1px solid #cbd5e1;
-    border-bottom: 1px solid #cbd5e1;
-    background: rgba(248, 250, 252, 0.5);
+    border-top: 1px solid light-dark(#cbd5e1, #454a52);
+    border-bottom: 1px solid light-dark(#cbd5e1, #454a52);
+    background: light-dark(rgba(248, 250, 252, 0.5), rgba(255, 255, 255, 0.03));
 }
 
 .typ-pseudocode-line {
@@ -3667,7 +3809,7 @@ body.file-viewer-open .fab-outline {
 .typ-pseudocode-lineno {
     font-family: var(--font-mono);
     font-size: 8.5pt;
-    color: #64748b;
+    color: light-dark(#64748b, #98a2b0);
     width: 18px;
     text-align: right;
     flex-shrink: 0;
@@ -3675,7 +3817,7 @@ body.file-viewer-open .fab-outline {
 }
 
 .typ-inline-comment-fn {
-    color: #64748b;
+    color: light-dark(#64748b, #98a2b0);
     font-style: italic;
     font-size: 0.92em;
     margin-left: 6px;
@@ -3704,15 +3846,15 @@ body.file-viewer-open .fab-outline {
     bottom: calc(100% + 6px);
     left: 50%;
     transform: translateX(-50%);
-    background: #ffffff;
-    color: #0f172a;
-    border: 1px solid #cbd5e1;
+    background: light-dark(#ffffff, #212325);
+    color: light-dark(#0f172a, #e8e8e8);
+    border: 1px solid light-dark(#cbd5e1, #454a52);
     padding: 5px 10px;
     border-radius: 6px;
     white-space: nowrap;
     box-shadow:
-        0 6px 18px rgba(15, 23, 42, 0.1),
-        0 1px 3px rgba(15, 23, 42, 0.06);
+        0 6px 18px light-dark(rgba(15, 23, 42, 0.1), rgba(0, 0, 0, 0.3)),
+        0 1px 3px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.18));
     pointer-events: none;
     z-index: 35;
     display: inline-flex;
@@ -3734,7 +3876,7 @@ body.file-viewer-open .fab-outline {
     margin-left: -5px;
     border-width: 5px;
     border-style: solid;
-    border-color: #ffffff transparent transparent transparent;
+    border-color: light-dark(#ffffff, #212325) transparent transparent transparent;
 }
 
 .typ-math-rendered {
@@ -3770,7 +3912,7 @@ body.file-viewer-open .fab-outline {
 }
 
 .typ-math-rendered:hover {
-    background: rgba(29, 111, 120, 0.06);
+    background: light-dark(rgba(29, 111, 120, 0.06), rgba(95, 184, 194, 0.084));
 }
 .typ-script-rendered {
     display: inline-block;
@@ -3808,7 +3950,7 @@ body.file-viewer-open .fab-outline {
     height: 20px;
     border-radius: 4px;
     border: 1px solid var(--border-strong);
-    background: #ffffff;
+    background: light-dark(#ffffff, #212325);
     color: var(--text-muted);
     font-size: 11px;
     line-height: 1;
@@ -3840,7 +3982,7 @@ body.file-viewer-open .fab-outline {
 }
 
 .typ-table td {
-    border: 0.67px solid #000000; /* Exact Typst default 0.5pt + black */
+    border: 0.67px solid light-dark(#000000, #e8e8e8); /* Exact Typst default 0.5pt + black */
     padding: 6.67px 6.67px; /* Exact Typst default 5pt inset */
     vertical-align: top;
     cursor: text;
@@ -3855,8 +3997,8 @@ body.file-viewer-open .fab-outline {
 }
 
 .typ-table td.td-selected {
-    background: rgba(29, 111, 120, 0.14) !important;
-    outline: 1px solid rgba(29, 111, 120, 0.45);
+    background: light-dark(rgba(29, 111, 120, 0.14), rgba(95, 184, 194, 0.196)) !important;
+    outline: 1px solid light-dark(rgba(29, 111, 120, 0.45), rgba(95, 184, 194, 0.63));
 }
 
 /* Visual Page Break Divider & Auto Page Break Indicator (Respecting Top/Bottom/Left/Right Page Margins) */
@@ -3873,25 +4015,30 @@ body.file-viewer-open .fab-outline {
     margin-bottom: var(--page-margin-top, 72px);
     margin-left: calc(-1 * var(--page-margin-left, 84px));
     margin-right: calc(-1 * var(--page-margin-right, 84px));
-    height: 28px;
-    background: var(--bg-canvas);
-    border-top: 1px solid var(--border-strong);
-    border-bottom: 1px solid var(--border-strong);
+    /* A real gap between two sheets: canvas colour, each sheet keeping its
+       own edge and shadow. The side shadows paint over the page's outer
+       shadow without adding any scrollable width. */
+    height: 24px;
+    background:
+        linear-gradient(light-dark(rgba(15, 15, 15, 0.07), rgba(0, 0, 0, 0.3)), transparent 7px),
+        var(--bg-canvas);
+    border-block: 1px solid light-dark(rgba(15, 15, 15, 0.07), rgba(255, 255, 255, 0.1));
     box-shadow:
-        inset 0 3px 6px rgba(0, 0, 0, 0.03),
-        inset 0 -3px 6px rgba(0, 0, 0, 0.03);
+        -32px 0 0 var(--bg-canvas),
+        32px 0 0 var(--bg-canvas);
     display: flex;
     align-items: center;
     justify-content: center;
-    font-family: var(--font-mono);
+    font-family: var(--font-sans);
     font-size: 10px;
-    color: var(--text-muted);
+    color: transparent;
     user-select: none;
 }
 
-.auto-page-break-divider {
-    border-top-style: solid;
-    border-bottom-style: solid;
+/* Label only on demand, so reading flows from one sheet to the next. */
+.page-break-divider:hover,
+.auto-page-break-divider:hover {
+    color: var(--text-muted);
 }
 
 /* Non-Layout-Shifting Render Error Icon Badge Next to Functions/Equations */
@@ -3902,9 +4049,9 @@ body.file-viewer-open .fab-outline {
     width: 16px;
     height: 16px;
     border-radius: 50%;
-    background: #fef2f2;
-    border: 1px solid #f87171;
-    color: #dc2626;
+    background: light-dark(#fef2f2, #3a1f1f);
+    border: 1px solid light-dark(#f87171, #a84444);
+    color: light-dark(#dc2626, #f28b82);
     font-family: var(--font-mono);
     font-size: 10px;
     font-weight: 700;
@@ -3943,24 +4090,8 @@ body.file-viewer-open .fab-outline {
 }
 
 .typ-wasm-block-render:hover {
-    background: rgba(29, 111, 120, 0.04);
-    outline: 1px dashed rgba(29, 111, 120, 0.3);
-}
-
-.typ-include-block {
-    display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 4px;
-}
-
-button.typ-wasm-block-render.typ-include-result {
-    appearance: none;
-    border: 0;
-    background: transparent;
-    color: inherit;
-    font: inherit;
-    text-align: inherit;
+    background: light-dark(rgba(29, 111, 120, 0.04), rgba(95, 184, 194, 0.056));
+    outline: 1px dashed light-dark(rgba(29, 111, 120, 0.3), rgba(95, 184, 194, 0.42));
 }
 
 button.typ-wasm-live-preview.typ-include-result {
@@ -3973,26 +4104,13 @@ button.typ-wasm-live-preview.typ-include-result {
 }
 
 button.typ-include-result:focus-visible {
-    outline: 2px solid #1d6f78;
+    outline: 2px solid light-dark(#1d6f78, #5fb8c2);
     outline-offset: 2px;
 }
 
-.typ-include-chip {
-    display: inline !important;
-    max-width: 100%;
-    color: #17616a;
-    background: rgba(29, 111, 120, 0.08);
-    border-color: #bfdbfe;
-    padding: 2px 6px;
-    font-size: 10.5px;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-    cursor: text;
-}
-
 .typ-wasm-live-preview.typ-include-result:hover {
-    background: #f8fafc;
-    outline: 1px dashed rgba(29, 111, 120, 0.3);
+    background: light-dark(#f8fafc, #242628);
+    outline: 1px dashed light-dark(rgba(29, 111, 120, 0.3), rgba(95, 184, 194, 0.42));
 }
 
 .typ-wasm-block-render svg {
@@ -4009,8 +4127,8 @@ button.typ-include-result:focus-visible {
     align-items: center;
     padding: 8px;
     margin-bottom: 4px;
-    background: #ffffff;
-    border: 1px solid #cbd5e1;
+    background: light-dark(#ffffff, #212325);
+    border: 1px solid light-dark(#cbd5e1, #454a52);
     border-radius: 6px;
     cursor: pointer;
 }
@@ -4032,6 +4150,17 @@ button.typ-include-result:focus-visible {
     border-radius: 4px;
 }
 
+/* Backing added behind images in rendered SVG (see themeSvgColors) */
+.typst-image-backing {
+    fill: light-dark(transparent, #fff);
+    pointer-events: none;
+}
+
+/* A document that sets its own dark page is shown exactly as authored. */
+.doc-dark-page :is(.svg-page-card, .thumb-preview) {
+    color-scheme: light;
+}
+
 /* Rendered Image Block */
 .typ-image-container {
     display: flex;
@@ -4045,6 +4174,7 @@ button.typ-include-result:focus-visible {
     max-width: 100%;
     height: auto;
     border-radius: 2px;
+    background: light-dark(transparent, #fff);
 }
 
 .typ-image-missing {
@@ -4052,9 +4182,9 @@ button.typ-include-result:focus-visible {
     align-items: center;
     gap: 6px;
     padding: 8px 12px;
-    border: 1px dashed #cbd5e1;
+    border: 1px dashed light-dark(#cbd5e1, #454a52);
     border-radius: 6px;
-    color: #64748b;
+    color: light-dark(#64748b, #98a2b0);
     font-family: var(--font-sans);
     font-size: 12px;
     margin: 4px 0;
@@ -4179,6 +4309,7 @@ button.typ-include-result:focus-visible {
 }
 
 @media print {
+    :root { color-scheme: light !important; }
     html,
     body {
         background: #ffffff !important;
@@ -4224,7 +4355,7 @@ button.typ-include-result:focus-visible {
     font-size: 0.72em;
     font-style: normal;
     font-weight: 400;
-    color: var(--text-muted, #94a3b8);
+    color: var(--text-muted, light-dark(#94a3b8, #7d8794));
     opacity: 0.55;
     margin: 0 1px;
     user-select: none;
@@ -4240,11 +4371,12 @@ button.typ-include-result:focus-visible {
     margin-top: 4px;
     padding: 7px 9px;
     border-top: 1px solid var(--border-subtle);
-    background: #fbfbfa;
+    background: light-dark(#fbfbfa, #1d1f21);
     font-size: 11.5px;
     color: var(--text-main);
     line-height: 1.45;
-    max-height: 180px;
+    flex: 0 1 96px;
+    min-height: 0;
     overflow-y: auto;
 }
 .tm-md-p {
@@ -4279,7 +4411,7 @@ button.typ-include-result:focus-visible {
 .cm-tooltip pre.tm-md-code {
     margin: 4px 0 6px 0;
     padding: 6px 8px;
-    background: #f8fafc;
+    background: light-dark(#f8fafc, #242628);
     border: 1px solid var(--border-subtle);
     border-radius: 5px;
     font-family: var(--font-mono);
@@ -4297,7 +4429,7 @@ button.typ-include-result:focus-visible {
 
 /* Highlighted active signature parameter in WYSIWYG LSP popup */
 .lsp-sig-active-param {
-    color: #17616a;
+    color: light-dark(#17616a, #7cc7cf);
     font-weight: 700;
     text-decoration: underline;
     text-underline-offset: 2px;
@@ -4307,53 +4439,53 @@ button.typ-include-result:focus-visible {
    .cm-line :is(...) outranks CodeMirror's HighlightStyle classes. */
 .tok-heading,
 .cm-line :is(.cm-sem-heading, .cm-sem-markup-heading, .cm-sem-mod-heading) {
-    color: #800000;
+    color: light-dark(#800000, #569cd6);
     font-weight: 700;
 }
 .tok-param,
 .cm-line :is(.cm-sem-pol, .cm-sem-parameter, .cm-sem-namespace) {
-    color: #001080;
+    color: light-dark(#001080, #9cdcfe);
 }
 .cm-line :is(.cm-sem-type, .cm-sem-decorator) {
-    color: #267f99;
+    color: light-dark(#267f99, #4ec9b0);
 }
 .cm-line :is(.cm-sem-function, .cm-sem-fn) {
-    color: #795e26;
+    color: light-dark(#795e26, #dcdcaa);
 }
 .cm-line .cm-sem-keyword {
-    color: #af00db;
+    color: light-dark(#af00db, #c586c0);
 }
 .cm-line .cm-sem-bool {
-    color: #0000ff;
+    color: light-dark(#0000ff, #569cd6);
 }
 .cm-line .cm-sem-string {
-    color: #a31515;
+    color: light-dark(#a31515, #ce9178);
 }
 .cm-line .cm-sem-number {
-    color: #098658;
+    color: light-dark(#098658, #b5cea8);
 }
 .cm-line :is(.cm-sem-math, .cm-sem-markup-math) {
-    color: #098658;
+    color: light-dark(#098658, #b5cea8);
 }
 .cm-line .cm-sem-comment {
-    color: #008000;
+    color: light-dark(#008000, #6a9955);
 }
 .cm-line :is(.cm-sem-punct, .cm-sem-delim, .cm-sem-operator) {
-    color: #3b3b3b;
+    color: light-dark(#3b3b3b, #d4d4d4);
 }
 .cm-line .cm-sem-escape {
-    color: #ee0000;
+    color: light-dark(#ee0000, #d7ba7d);
 }
 .cm-line :is(.cm-sem-label, .cm-sem-ref) {
-    color: #267f99;
+    color: light-dark(#267f99, #4ec9b0);
 }
 .cm-line .cm-sem-link {
-    color: #0000ff;
+    color: light-dark(#0000ff, #569cd6);
     text-decoration: underline;
     text-underline-offset: 2px;
 }
 .cm-line :is(.cm-sem-marker, .cm-sem-term) {
-    color: #0451a5;
+    color: light-dark(#0451a5, #6796e6);
 }
 .cm-line .cm-sem-error {
     color: inherit;
@@ -4365,7 +4497,7 @@ button.typ-include-result:focus-visible {
     font-style: italic;
 }
 .cm-line :is(.cm-sem-raw, .cm-sem-markup-raw) {
-    color: #a31515;
+    color: light-dark(#a31515, #ce9178);
 }
 .cm-lsp-info-md {
     max-width: 340px;
@@ -4382,35 +4514,52 @@ button.typ-include-result:focus-visible {
     border-radius: 3px;
 }
 .typ-cite-chip {
-    color: #7c3aed;
-    background: rgba(124, 58, 237, 0.08);
+    color: light-dark(#7c3aed, #b08cf5);
+    background: light-dark(rgba(124, 58, 237, 0.08), rgba(176, 140, 245, 0.12));
     padding: 0 4px;
     cursor: text;
 }
 .typ-cite-src .tok-ref,
 .tok-ref {
-    color: #267f99;
+    color: light-dark(#267f99, #4ec9b0);
 }
 .typ-cite-src .tok-cite-supp {
     color: var(--text-muted);
 }
 .typ-cite-rendered {
-    border-bottom: 1px dotted rgba(124, 58, 237, 0.45);
+    border-bottom: 1px dotted light-dark(rgba(124, 58, 237, 0.45), rgba(176, 140, 245, 0.675));
     cursor: text;
 }
 
 /* Footnotes: inline reference number + collected notes at page bottom */
-.typ-fn-ref {
-    font-size: 0.7em;
-    line-height: 0;
-    vertical-align: super;
-    color: var(--accent, #1d6f78);
-    cursor: pointer;
-    padding: 0 1px;
-    border-radius: 2px;
-}
-.typ-fn-ref:hover {
+/* .typst-page prefix: beats the page-wide text cursor. */
+.typst-page .typ-fn-ref {
+    position: relative;
+    display: inline-block;
+    min-width: 1.5em;
+    margin: 0 1px;
+    padding: 0 0.3em;
+    font-size: 0.75em;
+    font-weight: 600;
+    line-height: 1.4;
+    text-align: center;
+    vertical-align: 0.45em;
+    color: var(--accent);
     background: var(--accent-soft);
+    border-radius: 4px;
+    cursor: pointer;
+    user-select: none;
+}
+/* Larger hit target than the badge itself. */
+.typst-page .typ-fn-ref::after {
+    content: '';
+    position: absolute;
+    inset: -4px -3px;
+}
+.typst-page .typ-fn-ref:hover,
+.typst-page .typ-fn-ref.is-editing {
+    color: var(--bg-page);
+    background: var(--accent);
 }
 .typ-footnote-area {
     margin-top: 1.2em;
@@ -4453,7 +4602,7 @@ button.typ-include-result:focus-visible {
     right: 0;
     bottom: 100%;
     height: 1.6em;
-    background: linear-gradient(to bottom, transparent, var(--code-box-bg, rgba(248, 250, 252, 0.95)));
+    background: linear-gradient(to bottom, transparent, var(--code-box-bg, light-dark(rgba(248, 250, 252, 0.95), rgba(36, 38, 40, 0.95))));
     pointer-events: none;
 }
 .code-collapsed-pill {
@@ -4556,12 +4705,12 @@ body.file-viewer-open .workspace-wrap {
     background: var(--bg-hover);
 }
 .file-viewer-primary {
-    background: var(--accent, #1d6f78);
+    background: var(--accent, light-dark(#1d6f78, #5fb8c2));
     border-color: transparent;
-    color: #fff;
+    color: light-dark(#fff, #212325);
 }
 .file-viewer-primary:hover {
-    background: var(--accent, #1d6f78);
+    background: var(--accent, light-dark(#1d6f78, #5fb8c2));
     filter: brightness(1.08);
 }
 .file-viewer-zoom {
@@ -4584,6 +4733,7 @@ body.file-viewer-open .workspace-wrap {
     overflow: auto;
     display: grid;
     place-items: center;
+    /* Light in both themes, so transparent images keep their contrast. */
     background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 0 0 / 16px 16px;
     cursor: grab;
 }
@@ -4683,13 +4833,13 @@ body.rulers-active .ruler-v {
 
 .ruler-h .ruler-track {
     height: 20px;
-    --tick: rgba(31, 41, 55, 0.35);
+    --tick: light-dark(rgba(31, 41, 55, 0.35), rgba(255, 255, 255, 0.402));
     background:
-        linear-gradient(to right, rgba(31, 41, 55, 0.06) var(--m-start), transparent var(--m-start), transparent calc(100% - var(--m-end)), rgba(31, 41, 55, 0.06) calc(100% - var(--m-end))),
+        linear-gradient(to right, light-dark(rgba(31, 41, 55, 0.06), rgba(255, 255, 255, 0.069)) var(--m-start), transparent var(--m-start), transparent calc(100% - var(--m-end)), light-dark(rgba(31, 41, 55, 0.06), rgba(255, 255, 255, 0.069)) calc(100% - var(--m-end))),
         repeating-linear-gradient(to right, var(--tick) 0 1px, transparent 1px var(--in)) 0 100% / 100% 7px no-repeat,
         repeating-linear-gradient(to right, var(--tick) 0 1px, transparent 1px calc(var(--in) / 2)) 0 100% / 100% 4px no-repeat,
         repeating-linear-gradient(to right, var(--tick) 0 1px, transparent 1px calc(var(--in) / 8)) 0 100% / 100% 2px no-repeat,
-        #fff;
+        var(--bg-page);
 }
 
 .ruler-v .ruler-track {
@@ -4700,13 +4850,13 @@ body.rulers-active .ruler-v {
     position: absolute;
     left: 0;
     width: 20px;
-    --tick: rgba(31, 41, 55, 0.35);
+    --tick: light-dark(rgba(31, 41, 55, 0.35), rgba(255, 255, 255, 0.402));
     background:
-        linear-gradient(to bottom, rgba(31, 41, 55, 0.06) var(--m-start), transparent var(--m-start), transparent calc(100% - var(--m-end)), rgba(31, 41, 55, 0.06) calc(100% - var(--m-end))),
+        linear-gradient(to bottom, light-dark(rgba(31, 41, 55, 0.06), rgba(255, 255, 255, 0.069)) var(--m-start), transparent var(--m-start), transparent calc(100% - var(--m-end)), light-dark(rgba(31, 41, 55, 0.06), rgba(255, 255, 255, 0.069)) calc(100% - var(--m-end))),
         repeating-linear-gradient(to bottom, var(--tick) 0 1px, transparent 1px var(--in)) 100% 0 / 7px 100% no-repeat,
         repeating-linear-gradient(to bottom, var(--tick) 0 1px, transparent 1px calc(var(--in) / 2)) 100% 0 / 4px 100% no-repeat,
         repeating-linear-gradient(to bottom, var(--tick) 0 1px, transparent 1px calc(var(--in) / 8)) 100% 0 / 2px 100% no-repeat,
-        #fff;
+        var(--bg-page);
 }
 
 .ruler-num {

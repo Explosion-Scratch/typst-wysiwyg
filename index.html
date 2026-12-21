@@ -3,6 +3,8 @@
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <meta name="color-scheme" content="light dark" />
+        <script src="/theme.js"></script>
         <title>Typst Document Editor</title>
     </head>
     <body>
@@ -22,6 +24,7 @@
                         <input class="doc-title-input" id="docTitleInput" type="text" placeholder="Document title" aria-label="Document title" autocomplete="off" spellcheck="false" />
                         <div class="menu-wrap doc-file-wrap">
                             <button class="doc-filename" id="activeFileNameLabel" data-menu-toggle="menuDocFiles" aria-haspopup="menu" data-tooltip="Switch file">main.typ</button>
+                            <button class="doc-file-chevron" id="docFileChevron" data-menu-toggle="menuDocFiles" aria-haspopup="menu" data-tooltip="Switch file" aria-label="Switch file"><i data-icon="caretDown"></i></button>
                             <div class="dropdown-menu menu-doc-files" id="menuDocFiles" role="menu"></div>
                         </div>
                     </div>
@@ -88,6 +91,13 @@
                                 <button class="menu-item" data-action="show-outline"><i data-icon="outline" class="mi"></i><span class="menu-label">Outline</span></button>
                                 <button class="menu-item" data-action="toggle-rulers"><i data-icon="ruler" class="mi"></i><span class="menu-label">Rulers</span></button>
                                 <button class="menu-item" data-action="toggle-menus"><i data-icon="caretUp" class="mi"></i><span class="menu-label">Hide the menus</span><span class="menu-kbd">⌃⇧F</span></button>
+                                <div class="menu-item has-submenu"><i data-icon="moon" class="mi"></i><span class="menu-label">Theme</span><i data-icon="caretRight" class="submenu-caret"></i>
+                                    <div class="dropdown-submenu" data-group="Theme">
+                                        <button class="menu-item" role="menuitemradio" data-action="theme-system"><span class="menu-label">System</span></button>
+                                        <button class="menu-item" role="menuitemradio" data-action="theme-light"><span class="menu-label">Light</span></button>
+                                        <button class="menu-item" role="menuitemradio" data-action="theme-dark"><span class="menu-label">Dark</span></button>
+                                    </div>
+                                </div>
                                 <div class="menu-divider"></div>
                                 <button class="menu-item" data-action="zoom-in" data-keep-open><i data-icon="plus" class="mi"></i><span class="menu-label">Zoom in</span><span class="menu-kbd">⌘=</span></button>
                                 <button class="menu-item" data-action="zoom-out" data-keep-open><i data-icon="minus" class="mi"></i><span class="menu-label">Zoom out</span><span class="menu-kbd">⌘−</span></button>
@@ -109,7 +119,7 @@
                                 <button class="menu-item" data-action="codeblock"><i data-icon="code" class="mi"></i><span class="menu-label">Code block</span></button>
                                 <button class="menu-item" data-action="quote"><i data-icon="quote" class="mi"></i><span class="menu-label">Quote</span></button>
                                 <div class="menu-divider"></div>
-                                <button class="menu-item" data-action="link"><i data-icon="link" class="mi"></i><span class="menu-label">Link</span><span class="menu-kbd">⌘K</span></button>
+                                <button class="menu-item" data-action="link"><i data-icon="link" class="mi"></i><span class="menu-label">Link</span><span class="menu-kbd">⇧⌘K</span></button>
                                 <button class="menu-item" data-action="footnote"><i data-icon="footnote" class="mi"></i><span class="menu-label">Footnote</span></button>
                                 <button class="menu-item" data-action="cite"><i data-icon="at" class="mi"></i><span class="menu-label">Citation or reference</span><span class="menu-kbd">@</span></button>
                                 <button class="menu-item" data-action="label-ref"><i data-icon="label" class="mi"></i><span class="menu-label">Label</span></button>
@@ -191,7 +201,7 @@
                         <div class="menu-wrap">
                             <button class="menubar-btn" data-menu-toggle="menuHelp" aria-haspopup="menu">Help</button>
                             <div class="dropdown-menu" id="menuHelp" role="menu" data-group="Help">
-                                <button class="menu-item" data-action="menu-search"><i data-icon="search" class="mi"></i><span class="menu-label">Search the menus</span><span class="menu-kbd">⌥/</span></button>
+                                <button class="menu-item" data-action="menu-search"><i data-icon="search" class="mi"></i><span class="menu-label">Search files and commands</span><span class="menu-kbd">⌘K</span></button>
                                 <div class="menu-divider"></div>
                                 <button class="menu-item" data-action="typst-docs"><i data-icon="book" class="mi"></i><span class="menu-label">Typst documentation</span><i data-icon="arrowSquareOut" class="menu-ext"></i></button>
                             </div>
@@ -218,7 +228,7 @@
                 <div class="formatbar" role="toolbar" aria-label="Formatting">
                     <div class="formatbar-scroll" id="formatbarScroll">
                         <div class="tb-group" data-priority="0">
-                            <button class="tb-btn" id="btnMenuSearch" data-tooltip="Search the menus" data-kbd="⌥/" aria-label="Search the menus"><i data-icon="search"></i></button>
+                            <button class="tb-btn" id="btnMenuSearch" data-tooltip="Search files and commands" data-kbd="⌘K" aria-label="Search files and commands"><i data-icon="search"></i></button>
                         </div>
                         <div class="tb-group" data-priority="3">
                             <button class="tb-btn" data-action="undo" data-tooltip="Undo" data-kbd="⌘Z" aria-label="Undo"><i data-icon="undo"></i></button>
@@ -252,7 +262,7 @@
                             <button class="tb-btn tb-color tb-color-hl" data-action="highlight-color" data-tooltip="Highlight color" aria-label="Highlight color"><i data-icon="highlight"></i><span class="tb-color-bar"></span></button>
                         </div>
                         <div class="tb-group" data-priority="2">
-                            <button class="tb-btn" data-action="link" data-tooltip="Insert link" data-kbd="⌘K" aria-label="Insert link"><i data-icon="link"></i></button>
+                            <button class="tb-btn" data-action="link" data-tooltip="Insert link" data-kbd="⇧⌘K" aria-label="Insert link"><i data-icon="link"></i></button>
                             <button class="tb-btn" data-action="upload-image" data-tooltip="Insert image" aria-label="Insert image"><i data-icon="image"></i></button>
                             <div class="menu-wrap" id="toolbarTableWrap">
                                 <button class="tb-btn" id="btnToolbarTable" data-tooltip="Insert table" aria-label="Insert table"><i data-icon="table"></i></button>
@@ -334,11 +344,11 @@
             <aside class="left-sidebar" id="leftSidebar" aria-hidden="true">
                 <div class="sidebar-tabs" role="tablist" aria-label="Workspace panels">
                     <span class="sidebar-tab-indicator" aria-hidden="true"></span>
-                    <button class="sidebar-tab active" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="true" tabindex="0" data-tooltip="Headings and figures"><i data-icon="outline"></i><span class="sidebar-tab-label">Outline</span></button>
                     <button class="sidebar-tab" id="sidebar-tab-thumbs" data-side-tab="thumbs" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Page thumbnails"><i data-icon="pages"></i><span class="sidebar-tab-label">Pages</span></button>
-                    <button class="sidebar-tab" id="sidebar-tab-errors" data-side-tab="errors" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Errors and warnings"><i data-icon="errors"></i><span class="sidebar-tab-label">Errors</span><span class="tab-count-badge" id="errorsCountTabBadge"></span></button>
+                    <button class="sidebar-tab active" id="sidebar-tab-outline" data-side-tab="outline" role="tab" aria-selected="true" tabindex="0" data-tooltip="Headings and figures"><i data-icon="outline"></i><span class="sidebar-tab-label">Outline</span></button>
                     <button class="sidebar-tab" id="sidebar-tab-files" data-side-tab="files" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Project files"><i data-icon="files"></i><span class="sidebar-tab-label">Files</span></button>
                     <button class="sidebar-tab" id="sidebar-tab-packages" data-side-tab="packages" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Typst Universe packages"><i data-icon="universe"></i><span class="sidebar-tab-label">Packages</span></button>
+                    <button class="sidebar-tab" id="sidebar-tab-errors" data-side-tab="errors" role="tab" aria-selected="false" tabindex="-1" data-tooltip="Errors and warnings"><i data-icon="errors"></i><span class="sidebar-tab-label">Errors</span><span class="tab-count-badge" id="errorsCountTabBadge"></span></button>
                 </div>
 
                 <div class="sidebar-pane" id="sidePane-thumbs" role="tabpanel" aria-labelledby="sidebar-tab-thumbs"></div>
@@ -503,10 +513,10 @@
 
         <!-- Search menus -->
         <div class="modal-backdrop palette-backdrop" id="menuSearchModal">
-            <div class="palette" role="dialog" aria-modal="true" aria-label="Search menus">
+            <div class="palette" role="dialog" aria-modal="true" aria-label="Search files and commands">
                 <div class="palette-input-row">
                     <i data-icon="search"></i>
-                    <input type="text" id="menuSearchInput" placeholder="Search menus" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="menuSearchList" />
+                    <input type="text" id="menuSearchInput" placeholder="Search files and commands" autocomplete="off" spellcheck="false" role="combobox" aria-expanded="true" aria-controls="menuSearchList" />
                 </div>
                 <div class="palette-list" id="menuSearchList" role="listbox"></div>
             </div>

@@ -891,6 +891,19 @@ var TypstBidirectionalTranspiler = {
             continue;
           }
 
+          // Spacing calls draw nothing on their own, so they belong to the
+          // surrounding code group instead of getting a code box of their own.
+          if ((fn === 'v' || fn === 'colbreak' || fn === 'parbreak') && !fnCall.hasBody) {
+            var spaceNl = src.indexOf('\n', fnCall.callEnd);
+            var spaceEnd = (spaceNl === -1 || spaceNl > rangeEnd) ? rangeEnd : spaceNl;
+            if (/^\s*(\/\/.*)?$/.test(src.slice(fnCall.callEnd, spaceEnd))) {
+              nodes.push({ type: 'directive', start: pos, callStart: contentPos, end: spaceEnd, raw: src.slice(pos, spaceEnd) });
+              if (intermediateParts) intermediateParts.push(src.slice(pos, spaceEnd));
+              pos = spaceEnd < rangeEnd && src[spaceEnd] === '\n' ? spaceEnd + 1 : spaceEnd;
+              continue;
+            }
+          }
+
           // Render procedural / library / layout / diagram / pseudocode blocks directly with real Typst WASM!
           var isRealTypstBlockFn = (
             fn === 'layout' ||

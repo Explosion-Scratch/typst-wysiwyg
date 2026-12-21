@@ -76,3 +76,12 @@ test('extractPreambleLines skips statements nested in content blocks', () => {
   assert.ok(!pre.includes('luma(100)'));
   assert.ok(!pre.includes('#let inner'));
 });
+
+test('extractPreambleLines only includes statements before the snippet offset', () => {
+  const src = '#let a = 1\nTitle\n#set par(leading: 2em)\nBody\n';
+  const titleAt = src.indexOf('Title');
+  const pre = extractPreambleLines(src, 'Title', 'block-typst', titleAt);
+  assert.ok(pre.includes('#let a = 1'));
+  assert.ok(!pre.includes('#set par'));
+  assert.ok(extractPreambleLines(src, 'Body', 'block-typst', src.indexOf('Body')).includes('#set par'));
+});

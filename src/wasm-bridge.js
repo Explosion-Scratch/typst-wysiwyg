@@ -775,8 +775,8 @@ var TypstWasmBridge = {
     return this.fullSvg ? [this.fullSvg] : [];
   },
 
-  extractPreambleLines: function(rawSource, snippetCode, mode) {
-    return extractPreambleLines(rawSource, snippetCode, mode);
+  extractPreambleLines: function(rawSource, snippetCode, mode, beforeOffset) {
+    return extractPreambleLines(rawSource, snippetCode, mode, beforeOffset);
   },
 
   normalizeSnippetSvg: function(svgStr, kind) {
@@ -786,7 +786,7 @@ var TypstWasmBridge = {
   getSnippetRenderState: function(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset) {
     var mode = kind || 'inline-math';
     var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
-    var preamble = this.extractPreambleLines(rawSource, snippetCode, mode);
+    var preamble = this.extractPreambleLines(rawSource, snippetCode, mode, blockStartOffset);
     var epoch = this._snippetEpoch;
     var cacheKey = epoch + ':' + activeFile + ':' + mode + ':' + preamble + '\n---\n' + snippetCode;
     var sKey = epoch + ':' + activeFile + ':' + (slotKey || (mode + ':' + (fnName || 'snippet')));

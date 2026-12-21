@@ -10,7 +10,6 @@ export const TINYMIST_CONFIG = {
   postfixUfcs: true,
   postfixUfcsLeft: true,
   postfixUfcsRight: true,
-  postfixSnippets: true,
   semanticTokens: 'enable',
   formatterMode: 'typstyle',
   exportPdf: 'never',
@@ -23,7 +22,8 @@ export const TINYMIST_CONFIG = {
     postfixUfcs: true,
     postfixUfcsLeft: true,
     postfixUfcsRight: true,
-    postfixSnippets: true,
+    // `postfixSnippets` is a list of custom snippets in tinymist, not a flag;
+    // passing `true` made the whole `completion` object fail to deserialize.
   },
 };
 

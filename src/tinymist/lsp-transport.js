@@ -628,6 +628,11 @@ export function initTinymistLsp(opts = {}) {
   const client = new LSPClient({
     rootUri: 'file:///',
     initializationOptions: TINYMIST_CONFIG,
+    // The library default (3 s) is shorter than a cold worker boot, and
+    // `initialize` is queued until the worker is up: it timed out and left
+    // the client unusable for the session. Boot itself resolves on this
+    // `initialize` response, so allow it the full worker-ready budget.
+    timeout: Math.max(reqTimeoutMs, readyTimeoutMs),
     extensions: languageServerExtensions(),
     sanitizeHTML(html) {
       return String(html || '')

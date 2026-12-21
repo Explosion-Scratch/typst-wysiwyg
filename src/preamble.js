@@ -7,14 +7,22 @@
 var _scanCacheSource = null;
 var _scanCacheStatements = null;
 
-export function extractPreambleLines(rawSource, snippetCode, mode) {
+// `beforeOffset` (the snippet's start in `rawSource`) limits the preamble to
+// statements that precede the snippet, matching Typst's scoping: a later
+// `#set par(...)` or `#let x = ...` does not affect earlier content.
+export function extractPreambleLines(rawSource, snippetCode, mode, beforeOffset) {
   if (_scanCacheSource !== rawSource) {
     _scanCacheStatements = scanPreambleStatements(rawSource);
     _scanCacheSource = rawSource;
   }
-  var statements = _scanCacheStatements.filter(function(stmt) {
-    return !/^#set\s+page\b/.test(stmt) || (mode === 'block-math' && /\bwidth\s*:\s*auto\b/.test(stmt));
-  });
+  var limit = typeof beforeOffset === 'number' && beforeOffset >= 0 ? beforeOffset : Infinity;
+  var statements = [];
+  for (var si = 0; si < _scanCacheStatements.length; si++) {
+    var entry = _scanCacheStatements[si];
+    if (entry.start >= limit) break;
+    var stmt = entry.text;
+    if (!/^#set\s+page\b/.test(stmt) || (mode === 'block-math' && /\bwidth\s*:\s*auto\b/.test(stmt))) statements.push(stmt);
+  }
   return finishPreamble(statements, snippetCode, mode);
 }
 
@@ -46,7 +54,7 @@ function scanPreambleStatements(rawSource) {
       while (ws < lineEnd && (rawSource[ws] === ' ' || rawSource[ws] === '\t')) ws++;
       if (/^#(?:let|import|set|show)(?=\s|\()/.test(rawSource.slice(ws, Math.min(lineEnd, ws + 8)))) {
         var stmtEnd = scanStatementEnd(rawSource, ws);
-        statements.push(rawSource.slice(ws, stmtEnd).trim());
+        statements.push({ text: rawSource.slice(ws, stmtEnd).trim(), start: ws });
         i = stmtEnd + 1;
         lineStart = true;
         exprTail = false;

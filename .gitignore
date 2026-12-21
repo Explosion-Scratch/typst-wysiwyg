@@ -4,3 +4,5 @@ bin/
 build/
 src/tinymist/*.wasm
 !src/tinymist/tinymist_bg.wasm
+
+/typst-wysiwyg

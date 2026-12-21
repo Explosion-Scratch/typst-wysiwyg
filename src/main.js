@@ -20,9 +20,11 @@ import { initHeaderLayout } from './header-layout.js';
 import { initRulers } from './rulers.js';
 import { initDocTitle } from './doc-title.js';
 import { makeScrubbable } from './scrub-input.js';
+import { initTheme } from './theme.js';
 import './styles.css';
 
 hydrateIcons(document);
+initTheme();
 
 var editor = new TypstWYSIWYGEditor({
   workspaceEl: document.getElementById('workspace'),
@@ -54,6 +56,8 @@ if (TypstVFS.localMode && !restoredSession) {
   }
 }
 
+if (!restoredSession || !editor.cursors[0].head) editor.restoreCursor();
+
 var restoredMode = editor.viewMode;
 editor.viewMode = 'wysiwyg';
 editor.setViewMode(restoredMode);
@@ -76,6 +80,10 @@ requestAnimationFrame(function() {
   if (editor.workspaceEl) editor.workspaceEl.scrollTop = editor._restoreScrollTop || 0;
   if (restoredMode === 'source' && editor._sourceCm && editor._sourceCm.view) {
     editor._sourceCm.view.scrollDOM.scrollTop = editor._restoreSourceScrollTop || 0;
+  }
+  if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
+    editor.hiddenInput.focus({ preventScroll: true });
+    if (!editor._restoreScrollTop) editor.scrollCursorIntoView();
   }
 });
 
@@ -239,9 +247,12 @@ if (typeof ResizeObserver !== 'undefined') {
   }
 }
 
-// Clicking compiler badge opens Sidebar Errors Panel
+// Clicking compiler badge toggles the Sidebar Errors Panel
 document.getElementById('compilerBadge').addEventListener('click', function() {
-  editor.openSidebarTab('errors');
+  var sb = document.getElementById('leftSidebar');
+  var errorsOpen = sb.classList.contains('open') && document.getElementById('sidePane-errors').classList.contains('active');
+  if (errorsOpen) editor.toggleSidebar(false);
+  else editor.openSidebarTab('errors');
 });
 
 // Subtle page number jump input in bottom status bar

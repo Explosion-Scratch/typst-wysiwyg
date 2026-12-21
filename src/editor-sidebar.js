@@ -6,9 +6,10 @@ import { TypstWYSIWYGEditor } from './editor.js';
 import { TypstWasmBridge, formatCompileErrorMessage } from './wasm-bridge.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
 import { TypstScopeEvaluator } from './scope.js';
-import { closeFileViewer } from './file-viewer.js';
-import { saveDirectoryHandle } from './session-store.js';
+import { closeFileViewer, isActionAllowed, isViewerFile, openFileViewer } from './file-viewer.js';
+import { rememberCursor, saveDirectoryHandle } from './session-store.js';
 import { icon } from './icons.js';
+import { setTheme, themeSvgColors } from './theme.js';
 
 TypstWYSIWYGEditor.prototype.promptImagePasteUpload = function(fileOrBlob) {
   var self = this;
@@ -182,9 +183,15 @@ TypstWYSIWYGEditor.prototype.renameWorkspaceFile = async function(oldName) {
 };
 
 TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
-  closeFileViewer();
   var fObj = TypstVFS.getFile(fileName);
+  // Only Typst documents open in the editor; everything else has no preview.
+  if (fObj && isViewerFile(fObj)) {
+    openFileViewer(this, fObj.name);
+    return;
+  }
+  closeFileViewer();
   if (!fObj || fObj.kind !== 'text') return;
+  rememberCursor(TypstVFS.activeFile, this.cursors[0]?.head);
   if (!opts || !opts.skipSync) {
     this.syncToVFS();
     this.flushAutosave();
@@ -199,7 +206,7 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   var labelEl = document.getElementById('activeFileNameLabel');
   if (labelEl) labelEl.textContent = fObj.name;
   this.rawSource = fObj.content;
-  this.cursors = [{ anchor: 0, head: 0, preferredX: null }];
+  this.restoreCursor();
   this.undoStack = [];
   this.redoStack = [];
   this._renderedBlocks = [];
@@ -207,6 +214,7 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   this._lastThumbsSig = null;
   TypstWasmBridge.resetForFileSwitch();
   this.render(false);
+  this.scrollCursorIntoView();
   this.updateSidebarPanes();
   this.scheduleSessionSave();
 };
@@ -255,6 +263,7 @@ TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
 TypstWYSIWYGEditor.prototype.jumpToSourceLocation = function(offset, fileName) {
   if (fileName && fileName !== TypstVFS.activeFile && TypstVFS.getFile(fileName)) {
     this.switchToFile(fileName);
+    if (TypstVFS.activeFile !== TypstVFS.getFile(fileName).name) return;
   }
   var len = this.rawSource.length;
   var off = Math.max(0, Math.min(len, parseInt(offset, 10) || 0));
@@ -369,6 +378,40 @@ TypstWYSIWYGEditor.prototype.exportSelectedPages = async function(format) {
   }
 };
 
+// Page SVGs are heavy to parse, so show spinners first and add one per frame.
+TypstWYSIWYGEditor.prototype.fillThumbnails = function(pane, pageSvgs) {
+  var self = this;
+  var token = this._thumbToken = (this._thumbToken || 0) + 1;
+  var spinner = '<span class="thumb-spinner" role="status" aria-label="Loading page"></span>';
+  if (pageSvgs.length === 0) {
+    pane.innerHTML = '<div class="side-empty">' + spinner + '<span>Rendering pages…</span></div>';
+    return;
+  }
+  // Keep the old thumbnails on screen while an edit re-renders them.
+  if (pane.querySelectorAll('.thumb-card').length !== pageSvgs.length) {
+    var ratio = (TypstWasmBridge.pageWidthPt || 595) + ' / ' + (TypstWasmBridge.pageHeightPt || 842);
+    pane.innerHTML = pageSvgs.map(function(_s, p) {
+      return '<div class="thumb-card" data-thumb-page="' + p + '" title="Click to go to page ' + (p + 1) + '. ⌘-click or ⇧-click to select several.">' +
+        '<div class="thumb-preview thumb-loading" style="aspect-ratio:' + ratio + '">' + spinner + '</div>' +
+        '<div class="thumb-label">' + (p + 1) + '</div>' +
+      '</div>';
+    }).join('');
+  }
+  var previews = pane.querySelectorAll('.thumb-preview');
+  var next = 0;
+  var step = function() {
+    if (token !== self._thumbToken || next >= pageSvgs.length) return;
+    var el = previews[next];
+    el.innerHTML = themeSvgColors(pageSvgs[next]);
+    el.classList.remove('thumb-loading');
+    el.style.aspectRatio = '';
+    next++;
+    // A timeout after the frame lets the browser paint before the next page.
+    requestAnimationFrame(function() { setTimeout(step, 0); });
+  };
+  requestAnimationFrame(function() { setTimeout(step, 0); });
+};
+
 TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
   var sb = document.getElementById('leftSidebar');
   if (!sb || !sb.classList.contains('open')) return;
@@ -380,19 +423,7 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
     var svgSig = pageSvgs.length + ':' + pageSvgs.map(function(s) { return s.length; }).join(',');
     if (this._lastThumbsSig !== svgSig) {
       this._lastThumbsSig = svgSig;
-      var tHtml = '';
-      if (pageSvgs.length > 0) {
-        for (var p = 0; p < pageSvgs.length; p++) {
-          tHtml +=
-            '<div class="thumb-card" data-thumb-page="' + p + '" title="Click to go to page ' + (p + 1) + '. ⌘-click or ⇧-click to select several.">' +
-              '<div class="thumb-preview">' + pageSvgs[p] + '</div>' +
-              '<div class="thumb-label">' + (p + 1) + '</div>' +
-            '</div>';
-        }
-      } else {
-        tHtml = '<div class="side-empty">' + icon('pages', 'side-empty-icon') + '<span>Rendering pages…</span></div>';
-      }
-      thumbsPane.innerHTML = tHtml;
+      this.fillThumbnails(thumbsPane, pageSvgs);
     }
     this.updateThumbSelectionUi();
   }
@@ -1165,6 +1196,8 @@ TypstWYSIWYGEditor.prototype._toggleSimpleInlineFunc = function(fnName, defaultT
 };
 
 TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
+  // A source or asset file is open: document actions would edit a hidden page.
+  if (!isActionAllowed(action)) return;
   var self = this;
   var c = this.cursors[0];
   var from = Math.min(c.anchor, c.head);
@@ -1251,6 +1284,10 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   }
   if (action === 'menu-search') {
     if (this._ui) this._ui.openMenuSearch();
+    return;
+  }
+  if (action === 'theme-system' || action === 'theme-light' || action === 'theme-dark') {
+    setTheme(action.slice('theme-'.length));
     return;
   }
   if (action === 'toggle-rulers') {

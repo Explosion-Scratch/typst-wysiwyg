@@ -376,6 +376,7 @@ test('scrollCursorIntoView scrolls workspace horizontally and vertically when zo
   };
   editor.cursorEngine = {
     _caretEls: [{
+      style: {},
       getBoundingClientRect() {
         return { left: 520, right: 522, top: 410, bottom: 430, width: 2, height: 20 };
       },

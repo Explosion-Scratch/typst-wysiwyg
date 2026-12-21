@@ -22,13 +22,18 @@ xattr -d com.apple.quarantine "$HOME/.local/bin/typst-wysiwyg"
 ## Run
 
 ```sh
-typst-wysiwyg /path/to/typst-project
-typst-wysiwyg                         # uses the current directory
+typst-wysiwyg                         # opens the current folder
+typst-wysiwyg /path/to/typst-project  # opens a folder
+typst-wysiwyg notes/draft.typ         # opens a file
+typst-wysiwyg new my-paper            # creates my-paper/main.typ and opens it
+typst-wysiwyg new letter.typ          # creates a single document and opens it
 ```
+
+When you open a file, its folder becomes the workspace, so relative images and imports keep working. `new` never overwrites an existing document. To open a folder that is itself called `new`, use `./new`.
 
 The binary prints a tokenized local URL, opens it in your default browser, and logs file sizes and update times as the workspace changes. If the browser does not open, copy the printed URL manually. Press `Ctrl+C` in the terminal to stop the server.
 
-Useful flags:
+Flags can go before or after the path:
 
 ```text
 --host 127.0.0.1       Bind address; loopback by default
@@ -40,6 +45,10 @@ Useful flags:
 ```
 
 The selected folder is fixed for the process. The File menu's “Open Folder” action reports that folder instead of opening a browser picker. New files, folders, uploads, renames, images, ZIPs, and normal saves all write back to the same root.
+
+## Theme
+
+The editor follows the system's light or dark appearance. To override it, use **View › Theme** and choose System, Light, or Dark. The dark theme also recolors the document on screen; images, printing, and exported files keep their original colors.
 
 ## Saving and live sync
 

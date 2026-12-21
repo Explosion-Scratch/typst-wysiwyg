@@ -1,6 +1,34 @@
-// "Search the menus": one box that finds every command in the menubar,
-// toolbar, status bar and sidebar. Results run the
-// same control the user would have clicked, so behaviour never diverges.
+// Command palette (⌘K): one box that finds every file in the workspace and
+// every command in the menubar, toolbar, status bar and sidebar. Commands run
+// the same control the user would have clicked, so behaviour never diverges.
+import { TypstVFS } from './vfs.js';
+import { icon } from './icons.js';
+import { closeFileViewer, isActionAllowed, isFileViewerOpen, isViewerFile, openFileViewer } from './file-viewer.js';
+
+// The control's own icon, else the one on the submenu that holds it.
+function iconFor(el) {
+  var own = el.querySelector('.ui-icon:not(.submenu-caret):not(.menu-ext):not(.tb-mini-caret)');
+  var parent = !own && el.closest('.has-submenu');
+  var svg = own || (parent && parent.querySelector(':scope > .ui-icon.mi'));
+  return svg ? svg.outerHTML : '';
+}
+
+function collectFiles(editor) {
+  return Object.keys(TypstVFS.files).sort().map(function(path) {
+    var entry = TypstVFS.files[path];
+    return {
+      label: path,
+      group: 'File',
+      kbd: '',
+      icon: icon(entry.kind === 'image' ? 'image' : /\.typ$/i.test(path) ? 'file' : 'fileCode'),
+      run: function() {
+        if (isViewerFile(entry)) return openFileViewer(editor, path);
+        closeFileViewer();
+        if (path !== TypstVFS.activeFile) editor.switchToFile(path);
+      },
+    };
+  });
+}
 
 function text(el) {
   return (el && el.textContent || '').replace(/\s+/g, ' ').trim();
@@ -36,18 +64,21 @@ function collectCommands(editor) {
     if (small) label = label.replace(text(small), '').trim();
     var group = groupPath(el) || 'Toolbar';
     var kbd = text(el.querySelector('.menu-kbd')) || el.getAttribute('data-kbd') || '';
-    add({ label: label, group: group, kbd: kbd, run: function() { editor.executeAction(action); } }, 'action:' + action);
+    if (!isActionAllowed(action)) return;
+    add({ label: label, group: group, kbd: kbd, icon: iconFor(el), run: function() { editor.executeAction(action); } }, 'action:' + action);
   });
 
-  add({ label: 'Table (3 × 3)', group: 'Insert', run: function() { editor.insertTable(3, 3); } });
-  [8, 9, 10, 11, 12, 14, 18, 24, 36].forEach(function(n) {
-    add({ label: 'Font size ' + n, group: 'Format', run: function() { editor.executeAction('set-font-size', n + 'pt'); } });
-  });
+  if (!isFileViewerOpen()) {
+    add({ label: 'Table (3 × 3)', group: 'Insert', icon: icon('table'), run: function() { editor.insertTable(3, 3); } });
+    [8, 9, 10, 11, 12, 14, 18, 24, 36].forEach(function(n) {
+      add({ label: 'Font size ' + n, group: 'Format', icon: icon('textAa'), run: function() { editor.executeAction('set-font-size', n + 'pt'); } });
+    });
+  }
   document.querySelectorAll('.sidebar-tab[data-side-tab]').forEach(function(tab) {
-    add({ label: text(tab.querySelector('.sidebar-tab-label')), group: 'Sidebar', run: function() { editor.openSidebarTab(tab.getAttribute('data-side-tab')); } });
+    add({ label: text(tab.querySelector('.sidebar-tab-label')), group: 'Sidebar', icon: iconFor(tab), run: function() { editor.openSidebarTab(tab.getAttribute('data-side-tab')); } });
   });
 
-  return cmds;
+  return collectFiles(editor).concat(cmds);
 }
 
 function score(cmd, words) {
@@ -88,11 +119,12 @@ export function initMenuSearch(editor) {
       .map(function(r) { return r.c; });
     activeIdx = Math.min(activeIdx, Math.max(0, results.length - 1));
     if (results.length === 0) {
-      list.innerHTML = '<div class="palette-empty">No matching commands</div>';
+      list.innerHTML = '<div class="palette-empty">No matching files or commands</div>';
       return;
     }
     list.innerHTML = results.map(function(c, i) {
       return '<div class="palette-item' + (i === activeIdx ? ' active' : '') + '" role="option" data-idx="' + i + '" aria-selected="' + (i === activeIdx) + '">' +
+        (c.icon || icon('command')) +
         '<span class="palette-label">' + escapeHtml(c.label) + '</span>' +
         '<span class="palette-group">' + escapeHtml(c.group) + '</span>' +
         (c.kbd ? '<span class="menu-kbd">' + escapeHtml(c.kbd) + '</span>' : '') +
@@ -120,7 +152,7 @@ export function initMenuSearch(editor) {
     close();
     if (!cmd) return;
     cmd.run();
-    if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm && !document.querySelector('.modal-backdrop.open')) {
+    if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm && !isFileViewerOpen() && !document.querySelector('.modal-backdrop.open')) {
       editor.hiddenInput.focus();
     }
   }
@@ -128,7 +160,9 @@ export function initMenuSearch(editor) {
   if (trigger) trigger.addEventListener('click', open);
 
   document.addEventListener('keydown', function(e) {
-    if (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'Slash') {
+    var mod = /Mac|iP/.test(navigator.platform) ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+    var cmdK = mod && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k';
+    if (cmdK || (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'Slash')) {
       e.preventDefault();
       e.stopPropagation();
       if (modal.classList.contains('open')) close();

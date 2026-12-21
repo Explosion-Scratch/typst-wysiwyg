@@ -12,7 +12,8 @@ import { fileUriFor, offsetToPosition } from './tinymist/client.js';
 import { getTinymistLsp } from './tinymist/lsp-transport.js';
 import { createTypstCodeEditor } from './code-editor.js';
 import { createZip } from './zip.js';
-import { mirrorSession, saveSession } from './session-store.js';
+import { mirrorSession, recallCursor, saveSession } from './session-store.js';
+import { isDarkColor, themeCssColors, themeSvgColors } from './theme.js';
 
 TypstBidirectionalCursor.wasmBridge = TypstWasmBridge;
 
@@ -86,7 +87,35 @@ TypstWYSIWYGEditor.prototype.hasActiveRangeSelection = function() {
   return false;
 };
 
+// The first prose in the document; code is only used when there is no prose.
+TypstWYSIWYGEditor.prototype.initialCursorOffset = function() {
+  var nodes = TypstBidirectionalTranspiler.compile(this.rawSource, []).astNodes;
+  var codeAt = null;
+  for (var i = 0; i < nodes.length; i++) {
+    var n = nodes[i];
+    if (n.type === 'heading' || n.type === 'list-item') return n.markerEnd;
+    if (n.type === 'table-block' && n.cells.length) return n.cells[0].bodyStart;
+    if (n.type === 'paragraph') {
+      var prose = n.inlines.find(function(t) {
+        return t.type === 'text' ? t.text.trim() : ['styled-span', 'math', 'inline-func', 'cite'].includes(t.type);
+      });
+      if (prose) return prose.start;
+    } else if (codeAt === null && n.type !== 'empty-line') {
+      codeAt = n.callStart !== undefined ? n.callStart : n.start;
+    }
+  }
+  return codeAt || 0;
+};
+
+TypstWYSIWYGEditor.prototype.restoreCursor = function() {
+  var saved = recallCursor(TypstVFS.activeFile);
+  var head = saved === null ? this.initialCursorOffset() : Math.max(0, Math.min(this.rawSource.length, saved));
+  this.cursors = [{ anchor: head, head: head, preferredX: null }];
+};
+
 TypstWYSIWYGEditor.prototype.isRangeFocused = function(start, end, inclusiveEnd) {
+  // While a drag is leaving a code block, no block may grab the selection back.
+  if (this._crossDragging) return false;
   for (var i = 0; i < this.cursors.length; i++) {
     var c = this.cursors[i];
     var minC = Math.min(c.anchor, c.head);
@@ -583,7 +612,7 @@ TypstWYSIWYGEditor.prototype.renderSvgDocumentView = function() {
     card.setAttribute('data-seg-start', String(pStart));
     card.setAttribute('data-seg-end', String(pEnd));
     if (this._lastSvgPageSvgs[i] !== pages[i]) {
-      card.innerHTML = pages[i];
+      card.innerHTML = themeSvgColors(pages[i]);
     }
   }
   this._lastSvgPageSvgs = pages.slice();
@@ -684,6 +713,16 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
       if (cmStateRef.end < self.rawSource.length) {
         exitBlock(cmStateRef.end + 1);
       }
+    },
+    onExtendOut: function(dir, localAnchor) {
+      var anchor = cmStateRef.start + localAnchor;
+      var head = dir < 0 ? cmStateRef.start - 1 : cmStateRef.end + 1;
+      if (head < 0 || head > self.rawSource.length) return;
+      self.destroyActiveInlineCm();
+      self.cursors = [{ anchor: anchor, head: head, preferredX: null }];
+      self.render(true);
+      self.scrollCursorIntoView();
+      self.hiddenInput.focus({ preventScroll: true });
     },
     onEscape: function() {
       // Escape means "done editing": place the cursor just past the block so the
@@ -1126,6 +1165,8 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
     pbStarts.push(pbM.index + pbM[0].length);
   }
   this.pageStartOffsets = pbStarts;
+  var pageSetRule = compiled.scope && compiled.scope.setRules && compiled.scope.setRules.page;
+  document.documentElement.classList.toggle('doc-dark-page', isDarkColor(pageSetRule && pageSetRule.fill));
 
   if (this.viewMode === 'source') {
     if (opts?.fromSourceEditor) {
@@ -1159,6 +1200,8 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   }
 
   this._lastRenderedDiagSig = this._getDiagnosticsSig();
+  // Snippet errors can appear or clear during a render; keep the badge in step.
+  TypstWasmBridge.updateBadgeStatus(TypstWasmBridge.isCompiling);
   this.updateToolbarActiveStates();
   this.updateFooterStats();
   if (!this._activeInlineCm && this.viewMode === 'wysiwyg') {
@@ -1229,7 +1272,20 @@ TypstWYSIWYGEditor.prototype.scrollCursorIntoView = function() {
       };
     }
   } else if (this.cursorEngine && this.cursorEngine._caretEls && this.cursorEngine._caretEls[0]) {
-    caretRect = this.cursorEngine._caretEls[0].getBoundingClientRect();
+    // The caret may still be gliding: offset its rect to where it will land.
+    var el = this.cursorEngine._caretEls[0];
+    var r = el.getBoundingClientRect();
+    var scale = r.height / el.offsetHeight || 1;
+    var dx = (parseFloat(el.style.left) - el.offsetLeft) * scale || 0;
+    var dy = (parseFloat(el.style.top) - el.offsetTop) * scale || 0;
+    caretRect = {
+      left: r.left + dx,
+      right: r.right + dx,
+      top: r.top + dy,
+      bottom: r.bottom + dy,
+      width: r.width,
+      height: r.height,
+    };
   }
   if (!caretRect || (caretRect.height <= 0 && caretRect.width <= 0)) return;
   var wsRect = this.workspaceEl.getBoundingClientRect();
@@ -1308,7 +1364,7 @@ TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
     this.pageEl.style.fontSize = '';
   }
   if (textRules.fill && textRules.fill.css) {
-    this.pageEl.style.color = textRules.fill.css;
+    this.pageEl.style.color = themeCssColors(textRules.fill.css);
   } else {
     this.pageEl.style.color = '';
   }
@@ -1345,7 +1401,15 @@ TypstWYSIWYGEditor.prototype._fitPageHeights = function() {
     var mb = parseFloat(cs.marginBottom) || 0;
     var top = (d.getBoundingClientRect().top - rootRect.top) / k;
     var used = top - mt - startY;
-    if (used < bodyH) d.style.marginTop = (mt + bodyH - used) + 'px';
+    if (used < bodyH) {
+      // Fill above the footnotes, so they sit at the foot of their page.
+      var notes = (d.closest('.vline') || d).previousElementSibling;
+      if (notes && notes.classList.contains('typ-footnote-area')) {
+        notes.style.marginTop = (parseFloat(getComputedStyle(notes).marginTop) + bodyH - used) + 'px';
+      } else {
+        d.style.marginTop = (mt + bodyH - used) + 'px';
+      }
+    }
     startY = (d.getBoundingClientRect().bottom - rootRect.top) / k + mb;
   }
   var endY = root.getBoundingClientRect().height / k;
@@ -1879,24 +1943,11 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
           errorObj: wbState.error,
         };
       } else if (wbHasVisibleSvg) {
-        var wbIncludeChip = n.includePath
-          ? '<span class="code-chip typ-include-chip" data-seg-start="' + n.callStart + '" data-seg-end="' + n.headerEnd + '" data-seg-kind="pill" title="Click to edit include path">' +
-              TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.headerEnd), n.callStart, 'chip-inner', scope) +
-            '</span>'
-          : '';
-        var wbRenderAttrs = n.includePath
-          ? (wbIncludeData + (n.end > n.headerEnd ? ' data-seg-start="' + n.headerEnd + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + n.headerEnd + '"' : ''))
-          : ' title="Click to edit #' + escapeHtml(n.fnName) + '" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1 + n.fnName.length) + '"';
-        var wbRenderOpen = n.includePath
-          ? '<button type="button" class="typ-wasm-block-render typ-include-result"'
-          : '<div class="typ-wasm-block-render"';
-        var wbRenderClose = n.includePath ? '</button>' : '</div>';
         html =
-          '<div class="vline typ-wasm-block-vline' + (n.includePath ? ' typ-include-block' : '') + '" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-            wbIncludeChip +
-            wbRenderOpen + wbRenderAttrs + '>' +
+          '<div class="vline typ-wasm-block-vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
+            '<div class="typ-wasm-block-render" title="Click to edit #' + escapeHtml(n.fnName) + '" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1 + n.fnName.length) + '">' +
               wbSvgHtml +
-            wbRenderClose +
+            '</div>' +
           '</div>';
       } else {
         html = this.renderCodeEditorBox(n.callStart, n.end, '#', false, scope, wbHasRenderError, wbState.error);
@@ -2191,7 +2242,7 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       if (n.parsedArgs && n.parsedArgs.fill && n.parsedArgs.fill.type === 'color') {
         cellTdStyle.push('background:' + n.parsedArgs.fill.css);
       }
-      var tdStyleAttr = cellTdStyle.length ? ' style="' + escapeHtml(cellTdStyle.join(';')) + '"' : '';
+      var tdStyleAttr = cellTdStyle.length ? ' style="' + escapeHtml(themeCssColors(cellTdStyle.join(';'))) + '"' : '';
 
       out +=
         '<div class="typ-table-wrap owner-scope" data-owner-id="' + tblOwnerId + '" data-table-idx="' + tblIdx + '">' +
@@ -2553,18 +2604,27 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         continue;
       }
 
-      if (tok.fnName === 'footnote' && !this.isRangeFocused(tok.start, tok.end, true)) {
+      var fnNumberHtml = '';
+      if (tok.fnName === 'footnote') {
         this._footnoteSeq = (this._footnoteSeq || 0) + 1;
+        // Strictly inside: a caret just before or after the call is outside it.
+        var fnEditing = this.isRangeFocused(tok.start + 1, tok.end - 1, true);
         // Source offsets survive under data-fn-seg-* (ignored by caret
         // mapping) so a click in the footnote area lands at that character.
         var fnBodyHtml = this.renderInlineNodes(tok.children, scope)
           .replace(/\sdata-(?:seg-kind|focus-offset|owner-id|owner-chip|inner-start|inner-end)="[^"]*"/g, '')
           .replace(/\sdata-seg-(start|end)="/g, ' data-fn-seg-$1="');
-        out +=
-          '<sup class="typ-fn-ref" data-fn-num="' + this._footnoteSeq + '" data-fn-body="' + escapeHtml(fnBodyHtml) + '" data-fn-focus="' + tok.bodyStart + '"' +
-            ' data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(tok.end, tok.bodyStart) + '"' +
-            ' title="Footnote ' + this._footnoteSeq + ' (click to edit)">' + this._footnoteSeq + '</sup>';
-        continue;
+        // The number stays in the text either way, and layoutFootnoteAreas
+        // reads it to list the note at the foot of the page.
+        var fnAttrs = ' data-fn-num="' + this._footnoteSeq + '" data-fn-body="' + escapeHtml(fnBodyHtml) + '" data-fn-focus="' + tok.bodyStart + '"';
+        if (!fnEditing) {
+          out +=
+            '<sup class="typ-fn-ref"' + fnAttrs +
+              ' data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + tok.bodyEnd + '"' +
+              ' title="Footnote ' + this._footnoteSeq + ' (click to edit)">' + this._footnoteSeq + '</sup>';
+          continue;
+        }
+        fnNumberHtml = '<sup class="typ-fn-ref is-editing"' + fnAttrs + '>' + this._footnoteSeq + '</sup>';
       }
 
       var openDelimPos = tok.bodyStart - 1;
@@ -2578,6 +2638,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         bodyHtml = '<span class="t-run" data-seg-start="' + tok.bodyStart + '" data-seg-end="' + tok.bodyEnd + '" data-seg-kind="run"></span>';
       }
 
+      out += fnNumberHtml;
       if (inlineHeaderFocused) {
         out +=
           '<span class="owner-scope' + extraClass + '" data-owner-id="' + ifOwnerId + '">' +
@@ -2586,14 +2647,14 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
             '</span>' +
             '<span class="subtle-bracket" data-seg-start="' + openDelimPos + '" data-seg-end="' + tok.bodyStart + '" data-seg-kind="bracket-open">' + escapeHtml(openDelimChar) + '</span>' +
             (tok.fnName === 'comment' ? '<span style="user-select:none;opacity:0.65;">// </span>' : '') +
-            '<span' + (bodyClass ? ' class="' + bodyClass + '"' : '') + ' style="' + escapeHtml(cssList.join(';')) + '">' + bodyHtml + '</span>' +
+            '<span' + (bodyClass ? ' class="' + bodyClass + '"' : '') + ' style="' + escapeHtml(themeCssColors(cssList.join(';'))) + '">' + bodyHtml + '</span>' +
             '<span class="subtle-bracket" data-seg-start="' + closeDelimPos + '" data-seg-end="' + tok.end + '" data-seg-kind="bracket-close">' + escapeHtml(closeDelimText) + '</span>' +
           '</span>';
       } else {
         out +=
           '<span class="owner-scope' + extraClass + '" data-owner-id="' + ifOwnerId + '">' +
             (tok.fnName === 'comment' ? '<span style="user-select:none;opacity:0.65;">// </span>' : '') +
-            '<span' + (bodyClass ? ' class="' + bodyClass + '"' : '') + ' style="' + escapeHtml(cssList.join(';')) + '">' + bodyHtml + '</span>' +
+            '<span' + (bodyClass ? ' class="' + bodyClass + '"' : '') + ' style="' + escapeHtml(themeCssColors(cssList.join(';'))) + '">' + bodyHtml + '</span>' +
           '</span>';
       }
       continue;

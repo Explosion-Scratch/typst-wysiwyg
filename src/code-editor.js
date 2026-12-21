@@ -322,28 +322,53 @@ const typstStreamLanguage = StreamLanguage.define({
 
 // Colors follow VS Code's default "Light+" theme with the Tinymist grammar.
 const typstHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading, color: '#800000', fontWeight: '700' },
+  { tag: tags.heading, color: 'light-dark(#800000, #569cd6)', fontWeight: '700' },
   { tag: tags.strong, fontWeight: '700' },
   { tag: tags.emphasis, fontStyle: 'italic' },
-  { tag: tags.monospace, color: '#a31515' },
-  { tag: tags.keyword, color: '#af00db' },
-  { tag: tags.function(tags.variableName), color: '#795e26' },
-  { tag: tags.propertyName, color: '#001080' },
-  { tag: tags.string, color: '#a31515' },
-  { tag: tags.number, color: '#098658' },
-  { tag: tags.atom, color: '#001080' },
-  { tag: tags.comment, color: '#008000' },
-  { tag: tags.punctuation, color: '#3b3b3b' },
-  { tag: tags.labelName, color: '#267f99' },
-  { tag: tags.variableName, color: '#001080' },
-  { tag: tags.escape, color: '#ee0000' },
+  { tag: tags.monospace, color: 'light-dark(#a31515, #ce9178)' },
+  { tag: tags.keyword, color: 'light-dark(#af00db, #c586c0)' },
+  { tag: tags.function(tags.variableName), color: 'light-dark(#795e26, #dcdcaa)' },
+  { tag: tags.propertyName, color: 'light-dark(#001080, #9cdcfe)' },
+  { tag: tags.string, color: 'light-dark(#a31515, #ce9178)' },
+  { tag: tags.number, color: 'light-dark(#098658, #b5cea8)' },
+  { tag: tags.atom, color: 'light-dark(#001080, #9cdcfe)' },
+  { tag: tags.comment, color: 'light-dark(#008000, #6a9955)' },
+  { tag: tags.punctuation, color: 'light-dark(#3b3b3b, #d4d4d4)' },
+  { tag: tags.labelName, color: 'light-dark(#267f99, #4ec9b0)' },
+  { tag: tags.variableName, color: 'light-dark(#001080, #9cdcfe)' },
+  { tag: tags.escape, color: 'light-dark(#ee0000, #d7ba7d)' },
 ]);
+
+// CodeMirror's own defaults assume a light page; these follow the app theme.
+export const themedChrome = {
+  '.cm-panels': {
+    backgroundColor: 'light-dark(#f7f7f5, #1e2022)',
+    color: 'var(--text-main)',
+  },
+  '.cm-textfield': {
+    backgroundColor: 'var(--bg-surface)',
+    border: '1px solid var(--border-strong)',
+  },
+  '.cm-button': {
+    backgroundImage: 'none',
+    backgroundColor: 'var(--bg-subtle)',
+    border: '1px solid var(--border-strong)',
+  },
+  '.cm-searchMatch': { backgroundColor: 'light-dark(#ffff0054, #c9a22755)' },
+  '.cm-searchMatch-selected': { backgroundColor: 'light-dark(#ff6a0054, #e07b2f88)' },
+  '.cm-selectionMatch': { backgroundColor: 'light-dark(#99ff7780, #6fae5a55)' },
+  // Must be at least as specific as CodeMirror's light-theme rule, or its
+  // pale lavender wins (glaring on a dark page).
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionLayer .cm-selectionBackground': {
+    background: 'var(--selection-bg)',
+  },
+};
 
 function createTypstTheme(isFullSource) {
   return EditorView.theme({
     '&': {
-      backgroundColor: isFullSource ? '#ffffff' : 'transparent',
-      color: '#191919',
+      backgroundColor: isFullSource ? 'var(--bg-page)' : 'transparent',
+      color: 'light-dark(#191919, #e6e6e6)',
       fontFamily: 'var(--font-mono)',
       fontSize: isFullSource ? '13px' : 'var(--chip-font-size)',
       lineHeight: isFullSource ? '1.55' : '1.45',
@@ -369,32 +394,29 @@ function createTypstTheme(isFullSource) {
       borderLeftWidth: '1.8px',
       transition: 'left 65ms cubic-bezier(0.22, 1, 0.36, 1), top 65ms cubic-bezier(0.22, 1, 0.36, 1)',
     },
-    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-      backgroundColor: 'var(--selection-bg)',
-    },
     '.cm-gutters': {
-      backgroundColor: '#f7f7f5',
-      borderRight: '1px solid #e6e6e4',
-      color: '#9b9b97',
+      backgroundColor: 'light-dark(#f7f7f5, #1e2022)',
+      borderRight: '1px solid light-dark(#e6e6e4, #35383c)',
+      color: 'light-dark(#9b9b97, #7d8187)',
       fontSize: '11px',
       userSelect: 'none',
     },
     '.cm-activeLineGutter': {
-      backgroundColor: '#ebebea',
+      backgroundColor: 'light-dark(#ebebea, #2c2e31)',
     },
     '.cm-activeLine': {
-      backgroundColor: isFullSource ? 'rgba(241, 241, 239, 0.72)' : 'rgba(37, 99, 235, 0.04)',
+      backgroundColor: isFullSource ? 'light-dark(rgba(241, 241, 239, 0.72), rgba(255, 255, 255, 0.045))' : 'light-dark(rgba(37, 99, 235, 0.04), rgba(110, 160, 255, 0.056))',
     },
     '.cm-matchingBracket': {
-      backgroundColor: 'rgba(37, 99, 235, 0.14)',
-      outline: '1px solid rgba(37, 99, 235, 0.35)',
+      backgroundColor: 'light-dark(rgba(37, 99, 235, 0.14), rgba(110, 160, 255, 0.196))',
+      outline: '1px solid light-dark(rgba(37, 99, 235, 0.35), rgba(110, 160, 255, 0.49))',
       borderRadius: '2px',
     },
     '.cm-tooltip': {
-      backgroundColor: '#ffffff',
-      border: '1px solid #e6e6e4',
+      backgroundColor: 'light-dark(#ffffff, #212325)',
+      border: '1px solid light-dark(#e6e6e4, #35383c)',
       borderRadius: '7px',
-      boxShadow: '0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06)',
+      boxShadow: '0 10px 28px light-dark(rgba(15, 23, 42, 0.12), rgba(0, 0, 0, 0.36)), 0 1px 3px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.18))',
       fontFamily: 'var(--font-sans)',
       fontSize: '12px',
       zIndex: 140,
@@ -442,27 +464,30 @@ function createTypstTheme(isFullSource) {
       lineHeight: '1.4',
     },
     '.cm-diagnostic-error': {
-      backgroundColor: '#fef2f2',
-      color: '#191919',
+      backgroundColor: 'light-dark(#fef2f2, #3a1f1f)',
+      color: 'light-dark(#191919, #e6e6e6)',
     },
     '.cm-diagnostic-warning': {
-      backgroundColor: '#fffbeb',
-      color: '#191919',
+      backgroundColor: 'light-dark(#fffbeb, #352b14)',
+      color: 'light-dark(#191919, #e6e6e6)',
     },
     '.cm-lint-tip-msg': {
       fontWeight: '500',
-      color: '#191919',
+      color: 'light-dark(#191919, #e6e6e6)',
     },
     '.cm-lint-tip-hint': {
       marginTop: '4px',
       fontSize: '11px',
-      color: '#6b6b6b',
+      color: 'light-dark(#6b6b6b, #a0a5ac)',
     },
     '.cm-tooltip-autocomplete > ul': {
       fontFamily: 'var(--font-mono)',
       fontSize: '11.5px',
       maxHeight: '230px',
-      minWidth: '250px',
+      // Fixed, so filtering or long citation details never resize the menu.
+      width: '360px',
+      minWidth: '0',
+      maxWidth: 'calc(100vw - 16px)',
       padding: '4px',
     },
     '.cm-tooltip-autocomplete > ul > li': {
@@ -485,7 +510,7 @@ function createTypstTheme(isFullSource) {
     '.cm-completionDetail': {
       fontFamily: 'var(--font-sans)',
       fontSize: '11px',
-      color: '#9b9b97',
+      color: 'light-dark(#9b9b97, #7d8187)',
       maxWidth: '160px',
       overflow: 'hidden',
       textOverflow: 'ellipsis',
@@ -496,18 +521,18 @@ function createTypstTheme(isFullSource) {
       padding: '8px 10px',
       maxWidth: '340px',
       fontSize: '11.5px',
-      color: '#191919',
+      color: 'light-dark(#191919, #e6e6e6)',
       lineHeight: '1.45',
-    },
-    '.cm-panels': {
-      backgroundColor: '#f7f7f5',
-      borderBottom: '1px solid #e6e6e4',
-      color: '#191919',
-      fontFamily: 'var(--font-sans)',
     },
     '.cm-search input, .cm-search button': {
       fontFamily: 'var(--font-sans)',
       fontSize: '12px',
+    },
+    ...themedChrome,
+    '.cm-panels': {
+      ...themedChrome['.cm-panels'],
+      borderBottom: '1px solid light-dark(#e6e6e4, #35383c)',
+      fontFamily: 'var(--font-sans)',
     },
   });
 }
@@ -859,6 +884,7 @@ export function createTypstCodeEditor(opts) {
     onExitDown,
     onExitLeft,
     onExitRight,
+    onExtendOut,
     onEscape,
     onSave,
     onSetHeadingLevel,
@@ -896,8 +922,23 @@ export function createTypstCodeEditor(opts) {
     },
   }));
 
+  // Shift+arrow at the edge of an inline block carries the selection outside it.
+  const extendOut = (key, dir, atEdge) => ({
+    key,
+    run: (cmView) => {
+      const sel = cmView.state.selection.main;
+      if (isFullSource || !onExtendOut || !atEdge(cmView.state, sel.head)) return false;
+      onExtendOut(dir, sel.anchor);
+      return true;
+    },
+  });
+
   const extraKeymaps = [
     ...headingKeymaps,
+    extendOut('Shift-ArrowUp', -1, (s, head) => s.doc.lineAt(head).number === 1),
+    extendOut('Shift-ArrowLeft', -1, (_s, head) => head === 0),
+    extendOut('Shift-ArrowDown', 1, (s, head) => s.doc.lineAt(head).number === s.doc.lines),
+    extendOut('Shift-ArrowRight', 1, (s, head) => head === s.doc.length),
     {
       key: 'Mod-s',
       run: () => {

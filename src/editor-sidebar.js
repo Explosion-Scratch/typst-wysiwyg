@@ -563,6 +563,10 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
   // 5. Universe Packages (only when Packages pane is active)
   var pkgPane = document.getElementById('sidePane-packages');
   if (pkgPane && pkgPane.classList.contains('active')) {
+    if (TypstUniverseRegistry.isStale() && !TypstUniverseRegistry.loading) {
+      var selfPkg = this;
+      TypstUniverseRegistry.fetchRegistry(function() { selfPkg.renderUniversePackageList(); });
+    }
     this.renderUniversePackageList();
   }
 };
@@ -571,12 +575,22 @@ TypstWYSIWYGEditor.prototype.renderUniversePackageList = function() {
   var pkgListEl = document.getElementById('pkgInstalledList');
   if (!pkgListEl) return;
   var searchInput = document.getElementById('pkgSearchInput');
+  var statusEl = document.getElementById('pkgRegistryStatus');
   var query = searchInput ? searchInput.value.trim() : '';
-  if (!query) {
-    pkgListEl.innerHTML = '<div class="side-empty">' + icon('universe', 'side-empty-icon') + '<span>Search Typst Universe and click a package to import it.</span></div>';
+  if (!TypstUniverseRegistry.loaded) {
+    pkgListEl.innerHTML = '';
     return;
   }
+  // The full list is large; only rebuild it when the query or index changes.
+  var pkgSig = query + '|' + TypstUniverseRegistry.packages.length;
+  if (this._pkgListSig === pkgSig && pkgListEl.childElementCount > 0) return;
+  this._pkgListSig = pkgSig;
   var results = TypstUniverseRegistry.search(query);
+  if (statusEl) {
+    statusEl.textContent = query
+      ? (results.length + ' of ' + TypstUniverseRegistry.packages.length + ' packages')
+      : (TypstUniverseRegistry.packages.length + ' packages');
+  }
   if (results.length === 0) {
     pkgListEl.innerHTML = '<div class="side-empty"><span>No packages match “' + escapeHtml(query) + '”.</span></div>';
     return;
@@ -587,7 +601,7 @@ TypstWYSIWYGEditor.prototype.renderUniversePackageList = function() {
     pHtml +=
       '<button type="button" class="pkg-row" data-pkg-insert="' + escapeHtml(pkg.spec) + '" title="Add #import &quot;' + escapeHtml(pkg.spec) + '&quot; to the top of the file">' +
         '<span class="pkg-row-text">' +
-          '<span class="pkg-row-name">' + escapeHtml(pkg.spec) + '</span>' +
+          '<span class="pkg-row-name">' + escapeHtml(pkg.name) + '<span class="pkg-row-ver">' + escapeHtml(pkg.version) + '</span></span>' +
           '<span class="pkg-row-desc">' + escapeHtml(pkg.description) + '</span>' +
         '</span>' +
         '<span class="pkg-row-add">Import</span>' +

@@ -358,18 +358,18 @@ function createTypstTheme(isFullSource) {
     },
     '.cm-content': {
       padding: isFullSource ? '16px 20px' : '0',
-      caretColor: '#2563eb',
+      caretColor: 'var(--accent)',
     },
     '.cm-line': {
       padding: isFullSource ? '0 4px' : '0',
     },
     '.cm-cursor, .cm-dropCursor': {
-      borderLeftColor: '#2563eb',
+      borderLeftColor: 'var(--accent)',
       borderLeftWidth: '1.8px',
       transition: 'left 65ms cubic-bezier(0.22, 1, 0.36, 1), top 65ms cubic-bezier(0.22, 1, 0.36, 1)',
     },
     '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-      backgroundColor: 'rgba(37, 99, 235, 0.18)',
+      backgroundColor: 'var(--selection-bg)',
     },
     '.cm-gutters': {
       backgroundColor: '#f7f7f5',
@@ -427,7 +427,7 @@ function createTypstTheme(isFullSource) {
     },
     '.cm-lintRange-info': {
       backgroundImage: 'none',
-      borderBottom: '1px dotted #2563eb',
+      borderBottom: '1px dotted var(--accent)',
     },
     '.cm-tooltip-lint': {
       padding: '0',
@@ -473,8 +473,8 @@ function createTypstTheme(isFullSource) {
       gap: '8px',
     },
     '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
-      backgroundColor: '#eff6ff',
-      color: '#1d4ed8',
+      backgroundColor: 'var(--bg-hover)',
+      color: 'var(--text-main)',
     },
     '.cm-completionLabel': {
       flex: '1',

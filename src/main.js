@@ -14,7 +14,12 @@ import { TypstPackageCache } from './package-cache.js';
 import { initSidebarMenus } from './sidebar-menu.js';
 import { openFileViewer, isViewerFile } from './file-viewer.js';
 import { initTooltips } from './tooltips.js';
+import { hydrateIcons } from './icons.js';
+import { initMenuSearch } from './menu-search.js';
+import { initHeaderLayout } from './header-layout.js';
 import './styles.css';
+
+hydrateIcons(document);
 
 var editor = new TypstWYSIWYGEditor({
   workspaceEl: document.getElementById('workspace'),
@@ -75,6 +80,8 @@ initModeSwitch();
 initSidebarTabs();
 initSidebarMenus();
 initTooltips();
+initHeaderLayout();
+initMenuSearch(editor);
 
 var workspaceSync = null;
 if (TypstVFS.localMode && localApi) {
@@ -480,6 +487,7 @@ document.addEventListener('click', function(e) {
     return;
   }
 
+  if (e.target.closest && e.target.closest('[data-keep-open]')) return;
   closeAllMenus();
 });
 
@@ -492,7 +500,8 @@ document.addEventListener('click', function(e) {
   var actBtn = e.target.closest ? e.target.closest('[data-action]') : null;
   if (actBtn) {
     var act = actBtn.getAttribute('data-action');
-    closeAllMenus();
+    // Repeatable items (zoom in/out) keep their menu open for another click.
+    if (!actBtn.hasAttribute('data-keep-open')) closeAllMenus();
     editor.executeAction(act);
     if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
       editor.hiddenInput.focus();
@@ -747,14 +756,23 @@ document.getElementById('newFileNameInput').addEventListener('keydown', function
 });
 
 // Typst Universe Live Search & Sync
-document.getElementById('pkgSearchInput').addEventListener('input', function() {
+var pkgSearchInput = document.getElementById('pkgSearchInput');
+var pkgSearchClear = document.getElementById('pkgSearchClear');
+pkgSearchInput.addEventListener('input', function() {
+  pkgSearchClear.hidden = !pkgSearchInput.value;
   editor.renderUniversePackageList();
 });
-
-document.getElementById('btnRefreshUniverse').addEventListener('click', function() {
-  TypstUniverseRegistry.fetchRegistry(function() {
-    editor.renderUniversePackageList();
-  });
+pkgSearchInput.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && pkgSearchInput.value) {
+    e.preventDefault();
+    pkgSearchClear.click();
+  }
+});
+pkgSearchClear.addEventListener('click', function() {
+  pkgSearchInput.value = '';
+  pkgSearchClear.hidden = true;
+  editor.renderUniversePackageList();
+  pkgSearchInput.focus();
 });
 
 document.getElementById('pkgInstalledList').addEventListener('click', function(e) {
@@ -766,6 +784,31 @@ document.getElementById('pkgInstalledList').addEventListener('click', function(e
     editor.render();
     showToast('Imported ' + spec);
   }
+});
+
+// Custom Page Size Modal
+document.getElementById('btnCancelPageSize').addEventListener('click', function() {
+  document.getElementById('pageSizeModal').classList.remove('open');
+});
+document.getElementById('btnConfirmPageSize').addEventListener('click', function() {
+  editor.confirmCustomPageSize();
+});
+['pageWidthInput', 'pageHeightInput'].forEach(function(id) {
+  document.getElementById(id).addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      editor.confirmCustomPageSize();
+    } else if (e.key === 'Escape') {
+      document.getElementById('pageSizeModal').classList.remove('open');
+    }
+  });
+});
+
+// Clicking the dimmed backdrop dismisses a dialog.
+document.querySelectorAll('.modal-backdrop').forEach(function(backdrop) {
+  backdrop.addEventListener('mousedown', function(e) {
+    if (e.target === backdrop) backdrop.classList.remove('open');
+  });
 });
 
 // Image Paste Modal Buttons

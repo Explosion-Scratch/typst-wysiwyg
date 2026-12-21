@@ -376,8 +376,9 @@ var TypstVFS = {
             await typst.mapShadow(vfsPath, new TextEncoder().encode(entry.content));
           }
           this._syncedSignatures[vfsPath] = sig;
-        } else if (entry.kind === 'image') {
-          var imgBytes = entry.bytes || this.dataUrlToBytes(entry.content);
+        } else if (entry.kind === 'image' || entry.kind === 'binary') {
+          // Binary assets (fonts, PDFs, data files) are readable by Typst too.
+          var imgBytes = entry.bytes || (typeof entry.content === 'string' ? this.dataUrlToBytes(entry.content) : null);
           if (imgBytes && typeof typst.mapShadow === 'function') {
             entry.bytes = imgBytes;
             await typst.mapShadow(vfsPath, imgBytes);

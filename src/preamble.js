@@ -2,7 +2,23 @@
  * Extract top-level #let, #import, #set, and #show statements from Typst source
  * so inline/block snippet compilations inherit package imports and macros cleanly.
  */
+// Every snippet on every render asks for the preamble of the same source, so
+// the O(document) statement scan is memoized on the last source seen.
+var _scanCacheSource = null;
+var _scanCacheStatements = null;
+
 export function extractPreambleLines(rawSource, snippetCode, mode) {
+  if (_scanCacheSource !== rawSource) {
+    _scanCacheStatements = scanPreambleStatements(rawSource);
+    _scanCacheSource = rawSource;
+  }
+  var statements = _scanCacheStatements.filter(function(stmt) {
+    return !/^#set\s+page\b/.test(stmt) || (mode === 'block-math' && /\bwidth\s*:\s*auto\b/.test(stmt));
+  });
+  return finishPreamble(statements, snippetCode, mode);
+}
+
+function scanPreambleStatements(rawSource) {
   var statements = [];
   var i = 0;
   var len = rawSource.length;
@@ -39,16 +55,16 @@ export function extractPreambleLines(rawSource, snippetCode, mode) {
         }
         k++;
       }
-      var stmt = rawSource.slice(i, k).trim();
-      if (!/^#set\s+page\b/.test(stmt) || (mode === 'block-math' && /\bwidth\s*:\s*auto\b/.test(stmt))) {
-        statements.push(stmt);
-      }
+      statements.push(rawSource.slice(i, k).trim());
       i = k + 1;
     } else {
       i = lineEnd + 1;
     }
   }
+  return statements;
+}
 
+function finishPreamble(statements, snippetCode, mode) {
   if (mode !== 'block-typst' && mode !== 'inline-typst' && snippetCode) {
     var nonImportText = statements
       .filter(function(s) { return !/^#import\b/.test(s); })

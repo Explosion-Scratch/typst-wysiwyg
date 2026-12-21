@@ -1,5 +1,6 @@
 import { EditorConfig } from './config.js';
 import { snippet as cmSnippet } from '@codemirror/autocomplete';
+import { classifyTypstOffset } from './typst-mode.js';
 import { TypstUniverseRegistry } from './universe.js';
 import { TypstVFS } from './vfs.js';
 import { TypstScopeEvaluator } from './scope.js';
@@ -260,36 +261,7 @@ function lspSnippetToCmTemplate(raw) {
 
 
 function isInsideCodeRegion(rawSource, offset) {
-  const before = rawSource.slice(0, offset);
-  let dp = 0;
-  let db = 0;
-  let dbrace = 0;
-  let inQ = null;
-  for (let i = 0; i < before.length; i++) {
-    const ch = before[i];
-    if (inQ) {
-      if (ch === '\\') { i++; continue; }
-      if (ch === inQ) inQ = null;
-      continue;
-    }
-    if (ch === '/' && before[i + 1] === '/') {
-      const nl = before.indexOf('\n', i + 2);
-      if (nl === -1) return false;
-      i = nl;
-      continue;
-    }
-    if (ch === '"') inQ = '"';
-    else if (ch === '(') dp++;
-    else if (ch === ')') dp = Math.max(0, dp - 1);
-    else if (ch === '[') db++;
-    else if (ch === ']') db = Math.max(0, db - 1);
-    else if (ch === '{') dbrace++;
-    else if (ch === '}') dbrace = Math.max(0, dbrace - 1);
-  }
-  if (dbrace > 0 || dp > 0) return true;
-  const lineStart = rawSource.lastIndexOf('\n', Math.max(0, offset - 1)) + 1;
-  const lineBefore = rawSource.slice(lineStart, offset).trimStart();
-  return /^#(let|set|show|import|include|if|for|while)\b/.test(lineBefore);
+  return classifyTypstOffset(rawSource, offset).mode === 'code';
 }
 
 function collectLocalSymbols(rawSource, cursorOffset, scope) {
@@ -479,18 +451,15 @@ var TypstCompletionEngine = {
     var trailingWord = trailingWordMatch ? trailingWordMatch[1] : '';
     var isMidToken = trailingWord.length > 0;
 
-    var dollarCount = 0;
-    var lastDollarIdx = -1;
-    for (var i = 0; i < beforeOnLine.length; i++) {
-      if (beforeOnLine[i] === '$' && (i === 0 || beforeOnLine[i - 1] !== '\\')) {
-        dollarCount++;
-        lastDollarIdx = i;
-      }
-    }
-    if (dollarCount % 2 === 1) {
-      var mathPrefix = beforeOnLine.slice(lastDollarIdx + 1);
-      if (((mathPrefix.match(/"/g) || []).length % 2) === 1) return { mode: 'math-quoted' };
-      var mIdent = mathPrefix.match(/([a-zA-Z_][a-zA-Z0-9_.:-]*)$/);
+    // Completions only make sense where Typst itself would interpret an
+    // identifier: code, math, a few string arguments, and `@` references.
+    // Plain prose (including prose parentheses) never offers suggestions.
+    var cls = classifyTypstOffset(rawSource, offset);
+    if (cls.mode === 'comment' || cls.mode === 'raw') return null;
+    if (cls.mode === 'string' && cls.inMath) return { mode: 'math-quoted' };
+
+    if (cls.mode === 'math') {
+      var mIdent = beforeOnLine.match(/([a-zA-Z_][a-zA-Z0-9_.:-]*)$/);
       return {
         mode: 'math',
         query: isMidToken ? '' : (mIdent ? mIdent[1] : ''),
@@ -501,7 +470,8 @@ var TypstCompletionEngine = {
       };
     }
 
-    var atRef = beforeOnLine.match(/@([a-zA-Z0-9_:-]*)$/);
+    var atRef = cls.mode === 'markup' ? beforeOnLine.match(/(?:^|[^\w@.])@([a-zA-Z0-9_:.-]*)$/) : null;
+    if (cls.mode === 'markup' && !atRef) return null;
     if (atRef) {
       return {
         mode: 'label-ref',
@@ -565,6 +535,8 @@ var TypstCompletionEngine = {
         tokenEnd: offset + paramTrail.length,
       };
     }
+
+    if (cls.mode === 'string') return null;
 
     var parenDepth = 0;
     var firstUnmatchedParen = -1;
@@ -887,7 +859,7 @@ var TypstCompletionEngine = {
       }
     }
 
-    if (ctx.mode !== 'quote-import' && ctx.mode !== 'quote-image' && ctx.mode !== 'label-ref' && lspItems.length === 0) {
+    if (ctx.mode !== 'quote-import' && ctx.mode !== 'quote-image' && ctx.mode !== 'label-ref' && ctx.mode !== 'math' && lspItems.length === 0) {
       const needsHash = ctx.mode === 'manual' && !isCodeRegion;
       for (let v = 0; v < locals.vars.length; v++) {
         const lv = locals.vars[v];

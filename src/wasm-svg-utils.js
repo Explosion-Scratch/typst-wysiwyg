@@ -7,8 +7,29 @@ export function stripSvgFileUris(svgStr) {
     .replace(/\b(?:xlink:)?(href|src)\s*=\s*file:[^\s>]+/gi, '');
 }
 
+// typst.ts embeds the same global <style> (and an inert <script>) in every
+// SVG. Dozens of inline snippets meant dozens of document-wide stylesheets,
+// each one forcing a full style recalc whenever a block was re-inserted.
+// Hoist each distinct stylesheet into <head> once and drop the copies.
+var hoistedSnippetCss = new Set();
+function hoistSvgStyles(svgStr) {
+  return svgStr
+    .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/g, function(_m, css) {
+      if (!hoistedSnippetCss.has(css) && typeof document !== 'undefined' && document.head) {
+        hoistedSnippetCss.add(css);
+        var el = document.createElement('style');
+        el.setAttribute('data-typst-snippet-css', '');
+        el.textContent = css;
+        document.head.appendChild(el);
+      }
+      return '';
+    })
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/g, '');
+}
+
 export function normalizeSnippetSvg(svgStr, kind) {
   if (!svgStr) return svgStr;
+  svgStr = hoistSvgStyles(String(svgStr));
   var scaleFactor = 1 / EditorConfig.page.ptPerPx;
   var inlineAlignCss = '';
   if (kind === 'inline-math' || kind === 'inline-typst') {

@@ -1,0 +1,213 @@
+// Full-document Typst compiler running off the main thread.
+//
+// The main thread keeps its own $typst instance for small inline snippets;
+// this worker owns a second compiler with a persistent IncrementalServer and
+// RenderSession for whole-document compiles, SVG rendering and page-break
+// probes. Heavy documents (seconds per compile) therefore never freeze typing.
+//
+// Protocol: main posts {id, type, ...}; worker replies {id, ok, result|error}.
+// Not all-in-one-lite: that entry assigns window.$typst, which throws in a worker.
+import { $typst, TypstSnippet } from '@myriaddreamin/typst.ts/dist/esm/contrib/snippet.mjs';
+import { FetchPackageRegistry, preloadRemoteFonts } from '@myriaddreamin/typst.ts/dist/esm/main.mjs';
+import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url';
+import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
+
+const packageBytes = new Map();
+let localMode = false;
+let incrServer = null;
+let renderSession = null;
+let sessionFresh = true;
+let mergedCount = 0;
+
+class MemoryAccessModel {
+  constructor() {
+    this.mTimes = new Map();
+    this.mData = new Map();
+  }
+  insertFile(path, data, mtime) {
+    this.mTimes.set(path, mtime);
+    this.mData.set(path, data);
+  }
+  removeFile(path) {
+    this.mTimes.delete(path);
+    this.mData.delete(path);
+  }
+  getMTime(path) {
+    return path.startsWith('/@memory/') ? this.mTimes.get(path) : undefined;
+  }
+  isFile() {
+    return true;
+  }
+  getRealPath(path) {
+    return path;
+  }
+  readAll(path) {
+    return path.startsWith('/@memory/') ? this.mData.get(path) : undefined;
+  }
+}
+
+class WorkerPackageRegistry extends FetchPackageRegistry {
+  pullPackageData(spec) {
+    const key = spec.namespace + '/' + spec.name + '@' + spec.version;
+    const cached = packageBytes.get(key);
+    if (cached) return cached;
+    if (spec.namespace === 'preview' && localMode) {
+      // Synchronous XHR is allowed (and harmless) inside a worker.
+      try {
+        const req = new XMLHttpRequest();
+        req.responseType = 'arraybuffer';
+        req.open('GET', '/api/packages/preview/' + encodeURIComponent(spec.name) + '/' + encodeURIComponent(spec.version), false);
+        req.send(null);
+        if (req.status === 200 && req.response) {
+          const bytes = new Uint8Array(req.response);
+          packageBytes.set(key, bytes);
+          return bytes;
+        }
+      } catch (err) {
+        console.warn('[typst-doc-worker] package fetch failed for @' + key + ':', err);
+      }
+      return undefined;
+    }
+    return super.pullPackageData(spec);
+  }
+}
+
+async function init(msg) {
+  localMode = Boolean(msg.localMode);
+  for (const [key, bytes] of msg.packages || []) packageBytes.set(key, bytes);
+  const access = new MemoryAccessModel();
+  $typst.use(
+    TypstSnippet.withAccessModel(access),
+    TypstSnippet.withPackageRegistry(new WorkerPackageRegistry(access)),
+  );
+  $typst.setCompilerInitOptions({
+    beforeBuild: [preloadRemoteFonts(msg.fontUrls || [], { assets: false })],
+    getModule: () => compilerWasmUrl,
+  });
+  $typst.setRendererInitOptions({ getModule: () => rendererWasmUrl });
+
+  const compiler = await $typst.getCompiler();
+  const renderer = await $typst.getRenderer();
+  // Both SDK helpers destroy their handle when the callback settles, so the
+  // callbacks deliberately never settle: the handles live as long as the worker.
+  await new Promise((resolve) => {
+    compiler.withIncrementalServer(async (srv) => {
+      incrServer = srv;
+      resolve();
+      await new Promise(() => {});
+    });
+  });
+  await new Promise((resolve) => {
+    renderer.runWithSession(async (session) => {
+      renderSession = session;
+      resolve();
+      await new Promise(() => {});
+    });
+  });
+  return { version: typeof compiler.version === 'function' ? compiler.version() : null };
+}
+
+async function syncFiles(msg) {
+  const compiler = await $typst.getCompiler();
+  for (const path of msg.removed || []) {
+    try { await $typst.unmapShadow(path); } catch (_) {}
+  }
+  for (const f of msg.files || []) {
+    if (typeof f.content === 'string') await compiler.addSource(f.path, f.content);
+    else if (f.bytes) await $typst.mapShadow(f.path, f.bytes);
+  }
+  for (const [key, bytes] of msg.packages || []) packageBytes.set(key, bytes);
+}
+
+function rebaseIncremental() {
+  try { incrServer && incrServer.reset(); } catch (_) {}
+  try { renderSession && renderSession.reset && renderSession.reset(); } catch (_) {}
+  sessionFresh = true;
+  mergedCount = 0;
+}
+
+async function compileDoc(msg) {
+  await syncFiles(msg);
+  const compiler = await $typst.getCompiler();
+  await compiler.addSource(msg.mainPath, msg.source);
+  const t0 = performance.now();
+  let compiled;
+  try {
+    compiled = await compiler.compile({
+      mainFilePath: msg.mainPath,
+      format: 'vector',
+      diagnostics: 'full',
+      incrementalServer: incrServer,
+    });
+  } catch (err) {
+    if (!(Array.isArray(err) || (err && err.diagnostics))) rebaseIncremental();
+    throw err;
+  }
+  const compileMs = performance.now() - t0;
+  if (compiled && compiled.result && compiler.evictCache && (msg.seq % 25 === 0)) {
+    try { await compiler.evictCache(30000); } catch (_) {}
+  }
+  const diagnostics = (compiled && compiled.diagnostics) || [];
+  const vectorData = compiled && compiled.result;
+  let svg = null;
+  if (vectorData) {
+    const action = sessionFresh ? 'reset' : 'merge';
+    try {
+      await renderSession.manipulateData({ action, data: vectorData });
+      sessionFresh = false;
+      svg = await renderSession.renderSvg({ format: 'vector', renderSession });
+      if (action === 'merge' && ++mergedCount >= 20) rebaseIncremental();
+      else if (action === 'reset') mergedCount = 0;
+    } catch (err) {
+      // Unknown state on both ends: the next compile packs a full document.
+      rebaseIncremental();
+      throw err;
+    }
+  }
+  return { svg, diagnostics, compileMs };
+}
+
+async function probe(msg) {
+  const compiler = await $typst.getCompiler();
+  await $typst.mapShadow(msg.probePath, new TextEncoder().encode(msg.probeDoc));
+  try {
+    return await compiler.runWithWorld({ mainFilePath: msg.probePath }, async (world) => {
+      await world.compile({ diagnostics: 'none' });
+      return await world.query({ selector: '<__pb>', field: 'value' });
+    });
+  } finally {
+    await $typst.unmapShadow(msg.probePath);
+  }
+}
+
+async function reset() {
+  const compiler = await $typst.getCompiler();
+  await compiler.reset();
+  try { await $typst.resetShadow(); } catch (_) {}
+  rebaseIncremental();
+}
+
+const handlers = { init, sync: syncFiles, compile: compileDoc, probe, reset };
+
+// Serialize: the compiler is single-threaded and the incremental state must
+// advance in order.
+let chain = Promise.resolve();
+self.onmessage = (event) => {
+  const msg = event.data || {};
+  chain = chain.then(async () => {
+    try {
+      const result = await handlers[msg.type](msg);
+      self.postMessage({ id: msg.id, ok: true, result });
+    } catch (err) {
+      let error;
+      if (Array.isArray(err)) error = { diagnostics: err };
+      else if (err && Array.isArray(err.diagnostics)) error = { diagnostics: err.diagnostics, message: String(err.message || '') };
+      else error = { message: err && err.message ? err.message : String(err) };
+      try {
+        self.postMessage({ id: msg.id, ok: false, error });
+      } catch (_) {
+        self.postMessage({ id: msg.id, ok: false, error: { message: String(err) } });
+      }
+    }
+  });
+};

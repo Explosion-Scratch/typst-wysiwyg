@@ -112,6 +112,10 @@ func run(args []string) error {
 		Handler:           NewDesktopServer(assets, workspace, packages, token, *host).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
+		// Request contexts derive from ctx, so long-lived requests such as the
+		// /api/events stream end as soon as shutdown begins instead of holding
+		// Shutdown open until its timeout.
+		BaseContext: func(net.Listener) context.Context { return ctx },
 	}
 	serverErr := make(chan error, 1)
 	go func() {
@@ -139,7 +143,8 @@ func run(args []string) error {
 			return fmt.Errorf("server stopped: %w", err)
 		}
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	stop()
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 750*time.Millisecond)
 	defer cancel()
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		_ = server.Close()

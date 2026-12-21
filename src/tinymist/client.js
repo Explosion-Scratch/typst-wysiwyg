@@ -50,12 +50,18 @@ export function offsetToPosition(src, offset) {
 }
 
 export function positionToOffset(src, pos) {
-  const lines = String(src || '').split('\n');
-  const line = Math.max(0, Math.min(pos?.line ?? 0, lines.length - 1));
-  const ch = Math.max(0, Math.min(pos?.character ?? 0, lines[line].length));
-  let off = 0;
-  for (let i = 0; i < line; i++) {
-    off += lines[i].length + 1;
+  // Walks newlines with indexOf instead of splitting the whole document, so
+  // per-diagnostic / per-edit conversions stay proportional to the target line.
+  const text = String(src || '');
+  const wantLine = Math.max(0, pos?.line ?? 0);
+  let lineStart = 0;
+  for (let l = 0; l < wantLine; l++) {
+    const nl = text.indexOf('\n', lineStart);
+    if (nl === -1) break;
+    lineStart = nl + 1;
   }
-  return off + ch;
+  let lineEnd = text.indexOf('\n', lineStart);
+  if (lineEnd === -1) lineEnd = text.length;
+  const ch = Math.max(0, Math.min(pos?.character ?? 0, lineEnd - lineStart));
+  return lineStart + ch;
 }

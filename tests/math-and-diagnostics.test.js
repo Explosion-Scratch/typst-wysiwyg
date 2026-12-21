@@ -6,6 +6,8 @@ import { TypstBidirectionalTranspiler } from '../src/transpiler.js';
 import { TypstSyntaxHighlighter } from '../src/highlight.js';
 import { typstStreamLanguage } from '../src/code-editor.js';
 import { extractPreambleLines } from '../src/preamble.js';
+import { TypstVFS } from '../src/vfs.js';
+import { TypstWasmBridge } from '../src/wasm-bridge.js';
 
 const MANNOT_DOC = [
   '#import "@preview/mannot:0.4.0": *',
@@ -216,4 +218,44 @@ test('complex wrapper blocks route to typst-wasm-block immediately when typing #
   assert.equal(twoArgAlign.astNodes.length, 1);
   assert.equal(twoArgAlign.astNodes[0].type, 'typst-wasm-block');
   assert.equal(twoArgAlign.astNodes[0].awaitingBody, undefined);
+});
+
+test('snippet render pass prunes stale slotErrors and setLspDiagnostics drops errors after clean compile', () => {
+  const prevActive = TypstVFS.activeFile;
+  const prevFiles = { ...TypstVFS.files };
+  try {
+    TypstVFS.activeFile = 'main.typ';
+    TypstVFS.files['main.typ'] = { name: 'main.typ', content: '= Hello\n$ x $', dirty: false };
+
+    const epoch = TypstWasmBridge._snippetEpoch;
+    TypstWasmBridge.slotErrors = {
+      [`${epoch}:main.typ:block-math#0`]: { severity: 'error', line: 1, character: 0, message: 'stale snippet err' },
+      [`${epoch}:main.typ:block-math#1`]: { severity: 'error', line: 2, character: 0, message: 'active snippet err' },
+    };
+
+    TypstWasmBridge.beginSnippetRenderPass();
+    TypstWasmBridge._activeSlotKeysInPass.add(`${epoch}:main.typ:block-math#1`);
+    TypstWasmBridge.endSnippetRenderPass();
+
+    assert.equal(Object.keys(TypstWasmBridge.slotErrors).length, 1);
+    assert.ok(TypstWasmBridge.slotErrors[`${epoch}:main.typ:block-math#1`]);
+
+    TypstWasmBridge.diagnostics = [];
+    TypstWasmBridge._lastCleanCompiledFile = 'main.typ';
+    TypstWasmBridge._lastCleanCompiledSource = '= Hello\n$ x $';
+    TypstWasmBridge.setLspDiagnostics([
+      { severity: 'error', message: 'stale lsp error', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } },
+      { severity: 'warning', message: 'lsp warning', range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } } },
+    ]);
+
+    assert.equal(TypstWasmBridge.lspDiagnostics.length, 1);
+    assert.equal(TypstWasmBridge.lspDiagnostics[0].severity, 'warning');
+  } finally {
+    TypstWasmBridge.slotErrors = {};
+    TypstWasmBridge.lspDiagnostics = [];
+    TypstWasmBridge._lastCleanCompiledFile = null;
+    TypstWasmBridge._lastCleanCompiledSource = null;
+    TypstVFS.activeFile = prevActive;
+    TypstVFS.files = prevFiles;
+  }
 });

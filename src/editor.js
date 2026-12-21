@@ -110,11 +110,15 @@ TypstWYSIWYGEditor.prototype.isVisibleSvg = function(svgStr) {
 };
 
 TypstWYSIWYGEditor.prototype.isCodeBlockFocused = function(start, end) {
-  var activeOnBlock = Boolean(
-    this._activeInlineCm &&
-    (this._activeInlineCm.start === start || this._activeInlineCm.end === end)
-  );
-  if (activeOnBlock && !this.hasActiveRangeSelection()) return true;
+  if (
+    this._dismissedBlockAt !== null &&
+    this._dismissedBlockAt === end &&
+    this.cursors.length === 1 &&
+    this.cursors[0].anchor === this.cursors[0].head &&
+    this.cursors[0].head === end
+  ) {
+    return false;
+  }
   return this.isRangeFocused(start, end, true);
 };
 
@@ -394,6 +398,7 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
   this._lastSvgPageSvgs = [];
 
   if (nextMode === 'source') {
+    TypstWasmBridge.slotErrors = {};
     this.mountOrUpdateSourceModeEditor();
     if (this._sourceCm) {
       var cur = this.cursors[0] || { anchor: 0, head: 0 };
@@ -540,7 +545,8 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
     }
     self.cursors = [{ anchor: clamped, head: clamped, preferredX: null }];
     self.render(true);
-    self.hiddenInput.focus();
+    self.scrollCursorIntoView();
+    self.hiddenInput.focus({ preventScroll: true });
   };
 
   cmStateRef.instance = createTypstCodeEditor({
@@ -559,6 +565,7 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
       cmStateRef.end = newEnd;
       self.cursors = [{ anchor: prevStart + lAnchor, head: prevStart + lHead, preferredX: null }];
       self.render(false, { fromInlineCm: true });
+      self.scrollCursorIntoView();
     },
     onSelectionChange: function(lAnchor, lHead) {
       self.cursors = [{
@@ -566,6 +573,7 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
         head: cmStateRef.start + lHead,
         preferredX: null,
       }];
+      self.scrollCursorIntoView();
       self.updateToolbarActiveStates();
       self.updateFooterStats();
       self.updateDebugInspector();
@@ -607,6 +615,198 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
   cmStateRef.instance.focus();
   this._activeInlineCm = cmStateRef;
 };
+
+var OFFSET_ATTRS = [
+  'data-seg-start', 'data-seg-end', 'data-line-start', 'data-line-end', 'data-focus-offset',
+  'data-color-start', 'data-color-end', 'data-unit-start', 'data-unit-end', 'data-inner-start',
+  'data-inner-end', 'data-cm-start', 'data-cm-end', 'data-preview-start', 'data-preview-end',
+  'data-err-offset', 'data-cell-start', 'data-cell-end',
+];
+var OFFSET_ATTR_RE = new RegExp('\\b(' + OFFSET_ATTRS.join('|') + ')="(-?\\d+)"', 'g');
+var OWNER_ATTR_RE = /\b(data-owner-(?:id|chip))="own-([a-z])(\d+)"/g;
+var OFFSET_ATTR_SELECTOR = OFFSET_ATTRS.map(function(a) { return '[' + a + ']'; }).join(',') + ',[data-owner-id],[data-owner-chip]';
+
+function relativeBlockKey(html, base) {
+  return html
+    .replace(OFFSET_ATTR_RE, function(_m, attr, v) { return attr + '="' + (Number(v) - base) + '"'; })
+    .replace(OWNER_ATTR_RE, function(_m, attr, kind, v) { return attr + '="own-' + kind + (Number(v) - base) + '"'; });
+}
+
+// Shift every offset-carrying attribute in a reused block by `delta` so its
+// DOM matches HTML rendered for the block's new position. Inline editor hosts
+// are skipped when `skipCm` is set: CodeMirror owns that subtree.
+function rebaseBlockOffsets(el, delta, skipCm) {
+  if (!delta) return;
+  // Reused blocks keep their structure, so the offset-carrying nodes are
+  // collected once instead of re-querying (and walking every SVG) per key.
+  // Blocks hosting CodeMirror are not cached: CM rewrites its own DOM.
+  var nodes = skipCm ? el.querySelectorAll(OFFSET_ATTR_SELECTOR) : (el._offsetNodes || (el._offsetNodes = el.querySelectorAll(OFFSET_ATTR_SELECTOR)));
+  for (var i = 0; i < nodes.length; i++) {
+    var node = nodes[i];
+    if (skipCm && node.closest && node.closest('.cm-editor')) continue;
+    for (var a = 0; a < OFFSET_ATTRS.length; a++) {
+      var v = node.getAttribute(OFFSET_ATTRS[a]);
+      if (v !== null && v !== '' && !isNaN(v)) node.setAttribute(OFFSET_ATTRS[a], String(Number(v) + delta));
+    }
+    var oid = node.getAttribute('data-owner-id');
+    if (oid) node.setAttribute('data-owner-id', oid.replace(/^own-([a-z])(\d+)$/, function(_m, k, n) { return 'own-' + k + (Number(n) + delta); }));
+    var ochip = node.getAttribute('data-owner-chip');
+    if (ochip) node.setAttribute('data-owner-chip', ochip.replace(/^own-([a-z])(\d+)$/, function(_m, k, n) { return 'own-' + k + (Number(n) + delta); }));
+  }
+}
+
+// Patch `oldEl`'s subtree in place to match `newEl` (a freshly parsed copy).
+// Typing changes one text run inside a block, but replacing the block's
+// innerHTML re-parses and re-lays-out every rendered SVG in it (citations,
+// math), which dominated keystroke latency. Positionally matching nodes and
+// only touching what differs leaves those SVG subtrees untouched.
+var MORPH_LOOKAHEAD = 8;
+
+// Rendered snippet SVGs (citations, math, code blocks) make up nearly all of a
+// block's HTML. Before parsing a block they are swapped for id placeholders,
+// so the parse is tiny and unchanged SVGs are matched by id instead of being
+// re-parsed and re-laid-out. Ids are never reused, so a stale id on an old
+// node can only miss, never falsely match.
+var svgIdBySrc = new Map();
+var svgSrcById = new Map();
+var nextSvgId = 1;
+
+function svgIdFor(src) {
+  var id = svgIdBySrc.get(src);
+  if (id === undefined) {
+    if (svgIdBySrc.size > 4000) { svgIdBySrc.clear(); svgSrcById.clear(); }
+    id = nextSvgId++;
+    svgIdBySrc.set(src, id);
+    svgSrcById.set(id, src);
+  }
+  return id;
+}
+
+function extractSvgPlaceholders(html) {
+  if (html.indexOf('<svg') === -1) return html;
+  var out = '';
+  var pos = 0;
+  for (;;) {
+    var s = html.indexOf('<svg', pos);
+    if (s === -1) break;
+    var depth = 1;
+    var j = s + 4;
+    while (depth > 0) {
+      var open = html.indexOf('<svg', j);
+      var close = html.indexOf('</svg>', j);
+      if (close === -1) break;
+      if (open !== -1 && open < close) { depth++; j = open + 4; } else { depth--; j = close + 6; }
+    }
+    if (depth > 0) break; // malformed: leave the rest as-is
+    out += html.slice(pos, s) + '<svg data-svg-ph="' + svgIdFor(html.slice(s, j)) + '"></svg>';
+    pos = j;
+  }
+  return out + html.slice(pos);
+}
+
+function svgPlaceholderId(node) {
+  return node.nodeType === 1 && node.tagName === 'svg' ? Number(node.getAttribute('data-svg-ph')) || 0 : 0;
+}
+
+function svgNodeFor(id) {
+  var tmp = document.createElement('div');
+  tmp.innerHTML = svgSrcById.get(id) || '';
+  var el = tmp.firstElementChild || document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  el._svgId = id;
+  return el;
+}
+
+// Replace every placeholder in a subtree about to be inserted wholesale.
+function hydrateSvgPlaceholders(root) {
+  if (svgPlaceholderId(root)) return svgNodeFor(svgPlaceholderId(root));
+  if (root.nodeType !== 1) return root;
+  var phs = root.querySelectorAll('svg[data-svg-ph]');
+  for (var i = 0; i < phs.length; i++) {
+    phs[i].parentNode.replaceChild(svgNodeFor(Number(phs[i].getAttribute('data-svg-ph'))), phs[i]);
+  }
+  return root;
+}
+
+function morphSigText(node) {
+  if (node.nodeType === 3) return node.nodeValue;
+  if (node.nodeType !== 1) return '';
+  if (node.tagName === 'svg') return '\u0001' + (node._svgId || svgPlaceholderId(node)) + '\u0001';
+  var out = '';
+  for (var c = node.firstChild; c; c = c.nextSibling) out += morphSigText(c);
+  return out;
+}
+
+function morphSig(node) {
+  if (node.nodeType !== 1) return '#' + node.nodeType;
+  return node.tagName + '|' + (node.getAttribute('class') || '') + '|' + morphSigText(node);
+}
+
+// `newEl` comes from parsing placeholder HTML; its SVGs are still placeholders.
+function morphChildren(oldEl, newEl) {
+  var newKids = Array.prototype.slice.call(newEl.childNodes);
+  for (var i = 0; i < newKids.length; i++) {
+    var n = newKids[i];
+    var o = oldEl.childNodes[i];
+    var phId = svgPlaceholderId(n);
+    if (phId && o && o.tagName === 'svg' && o._svgId === phId) continue;
+    // Siblings inserted or removed before this point would otherwise shift
+    // every later node onto a different one (e.g. morphing one citation's SVG
+    // into the next). Re-align with a short lookahead on a content signature.
+    if (o && n.nodeType === 1 && (o.nodeType !== 1 || o.tagName !== n.tagName || o.getAttribute('class') !== n.getAttribute('class'))) {
+      var nSig = morphSig(n);
+      if (morphSig(o) !== nSig) {
+        var oldKids = oldEl.childNodes;
+        var found = null;
+        for (var k = i + 1; k < oldKids.length && k <= i + MORPH_LOOKAHEAD; k++) {
+          if (morphSig(oldKids[k]) === nSig) { found = oldKids[k]; break; }
+        }
+        if (found) {
+          // The old nodes before the match were deleted from the new tree.
+          while (oldEl.childNodes[i] !== found) oldEl.removeChild(oldEl.childNodes[i]);
+          o = found;
+        } else {
+          var oSig = morphSig(o);
+          for (var m = i + 1; m < newKids.length && m <= i + MORPH_LOOKAHEAD; m++) {
+            if (morphSig(newKids[m]) === oSig) {
+              oldEl.insertBefore(hydrateSvgPlaceholders(n), o);
+              o = null;
+              break;
+            }
+          }
+          if (!o) continue;
+        }
+      }
+    }
+    if (phId) {
+      if (o && o.tagName === 'svg' && o._svgId === phId) continue;
+      if (o) oldEl.replaceChild(svgNodeFor(phId), o);
+      else oldEl.appendChild(svgNodeFor(phId));
+    } else if (!o) {
+      oldEl.appendChild(hydrateSvgPlaceholders(n));
+    } else if (o.nodeType !== n.nodeType || (o.nodeType === 1 && (o.tagName !== n.tagName || o.namespaceURI !== n.namespaceURI))) {
+      oldEl.replaceChild(hydrateSvgPlaceholders(n), o);
+    } else if (o.nodeType === 1) {
+      morphAttributes(o, n);
+      morphChildren(o, n);
+    } else if (o.nodeValue !== n.nodeValue) {
+      o.nodeValue = n.nodeValue;
+    }
+  }
+  while (oldEl.childNodes.length > newKids.length) oldEl.removeChild(oldEl.lastChild);
+}
+
+function morphAttributes(o, n) {
+  var oa = o.attributes;
+  var na = n.attributes;
+  for (var i = oa.length - 1; i >= 0; i--) {
+    var a = oa[i];
+    if (!n.hasAttributeNS(a.namespaceURI, a.localName)) o.removeAttributeNS(a.namespaceURI, a.localName);
+  }
+  for (var j = 0; j < na.length; j++) {
+    var b = na[j];
+    if (o.getAttributeNS(b.namespaceURI, b.localName) !== b.value) o.setAttributeNS(b.namespaceURI, b.name, b.value);
+  }
+}
 
 TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlineCm) {
   var self = this;
@@ -683,73 +883,109 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
   // Remove transient page-break dividers inserted after previous render so DOM child indices align 1:1 with blocks.
   for (var pbRm = container.children.length - 1; pbRm >= 0; pbRm--) {
     var pbCh = container.children[pbRm];
-    if (pbCh.classList && pbCh.classList.contains('auto-page-break-divider')) {
+    if (pbCh.classList && (pbCh.classList.contains('auto-page-break-divider') || pbCh.classList.contains('typ-footnote-area'))) {
       container.removeChild(pbCh);
     }
   }
-  if (fromInlineCm && this._activeInlineCm) {
-    var activeHost = this._activeInlineCm.hostEl;
-    var activeBlockEl = activeHost.closest ? activeHost.closest('.wysiwyg-block') : null;
-    if (activeBlockEl && activeBlockEl.parentNode === container) {
-      var activeIdx = Array.prototype.indexOf.call(container.children, activeBlockEl);
-      if (activeIdx !== -1 && container.children.length === blocks.length && blocks[activeIdx] && blocks[activeIdx].cmConfig) {
-        for (var k = 0; k < blocks.length; k++) {
-          var blk = blocks[k];
-          var domEl = container.children[k];
-          if (k === activeIdx) {
-            syncCmBlockDecorations(domEl, blk.cmConfig);
-          } else if (!prevBlocks[k] || prevBlocks[k].html !== blk.html || domEl._pbDirty) {
-            domEl.innerHTML = blk.html;
-            domEl._pbDirty = false;
-          }
-        }
-        this._renderedBlocks = blocks;
-        return;
-      }
-    }
+  // Keyed, offset-relative reconciliation. Block HTML embeds absolute source
+  // offsets, so a single keystroke changes the HTML of every block after the
+  // caret even though nothing about them changed visually. Comparing a
+  // relative key (offsets re-based to the block start) lets those blocks keep
+  // their DOM, including parsed SVG, and only have their offset attributes
+  // shifted. Matching by key instead of index also survives inserted or
+  // removed blocks without rebuilding everything below them.
+  var activeBlockEl = null;
+  if (this._activeInlineCm && this._activeInlineCm.hostEl && this._activeInlineCm.hostEl.closest) {
+    activeBlockEl = this._activeInlineCm.hostEl.closest('.wysiwyg-block');
+    if (activeBlockEl && activeBlockEl.parentNode !== container) activeBlockEl = null;
   }
-
-  var existingCount = container.children.length;
-  var commonLen = Math.min(existingCount, blocks.length);
-
-  while (container.children.length > blocks.length) {
-    container.removeChild(container.lastChild);
+  var pool = new Map();
+  // An emptied _renderedBlocks (file switch, view-mode change) asks for a
+  // full rebuild, so nothing is reused then.
+  for (var pc = 0; prevBlocks.length > 0 && pc < container.children.length; pc++) {
+    var oldEl = container.children[pc];
+    if (oldEl === activeBlockEl || oldEl._pbDirty || oldEl._relKey === undefined) continue;
+    var bucket = pool.get(oldEl._relKey);
+    if (!bucket) pool.set(oldEl._relKey, (bucket = []));
+    bucket.push(oldEl);
   }
 
   var focusedCmBlockEl = null;
   var focusedCmConfig = null;
+  var nextEls = new Array(blocks.length);
+  var relKeys = new Array(blocks.length);
+  var phHtmls = new Array(blocks.length);
+  var prevChildren = prevBlocks.length > 0 ? Array.prototype.slice.call(container.children) : [];
+  var claimed = new Set();
+  if (activeBlockEl) claimed.add(activeBlockEl);
 
   for (var i = 0; i < blocks.length; i++) {
     var block = blocks[i];
-    var childEl = i < commonLen ? container.children[i] : null;
-    var prev = prevBlocks[i];
-    var needReplace = !childEl || !prev || prev.html !== block.html || childEl._pbDirty;
+    // Keys are built from placeholder HTML: SVGs carry no offsets, and a
+    // short key is far cheaper to regex, hash and compare.
+    phHtmls[i] = extractSvgPlaceholders(block.html);
+    var relKey = relativeBlockKey(phHtmls[i], block.start);
+    relKeys[i] = relKey;
+    var childEl = null;
 
     if (
-      childEl &&
+      activeBlockEl &&
       block.cmConfig &&
-      this._activeInlineCm &&
-      this._activeInlineCm.key === block.cmConfig.key &&
-      childEl.contains(this._activeInlineCm.hostEl)
+      this._activeInlineCm.key === block.cmConfig.key
     ) {
-      needReplace = false;
+      childEl = activeBlockEl;
+      activeBlockEl = null;
       syncCmBlockDecorations(childEl, block.cmConfig);
+      rebaseBlockOffsets(childEl, block.start - (childEl._blockStart || 0), true);
+    } else {
+      var cands = pool.get(relKey);
+      if (cands && cands.length) {
+        childEl = cands.shift();
+        claimed.add(childEl);
+        rebaseBlockOffsets(childEl, block.start - childEl._blockStart, false);
+      }
     }
+    nextEls[i] = childEl;
+  }
 
-    if (!childEl) {
-      childEl = document.createElement('div');
-      childEl.className = 'wysiwyg-block';
-      childEl.innerHTML = block.html;
-      childEl._pbDirty = false;
-      container.appendChild(childEl);
-    } else if (needReplace) {
-      childEl.innerHTML = block.html;
-      childEl._pbDirty = false;
+  // Blocks without an exact (offset-relative) match: morph the unclaimed old
+  // block at the same position when there is one (the block being typed in),
+  // otherwise build fresh DOM.
+  for (var u = 0; u < blocks.length; u++) {
+    if (!nextEls[u]) {
+      var reuseEl = prevChildren[u];
+      if (reuseEl && !claimed.has(reuseEl) && reuseEl._relKey !== undefined) {
+        claimed.add(reuseEl);
+        var parsed = document.createElement('div');
+        parsed.innerHTML = phHtmls[u];
+        morphChildren(reuseEl, parsed);
+        reuseEl._offsetNodes = null;
+        nextEls[u] = reuseEl;
+      } else {
+        var freshEl = document.createElement('div');
+        freshEl.innerHTML = phHtmls[u];
+        hydrateSvgPlaceholders(freshEl);
+        freshEl.className = 'wysiwyg-block';
+        nextEls[u] = freshEl;
+      }
     }
+    var el = nextEls[u];
+    el._pbDirty = false;
+    el._relKey = relKeys[u];
+    el._blockStart = blocks[u].start;
+    if (blocks[u].cmConfig) {
+      focusedCmBlockEl = el;
+      focusedCmConfig = blocks[u].cmConfig;
+    }
+  }
 
-    if (block.cmConfig) {
-      focusedCmBlockEl = childEl;
-      focusedCmConfig = block.cmConfig;
+  var keep = new Set(nextEls);
+  for (var rm = container.children.length - 1; rm >= 0; rm--) {
+    if (!keep.has(container.children[rm])) container.removeChild(container.children[rm]);
+  }
+  for (var pos = 0; pos < nextEls.length; pos++) {
+    if (container.children[pos] !== nextEls[pos]) {
+      container.insertBefore(nextEls[pos], container.children[pos] || null);
     }
   }
 
@@ -788,6 +1024,8 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   }
 
   var activeHeads = this.cursors.map(function(c) { return c.head; });
+  this._bibInfo = undefined;
+  this._footnoteSeq = 0;
   var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads);
   this.lastCompile = compiled;
   this.ownerSeq = 0;
@@ -803,6 +1041,9 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   this.pageStartOffsets = pbStarts;
 
   if (this.viewMode === 'source') {
+    if (opts?.fromSourceEditor) {
+      TypstWasmBridge.slotErrors = {};
+    }
     this.mountOrUpdateSourceModeEditor();
     if (!opts?.fromSourceEditor && this._sourceCm) {
       var c0 = this.cursors[0] || { anchor: 0, head: 0 };
@@ -813,7 +1054,9 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
     this.renderSvgDocumentView();
   } else {
     this.applyScopeSetRulesToPage(compiled.scope);
+    TypstWasmBridge.beginSnippetRenderPass();
     var blocks = this.renderTopLevelBlocks(compiled.astNodes, compiled.scope);
+    TypstWasmBridge.endSnippetRenderPass();
     this.reconcileWysiwygBlocks(blocks, Boolean(opts?.fromInlineCm));
     this.injectRealTypstPageBreakMarkers();
     this.cursorEngine.rebuildIndex();
@@ -828,6 +1071,7 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
     this.syncScaleStageHeight();
   }
 
+  this._lastRenderedDiagSig = this._getDiagnosticsSig();
   this.updateToolbarActiveStates();
   this.updateFooterStats();
   if (!this._activeInlineCm && this.viewMode === 'wysiwyg') {
@@ -858,6 +1102,68 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
     }, { force: Boolean(opts && opts.forceCompile) });
   } else {
     this.updateSidebarPanes();
+  }
+};
+
+TypstWYSIWYGEditor.prototype._getDiagnosticsSig = function() {
+  var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+  var diags = TypstWasmBridge.getAllDiagnostics();
+  var parts = [];
+  for (var i = 0; i < diags.length; i++) {
+    var d = diags[i];
+    if (!d || (d.file && d.file !== activeFile)) continue;
+    parts.push([d.severity, d.offset, d.endOffset, d.message].join(':'));
+  }
+  return parts.join('|');
+};
+
+TypstWYSIWYGEditor.prototype.renderIfDiagnosticsChanged = function() {
+  if (this.viewMode !== 'wysiwyg') return;
+  if (this._getDiagnosticsSig() !== this._lastRenderedDiagSig) {
+    this.render(true, { skipFullWasmCompile: true });
+  }
+};
+
+TypstWYSIWYGEditor.prototype.scrollCursorIntoView = function() {
+  if (this.viewMode !== 'wysiwyg' || !this.workspaceEl) return;
+  var caretRect = null;
+  if (this._activeInlineCm && this._activeInlineCm.instance && this._activeInlineCm.instance.view) {
+    var cmView = this._activeInlineCm.instance.view;
+    var head = cmView.state.selection.main.head;
+    var coords = cmView.coordsAtPos(head);
+    if (coords) {
+      caretRect = {
+        left: coords.left,
+        right: coords.right,
+        top: coords.top,
+        bottom: coords.bottom,
+        width: coords.right - coords.left,
+        height: coords.bottom - coords.top,
+      };
+    }
+  } else if (this.cursorEngine && this.cursorEngine._caretEls && this.cursorEngine._caretEls[0]) {
+    caretRect = this.cursorEngine._caretEls[0].getBoundingClientRect();
+  }
+  if (!caretRect || (caretRect.height <= 0 && caretRect.width <= 0)) return;
+  var wsRect = this.workspaceEl.getBoundingClientRect();
+  if (!wsRect || (wsRect.width <= 0 && wsRect.height <= 0)) return;
+  var viewLeft = wsRect.left;
+  var viewRight = wsRect.left + this.workspaceEl.clientWidth;
+  var viewTop = wsRect.top;
+  var viewBottom = wsRect.top + this.workspaceEl.clientHeight;
+  var padX = Math.min(28, Math.floor(this.workspaceEl.clientWidth * 0.25));
+  var padY = Math.min(28, Math.floor(this.workspaceEl.clientHeight * 0.25));
+
+  if (caretRect.left < viewLeft + padX) {
+    this.workspaceEl.scrollLeft += caretRect.left - (viewLeft + padX);
+  } else if (caretRect.right > viewRight - padX) {
+    this.workspaceEl.scrollLeft += caretRect.right - (viewRight - padX);
+  }
+
+  if (caretRect.top < viewTop + padY) {
+    this.workspaceEl.scrollTop += caretRect.top - (viewTop + padY);
+  } else if (caretRect.bottom > viewBottom - padY) {
+    this.workspaceEl.scrollTop += caretRect.bottom - (viewBottom - padY);
   }
 };
 
@@ -921,6 +1227,52 @@ TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
 };
 
 TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
+  this._injectPageBreakMarkersOnly();
+  this.layoutFootnoteAreas();
+};
+
+// Footnotes render as superscript numbers inline; their text is collected
+// into a footnote area placed at the bottom of the page each reference falls
+// on (before the next page break, or at the end of the document).
+TypstWYSIWYGEditor.prototype.layoutFootnoteAreas = function() {
+  var root = this.contentEl;
+  if (!root || this.viewMode !== 'wysiwyg') return;
+  var old = root.querySelectorAll('.typ-footnote-area');
+  for (var o = 0; o < old.length; o++) old[o].parentNode.removeChild(old[o]);
+  var nodes = root.querySelectorAll('.typ-fn-ref, .auto-page-break-divider, .page-break-divider');
+  var pending = [];
+  var flush = function(beforeEl) {
+    if (!pending.length) return;
+    var area = document.createElement('div');
+    area.className = 'typ-footnote-area';
+    area.setAttribute('contenteditable', 'false');
+    var html = '';
+    for (var p = 0; p < pending.length; p++) {
+      html += '<div class="typ-footnote-item"><sup>' + escapeHtml(pending[p].num) + '</sup> ' + pending[p].body + '</div>';
+    }
+    area.innerHTML = html;
+    if (beforeEl) {
+      // Place the area above the divider's line so it sits at the page bottom.
+      var host = beforeEl.closest('.vline') || beforeEl;
+      if (beforeEl.classList.contains('auto-page-break-divider')) host = beforeEl;
+      host.parentNode.insertBefore(area, host);
+    } else {
+      root.appendChild(area);
+    }
+    pending = [];
+  };
+  for (var i = 0; i < nodes.length; i++) {
+    var el = nodes[i];
+    if (el.classList.contains('typ-fn-ref')) {
+      pending.push({ num: el.getAttribute('data-fn-num') || '', body: el.getAttribute('data-fn-body') || '' });
+    } else {
+      flush(el);
+    }
+  }
+  flush(null);
+};
+
+TypstWYSIWYGEditor.prototype._injectPageBreakMarkersOnly = function() {
   var oldMarkers = this.contentEl.querySelectorAll('.auto-page-break-divider');
   var naturalBreaks = TypstWasmBridge.naturalPageBreakOffsets || [];
   if (TypstWasmBridge.pageCount <= 1 || naturalBreaks.length === 0) {
@@ -1195,7 +1547,12 @@ TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffs
   var runOff = startOffset;
   var out = '<div class="code-group-box' + errCls + '">';
   out += '<span class="code-group-icon" aria-hidden="true">' + escapeHtml(badgeIcon || '⟨/⟩') + '</span>' + errBadgeHtml;
-  for (var i = 0; i < lines.length; i++) {
+  // Long unfocused code collapses to its first lines; clicking (or moving the
+  // caret into) the "more lines" row focuses the block and expands it.
+  var COLLAPSE_AFTER = 10;
+  var SHOW_LINES = 6;
+  var visibleCount = lines.length > COLLAPSE_AFTER ? SHOW_LINES : lines.length;
+  for (var i = 0; i < visibleCount; i++) {
     var lStr = lines[i];
     var lStart = runOff;
     var lEnd = lStart + lStr.length;
@@ -1204,6 +1561,16 @@ TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffs
         TypstSyntaxHighlighter.renderSyntaxSpan(lStr, lStart, 'chip-inner', scope) +
       '</div>';
     runOff = lEnd + 1;
+  }
+  if (visibleCount < lines.length) {
+    var hiddenCount = lines.length - visibleCount;
+    var restStart = Math.min(runOff, endOffset);
+    out +=
+      '<div class="vline code-collapsed-more" data-line-start="' + restStart + '" data-line-end="' + endOffset + '">' +
+        '<span class="code-collapsed-pill" data-seg-start="' + restStart + '" data-seg-end="' + endOffset + '" data-seg-kind="pill" data-focus-offset="' + restStart + '" title="Click to expand and edit">' +
+          '\u22EF ' + hiddenCount + ' more line' + (hiddenCount === 1 ? '' : 's') +
+        '</span>' +
+      '</div>';
   }
   out += '</div>';
   return out;
@@ -1315,7 +1682,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         this.cursors[0].anchor === this.cursors[0].head &&
         this.cursors[0].head === n.end
       );
-      var wbFocused = (cmOnThisBlock && !this.hasActiveRangeSelection()) || (!dismissedAtEnd && this.isRangeFocused(n.callStart, n.end, true));
+      var wbFocused = !dismissedAtEnd && this.isRangeFocused(n.callStart, n.end, true);
       var wbHasRenderError = Boolean(n.healed || (!n.awaitingBody && n.incomplete) || (wbState.error && !wbHasVisibleSvg));
       var wbIncludeData = n.includePath
         ? ' data-include-file="' + escapeHtml(n.includePath) + '" aria-label="Open included file: ' + escapeHtml(n.includePath) + '" title="Open included file: ' + escapeHtml(n.includePath) + '"'
@@ -1534,7 +1901,7 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
     }
 
     if (n.type === 'func-quoted-block') {
-      var fqOwnerId = 'own-' + (++this.ownerSeq);
+      var fqOwnerId = 'own-b' + n.callStart;
       var headerChipHtml = this.renderHeaderChip(n.callStart, n.quoteStart, n.fnName, fqOwnerId, scope);
       var closeTailRaw = this.rawSource.slice(n.quoteEnd - 1, n.end);
       out +=
@@ -1637,7 +2004,7 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
     if (n.type === 'table-block') {
       var tblIdx = this.tableRegistry.length;
       this.tableRegistry.push(n);
-      var tblOwnerId = 'own-' + (++this.ownerSeq);
+      var tblOwnerId = 'own-b' + n.callStart;
       var tblClosePos = n.end - 1;
       var tblHeaderFocused = this.isHeaderFocused(n.callStart, Math.max(n.callStart, n.headerEnd - 1)) || this.isHeaderFocused(tblClosePos, n.end);
 
@@ -1809,6 +2176,11 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       continue;
     }
 
+    if (tok.type === 'cite') {
+      out += this.renderCiteToken(tok, scope);
+      continue;
+    }
+
     if (tok.type === 'soft-nl') {
       out +=
         '<span class="t-softbreak" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="softbreak"> </span>';
@@ -1932,7 +2304,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
     }
 
     if (tok.type === 'inline-func') {
-      var ifOwnerId = 'own-' + (++this.ownerSeq);
+      var ifOwnerId = 'own-i' + tok.start;
       var cssList = [];
       var extraClass = '';
       var bodyClass = '';
@@ -2009,6 +2381,17 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
         continue;
       }
 
+      if (tok.fnName === 'footnote' && !this.isRangeFocused(tok.start, tok.end, true)) {
+        this._footnoteSeq = (this._footnoteSeq || 0) + 1;
+        var fnBodyHtml = this.renderInlineNodes(tok.children, scope)
+          .replace(/\sdata-(?:seg-start|seg-end|seg-kind|focus-offset|owner-id|owner-chip|inner-start|inner-end)="[^"]*"/g, '');
+        out +=
+          '<sup class="typ-fn-ref" data-fn-num="' + this._footnoteSeq + '" data-fn-body="' + escapeHtml(fnBodyHtml) + '"' +
+            ' data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(tok.end, tok.bodyStart) + '"' +
+            ' title="Footnote ' + this._footnoteSeq + ' (click to edit)">' + this._footnoteSeq + '</sup>';
+        continue;
+      }
+
       var openDelimPos = tok.bodyStart - 1;
       var closeDelimPos = tok.bodyEnd;
       var openDelimChar = this.rawSource[openDelimPos] || '[';
@@ -2064,7 +2447,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
     }
 
     if (tok.type === 'styled-span') {
-      var stOwnerId = 'own-' + (++this.ownerSeq);
+      var stOwnerId = 'own-s' + tok.start;
       var spanCls = tok.styleKind === 'bold' ? 't-bold' : (tok.styleKind === 'italic' ? 't-italic' : 't-code');
       var spanFocused = this.isRangeFocused(tok.start, tok.end, true);
       var innerSpanHtml = this.renderInlineNodes(tok.children, scope);
@@ -2087,6 +2470,78 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
   }
 
   return out;
+};
+
+// Bibliography call + known keys for the active document, memoized per source.
+// Citations render through Typst only when every cited key exists in a
+// bibliography file, otherwise they stay as source chips (they may be
+// references to labels, which an isolated snippet cannot resolve).
+TypstWYSIWYGEditor.prototype.getBibliographyInfo = function() {
+  if (this._bibInfoSource === this.rawSource && this._bibInfo !== undefined) return this._bibInfo;
+  this._bibInfoSource = this.rawSource;
+  this._bibInfo = null;
+  var m = this.rawSource.match(/#bibliography\(/);
+  if (!m) return null;
+  var open = m.index + m[0].length - 1;
+  var close = TypstBidirectionalTranspiler.findBalancedClose(this.rawSource, open, '(', ')');
+  if (close === -1) return null;
+  var args = this.rawSource.slice(open + 1, close);
+  var keys = new Set();
+  var pathRe = /"([^"]+\.(?:bib|ya?ml))"/gi;
+  var pm;
+  while ((pm = pathRe.exec(args))) {
+    var entry = TypstVFS.getFile(pm[1], TypstVFS.activeFile);
+    var text = entry && typeof entry.content === 'string' ? entry.content : '';
+    var keyRe = /\.bib$/i.test(pm[1]) ? /@[A-Za-z]+\s*\{\s*([^,\s]+)\s*,/g : /^([A-Za-z0-9_][^:\s]*)\s*:/gm;
+    var km;
+    while ((km = keyRe.exec(text))) keys.add(km[1]);
+  }
+  this._bibInfo = { call: 'bibliography(' + args + ')', keys: keys };
+  return this._bibInfo;
+};
+
+TypstWYSIWYGEditor.prototype.renderCiteToken = function(tok, scope) {
+  var raw = this.rawSource.slice(tok.start, tok.end);
+  var focused = this.isInlinePillFocused(tok.start, tok.end);
+  var segAttrs = ' data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(tok.end, tok.start + 1) + '"';
+  var title = ' title="' + escapeHtml(raw) + '"';
+
+  if (focused) {
+    var parts = '';
+    var cursor = tok.start;
+    for (var i = 0; i < tok.items.length; i++) {
+      var it = tok.items[i];
+      if (it.start > cursor) {
+        parts += '<span class="t-run" data-seg-start="' + cursor + '" data-seg-end="' + it.start + '" data-seg-kind="chip-inner">' + escapeHtml(this.rawSource.slice(cursor, it.start)) + '</span>';
+      }
+      parts += '<span class="tok-ref" data-seg-start="' + it.start + '" data-seg-end="' + it.keyEnd + '" data-seg-kind="chip-inner">' + escapeHtml(this.rawSource.slice(it.start, it.keyEnd)) + '</span>';
+      if (it.suppStart !== -1) {
+        parts +=
+          '<span class="tok-sym" data-seg-start="' + it.keyEnd + '" data-seg-end="' + it.suppStart + '" data-seg-kind="chip-inner">[</span>' +
+          '<span class="tok-cite-supp" data-seg-start="' + it.suppStart + '" data-seg-end="' + it.suppEnd + '" data-seg-kind="chip-inner">' + escapeHtml(this.rawSource.slice(it.suppStart, it.suppEnd)) + '</span>' +
+          '<span class="tok-sym" data-seg-start="' + it.suppEnd + '" data-seg-end="' + it.end + '" data-seg-kind="chip-inner">]</span>';
+      }
+      cursor = it.end;
+    }
+    return '<span class="src-expanded typ-cite typ-cite-src">' + parts + '</span>';
+  }
+
+  var bib = this.getBibliographyInfo();
+  var allKnown = Boolean(bib) && tok.items.every(function(it) { return bib.keys.has(it.key); });
+  if (allKnown) {
+    var state = this.renderTypstInlineSvgHtml(
+      // `hide` keeps the bibliography's introspection metadata (so the cite
+      // resolves) but drops its glyphs. Clipping alone still emitted the whole
+      // bibliography into every citation SVG (~100 KB / ~700 nodes each).
+      raw + '#box(width: 0pt, height: 0pt, clip: true, hide[#' + bib.call + '])',
+      this.nextSlotKey('cite'),
+      tok.start
+    );
+    if (state.svg && state.svg.indexOf('<svg') !== -1) {
+      return '<span class="typ-math-rendered typ-cite typ-cite-rendered"' + segAttrs + title + '>' + state.html + '</span>';
+    }
+  }
+  return '<span class="code-chip typ-cite typ-cite-chip"' + segAttrs + title + '>' + escapeHtml(raw) + '</span>';
 };
 
 TypstWYSIWYGEditor.prototype.applyOwnerHoverClass = function(ownerId, isHovered) {
@@ -2181,35 +2636,9 @@ TypstWYSIWYGEditor.prototype.showLspHoverAt = async function(offset, anchorRect)
 
   if (seq !== this._lspHoverSeq) return;
 
-  var completions = TypstCompletionEngine.getCompletions(raw, offset, scope, file, true, false) || [];
-  if (completions.length === 0 && lsp && lsp.isReady()) {
-    try {
-      var ctx = TypstCompletionEngine.detectContext(raw, offset);
-      if (ctx) {
-        var fetched = await TypstCompletionEngine._fetchTinymistCompletion(raw, offset, ctx, file, true);
-        if (seq !== this._lspHoverSeq) return;
-        completions = (fetched && fetched.items) || [];
-      }
-    } catch (_) {}
-  }
-
+  // Hover shows documentation only. Completions belong to typing, not to
+  // pointing at code, so they are never listed here.
   var compHtml = '';
-  if (completions.length > 0) {
-    var top = completions.slice(0, 6);
-    compHtml += '<div class="lsp-hover-comp-title">LSP Completions</div><div class="lsp-hover-comp-list">';
-    for (var i = 0; i < top.length; i++) {
-      var it = top[i];
-      compHtml +=
-        '<div class="lsp-hover-comp-row">' +
-          '<span class="lsp-hover-comp-left">' +
-            '<span class="lsp-kind">' + escapeHtml(it.kind || 'fn') + '</span>' +
-            '<span>' + escapeHtml(it.label) + '</span>' +
-          '</span>' +
-          (it.detail ? '<span class="lsp-hover-comp-detail">' + escapeHtml(it.detail) + '</span>' : '') +
-        '</div>';
-    }
-    compHtml += '</div>';
-  }
 
   if (!hoverHtml && !compHtml) {
     tip.classList.remove('open');
@@ -2270,7 +2699,7 @@ TypstWYSIWYGEditor.prototype.setupHoverDelegation = function() {
     }
 
     var chipHoverEl = (!errBadge && e.target.closest)
-      ? e.target.closest('.src-expanded, .code-chip:not(.comment-chip):not(.typ-label-chip), .code-group-box:not(.focused), .var-substituted')
+      ? e.target.closest('.src-expanded, .typ-cite')
       : null;
     if (chipHoverEl && !(e.target.closest && e.target.closest('.cm-editor'))) {
       clearTimeout(self._lspHoverHideTimer);

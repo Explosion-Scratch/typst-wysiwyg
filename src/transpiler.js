@@ -636,18 +636,27 @@ var TypstBidirectionalTranspiler = {
           if (cand.type === 'directive' || cand.type === 'comment-line') {
             groupItems.push(cand);
             j++;
-          } else if (
-            cand.type === 'empty-line' &&
-            (isCursorInNode(cand) || (j + 1 < nodes.length && (nodes[j + 1].type === 'directive' || nodes[j + 1].type === 'comment-line')))
-          ) {
-            groupItems.push({
-              type: 'directive',
-              start: cand.start,
-              callStart: cand.start,
-              end: cand.start,
-              raw: ''
-            });
-            j++;
+          } else if (cand.type === 'empty-line') {
+            // Blank lines (any number of them) between code statements stay
+            // inside one code group instead of splitting it into several.
+            var runEnd = j;
+            while (runEnd < nodes.length && nodes[runEnd].type === 'empty-line') runEnd++;
+            var nextIsCode = runEnd < nodes.length && (nodes[runEnd].type === 'directive' || nodes[runEnd].type === 'comment-line');
+            var cursorInRun = false;
+            for (var rk = j; rk < runEnd; rk++) {
+              if (isCursorInNode(nodes[rk])) { cursorInRun = true; break; }
+            }
+            if (!nextIsCode && !(cursorInRun && runEnd === j + 1)) break;
+            for (var rj = j; rj < runEnd && (nextIsCode || rj === j); rj++) {
+              groupItems.push({
+                type: 'directive',
+                start: nodes[rj].start,
+                callStart: nodes[rj].start,
+                end: nodes[rj].start,
+                raw: ''
+              });
+            }
+            j = nextIsCode ? runEnd : j + 1;
           } else {
             break;
           }
@@ -1004,9 +1013,13 @@ var TypstBidirectionalTranspiler = {
           var afterFnInlineCheck = fnCall.callEnd;
           var fnRestOnLine = src.slice(afterFnInlineCheck, lineEnd).trim();
           var fnRestIsLabelOrComment = fnRestOnLine === '' || fnRestOnLine.startsWith('//') || /^<[a-zA-Z_][a-zA-Z0-9_.:-]*>(?:\s*\/\/.*)?$/.test(fnRestOnLine);
-          if (!fnRestIsLabelOrComment && src.slice(fnCall.callStart, fnCall.callEnd).indexOf('\n') === -1) {
+          var fnCallIsMultiline = src.slice(fnCall.callStart, fnCall.callEnd).indexOf('\n') !== -1;
+          if (!fnRestIsLabelOrComment && !fnCallIsMultiline) {
             // Fall through to paragraph inline parser when inline markup follows on the same line
-          } else if (!isInlineOnlyFn && (fnCall.hasBody || fnCall.hasArgs || isComplexBlockFn)) {
+          } else if ((!isInlineOnlyFn || (fnCallIsMultiline && fnRestIsLabelOrComment)) && (fnCall.hasBody || fnCall.hasArgs || isComplexBlockFn)) {
+            // Inline-only functions (#text, #box, …) whose call spans several lines
+            // cannot be split into paragraph lines without orphaning their closing
+            // bracket, so they render as one real-Typst block like #align does.
             if (fn === 'figure' && outline) {
               outline.push({ kind: 'figure', level: 2, title: 'Figure (' + (fnCall.argsStr || 'block') + ')', offset: fnCall.callStart });
             } else if (fn === 'quote' && outline) {
@@ -1194,6 +1207,53 @@ var TypstBidirectionalTranspiler = {
       if (ch === '\\' && i + 1 < end) {
         i += 2;
         continue;
+      }
+
+      // Citations / references: `@key`, `@key[supplement]`. Typst merges
+      // citations separated only by whitespace into one group, so a chain is
+      // kept as a single token with one item per key.
+      if (ch === '@' && (i === start || !/[A-Za-z0-9_@.]/.test(src[i - 1]))) {
+        var citeItems = [];
+        var cj = i;
+        while (cj < end && src[cj] === '@') {
+          var keyM = src.slice(cj + 1, end).match(/^[A-Za-z0-9_](?:[A-Za-z0-9_:.-]*[A-Za-z0-9_])?/);
+          if (!keyM) break;
+          var itemStart = cj;
+          var keyEnd = cj + 1 + keyM[0].length;
+          var suppStart = -1;
+          var suppEnd = -1;
+          var itemEnd = keyEnd;
+          if (src[keyEnd] === '[') {
+            var suppClose = this.findBalancedClose(src, keyEnd, '[', ']', end);
+            if (suppClose !== -1) {
+              suppStart = keyEnd + 1;
+              suppEnd = suppClose;
+              itemEnd = suppClose + 1;
+            }
+          }
+          citeItems.push({ key: keyM[0], start: itemStart, keyEnd: keyEnd, suppStart: suppStart, suppEnd: suppEnd, end: itemEnd });
+          var ws = itemEnd;
+          while (ws < end && (src[ws] === ' ' || src[ws] === '\t')) ws++;
+          if (ws > itemEnd && src[ws] === '@' && /[A-Za-z0-9_]/.test(src[ws + 1] || '')) {
+            cj = ws;
+            continue;
+          }
+          break;
+        }
+        if (citeItems.length) {
+          flushPlain(i);
+          var citeEnd = citeItems[citeItems.length - 1].end;
+          tokens.push({
+            type: 'cite',
+            start: i,
+            end: citeEnd,
+            raw: src.slice(i, citeEnd),
+            items: citeItems
+          });
+          i = citeEnd;
+          plainStart = i;
+          continue;
+        }
       }
 
       if (ch === '<') {

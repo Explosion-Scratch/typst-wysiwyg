@@ -12,6 +12,7 @@ import { LocalWorkspaceAPI } from './local-api.js';
 import { WorkspaceSync } from './workspace-sync.js';
 import { TypstPackageCache } from './package-cache.js';
 import { initSidebarMenus } from './sidebar-menu.js';
+import { openFileViewer, isViewerFile } from './file-viewer.js';
 import './styles.css';
 
 var editor = new TypstWYSIWYGEditor({
@@ -112,6 +113,7 @@ TypstWasmBridge.onUpdateCallback = function() {
 TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.syncSourceDiagnostics();
   editor.updateSidebarPanes();
+  editor.renderIfDiagnosticsChanged();
 };
 if (TypstVFS.localMode) {
   await TypstPackageCache.prefetch();
@@ -408,9 +410,13 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
         tbDrop.classList.remove('open');
       }, EditorConfig.overlays.menuHoverGraceMs);
     });
+    // Hover already opens the size picker, so a click on the button itself
+    // must not toggle it shut again; it inserts a default 3 x 3 table.
     tbBtn.addEventListener('click', function(e) {
       e.stopPropagation();
-      tbDrop.classList.toggle('open');
+      tbDrop.classList.remove('open');
+      editor.insertTable(3, 3);
+      editor.hiddenInput.focus();
     });
   }
 })();
@@ -555,6 +561,23 @@ document.getElementById('sidePane-thumbs').addEventListener('click', function(e)
 
   var starts = editor.getPageStartOffsets();
   var targetOffset = starts[pageIdx] !== undefined ? starts[pageIdx] : 0;
+  // Jump to roughly where on the page the click landed: map the click's
+  // vertical position to page points and take the nearest layout probe
+  // (block / paragraph anchors from the page-break pass) above it.
+  var pageVisual = card.querySelector('svg, img') || card;
+  var pr = pageVisual.getBoundingClientRect();
+  if (pr.height > 0 && TypstWasmBridge.pageHeightPt > 0) {
+    var fy = Math.max(0, Math.min(1, (e.clientY - pr.top) / pr.height));
+    var yPt = fy * TypstWasmBridge.pageHeightPt;
+    var anchors = TypstWasmBridge.svgAnchorPoints || [];
+    var best = null;
+    for (var ai = 0; ai < anchors.length; ai++) {
+      var an = anchors[ai];
+      if (an.p !== pageIdx + 1) continue;
+      if (an.y <= yPt + 2 && (!best || an.y >= best.y)) best = an;
+    }
+    if (best && best.o >= targetOffset) targetOffset = best.o;
+  }
   editor.jumpToSourceLocation(targetOffset, TypstVFS.activeFile);
 });
 
@@ -611,16 +634,12 @@ document.getElementById('fileTreeList').addEventListener('click', function(e) {
   if (row) {
     var fname = row.getAttribute('data-vfs-file');
     var fObj = TypstVFS.getFile(fname);
-    if (fObj && fObj.kind === 'text') {
+    if (isViewerFile(fObj)) {
+      openFileViewer(editor, fObj.name);
+    } else if (fObj && fObj.kind === 'text') {
       editor.switchToFile(fname);
-    } else if (fObj && fObj.kind === 'image') {
-      editor.insertTextAtCursors('#image("' + fname + '", width: ' + EditorConfig.files.defaultImageWidth + ')');
     }
   }
-});
-
-document.getElementById('btnSideOpenFolder').addEventListener('click', function() {
-  editor.executeAction('open-folder');
 });
 
 document.getElementById('btnSideUploadFile').addEventListener('click', function() {

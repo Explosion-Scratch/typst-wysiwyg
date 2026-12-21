@@ -700,12 +700,24 @@ func skipDirectory(name string) bool {
 	return strings.HasPrefix(name, ".") || name == "node_modules"
 }
 
+// Plain-text formats Typst projects commonly read (bibliographies, data
+// files, CSL styles). mime.TypeByExtension does not know most of them, and
+// treating them as binary keeps them out of the compiler and the editor.
+var textExtensions = map[string]bool{
+	".typ": true, ".bib": true, ".yml": true, ".yaml": true, ".csv": true, ".tsv": true,
+	".json": true, ".toml": true, ".txt": true, ".md": true, ".markdown": true, ".xml": true,
+	".csl": true, ".tex": true, ".sty": true, ".cls": true, ".ris": true, ".log": true,
+	".js": true, ".css": true, ".html": true, ".py": true, ".rs": true, ".go": true, ".sh": true,
+}
+
 func detectKind(name string) (string, string) {
-	mimeType := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
+	ext := strings.ToLower(filepath.Ext(name))
+	if textExtensions[ext] && ext != ".svg" {
+		return "text", "text/plain; charset=utf-8"
+	}
+	mimeType := mime.TypeByExtension(ext)
 	if mimeType == "" {
-		switch strings.ToLower(filepath.Ext(name)) {
-		case ".typ":
-			mimeType = "text/plain; charset=utf-8"
+		switch ext {
 		case ".wasm":
 			mimeType = "application/wasm"
 		default:

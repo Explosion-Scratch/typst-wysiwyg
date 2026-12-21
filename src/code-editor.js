@@ -773,6 +773,17 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
 
             const data = res.data;
             const docLen = view.state.doc.length;
+            // Line starts computed once: converting each token with
+            // positionToOffset re-split the whole document per token.
+            const lineStarts = [0];
+            for (let k = 0; k < fullText.length; k++) {
+              if (fullText.charCodeAt(k) === 10) lineStarts.push(k + 1);
+            }
+            const lineOffset = (ln, ch) => {
+              const base = lineStarts[Math.min(ln, lineStarts.length - 1)];
+              const next = ln + 1 < lineStarts.length ? lineStarts[ln + 1] - 1 : fullText.length;
+              return Math.min(base + ch, next);
+            };
             const marks = [];
             let line = 0;
             let char = 0;
@@ -790,7 +801,7 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
                 char += dStart;
               }
 
-              const gFrom = positionToOffset(fullText, { line, character: char });
+              const gFrom = lineOffset(line, char);
               const lFrom = gFrom - blockStart;
               const lTo = lFrom + len;
               if (lFrom < 0 || lTo > docLen || lTo <= lFrom) continue;

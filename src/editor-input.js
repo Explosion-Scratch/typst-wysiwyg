@@ -587,6 +587,7 @@ TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
   this.cursors = sorted.reverse();
   this._justTyped = true;
   this.render();
+  this.scrollCursorIntoView();
 };
 
 TypstWYSIWYGEditor.prototype.pasteLinkAtCursors = function(url) {
@@ -609,6 +610,7 @@ TypstWYSIWYGEditor.prototype.pasteLinkAtCursors = function(url) {
   this.cursors = sorted.reverse();
   this._justTyped = true;
   this.render();
+  this.scrollCursorIntoView();
 };
 
 TypstWYSIWYGEditor.prototype.deleteAtCursors = function(direction, e) {
@@ -675,6 +677,7 @@ TypstWYSIWYGEditor.prototype.deleteAtCursors = function(direction, e) {
   } else {
     this.render(false);
   }
+  this.scrollCursorIntoView();
 };
 TypstWYSIWYGEditor.prototype.handleEnterKey = function(e) {
   var head = this.cursors[0].head;
@@ -1051,6 +1054,10 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       self.cursors = [{ anchor: clickedOffset, head: clickedOffset, preferredX: modelX }];
     }
 
+    if (self._activeInlineCm && clickedOffset === self._activeInlineCm.end) {
+      self._dismissedBlockAt = self._activeInlineCm.end;
+    }
+
     self.mouseDownClientX = e.clientX;
     self.mouseDownClientY = e.clientY;
     self.hasExceededDragThreshold = false;
@@ -1353,6 +1360,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
           self.selectedTableCells = null;
           self.cursors = [{ anchor: targetCell.bodyStart, head: targetCell.bodyEnd, preferredX: null }];
           self.render(true);
+          self.scrollCursorIntoView();
         }
         return;
       }
@@ -1373,12 +1381,14 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
           var nextC = tCtx.table.cells[tCtx.cellIdx + 1];
           self.cursors = [{ anchor: nextC.bodyStart, head: nextC.bodyStart, preferredX: null }];
           self.render(true);
+          self.scrollCursorIntoView();
           return;
         }
         if (dir === -1 && primary.head === tCtx.cell.bodyStart && tCtx.cellIdx - 1 >= 0) {
           var prevC = tCtx.table.cells[tCtx.cellIdx - 1];
           self.cursors = [{ anchor: prevC.bodyEnd, head: prevC.bodyEnd, preferredX: null }];
           self.render(true);
+          self.scrollCursorIntoView();
           return;
         }
       }
@@ -1426,6 +1436,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         cur.preferredX = null;
       }
       self.render(true);
+      self.scrollCursorIntoView();
       return;
     }
 
@@ -1439,6 +1450,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         var vTblCtx = self.findTableContextAt(self.cursors[0].head);
         if (vTblCtx && self.navigateTableCellVertical(vTblCtx, lineDelta, self.cursors[0])) {
           self.render(true);
+          self.scrollCursorIntoView();
           return;
         }
       }
@@ -1465,6 +1477,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         if (!e.shiftKey) cObj.anchor = newOff;
       }
       self.render(true);
+      self.scrollCursorIntoView();
       return;
     }
 

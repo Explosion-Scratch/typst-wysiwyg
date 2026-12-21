@@ -2404,24 +2404,61 @@ button.typ-include-result:focus-visible {
 .modal-backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(15, 23, 42, 0.35);
+    background: rgba(15, 23, 42, 0.28);
+    -webkit-backdrop-filter: blur(2px);
+    backdrop-filter: blur(2px);
     display: none;
     align-items: center;
     justify-content: center;
     z-index: 200;
+    opacity: 0;
+    transition:
+        opacity 0.16s ease,
+        display 0.16s allow-discrete;
 }
 
 .modal-backdrop.open {
     display: flex;
+    opacity: 1;
 }
 
 .modal-card {
     background: #ffffff;
     border: 1px solid var(--border-subtle);
-    border-radius: 8px;
+    border-radius: 10px;
     width: 360px;
     padding: 16px;
-    box-shadow: 0 16px 40px rgba(15, 23, 42, 0.16);
+    box-shadow:
+        0 1px 2px rgba(15, 23, 42, 0.06),
+        0 18px 44px rgba(15, 23, 42, 0.18);
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+    transition:
+        opacity 0.18s ease,
+        transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.modal-backdrop.open .modal-card {
+    opacity: 1;
+    transform: none;
+}
+
+/* Entry animation when .open flips display from none (no JS timing needed). */
+@starting-style {
+    .modal-backdrop.open {
+        opacity: 0;
+    }
+    .modal-backdrop.open .modal-card {
+        opacity: 0;
+        transform: translateY(8px) scale(0.98);
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .modal-backdrop,
+    .modal-card {
+        transition: none;
+    }
 }
 
 .modal-title {
@@ -2622,6 +2659,21 @@ button.typ-include-result:focus-visible {
 .t-softbreak {
     display: inline;
     white-space: pre-wrap;
+}
+
+/* A single newline in Typst markup is just a space, but showing it keeps the
+   source's line structure visible while editing. */
+.t-softbreak::before {
+    content: '\21B5';
+    font-family: var(--font-ui, system-ui);
+    font-size: 0.72em;
+    font-style: normal;
+    font-weight: 400;
+    color: var(--text-muted, #94a3b8);
+    opacity: 0.55;
+    margin: 0 1px;
+    user-select: none;
+    pointer-events: none;
 }
 
 .t-hardbreak {
@@ -3225,4 +3277,211 @@ button.typ-include-result:focus-visible {
     font-size: 11.5px;
     line-height: 1.45;
     color: var(--text-main);
+}
+
+/* Citations (@key, @key[supplement], chained @a @b) */
+.typ-cite-chip,
+.typ-cite-src {
+    font-family: var(--font-mono) !important;
+    font-size: 0.84em;
+    border-radius: 3px;
+}
+.typ-cite-chip {
+    color: #7c3aed;
+    background: rgba(124, 58, 237, 0.08);
+    padding: 0 4px;
+    cursor: text;
+}
+.typ-cite-src .tok-ref,
+.tok-ref {
+    color: #7c3aed;
+}
+.typ-cite-src .tok-cite-supp {
+    color: var(--text-muted);
+}
+.typ-cite-rendered {
+    border-bottom: 1px dotted rgba(124, 58, 237, 0.45);
+    cursor: text;
+}
+
+/* Footnotes: inline reference number + collected notes at page bottom */
+.typ-fn-ref {
+    font-size: 0.7em;
+    line-height: 0;
+    vertical-align: super;
+    color: var(--accent, #2563eb);
+    cursor: text;
+    padding: 0 1px;
+}
+.typ-footnote-area {
+    margin-top: 1.2em;
+    font-size: 0.82em;
+    line-height: 1.35;
+    opacity: 0.9;
+    user-select: none;
+}
+.typ-footnote-area::before {
+    content: '';
+    display: block;
+    width: 33%;
+    min-width: 120px;
+    border-top: 0.5pt solid currentColor;
+    margin-bottom: 0.45em;
+}
+.typ-footnote-item {
+    margin: 0.15em 0;
+}
+.typ-footnote-item sup {
+    font-size: 0.75em;
+}
+
+/* Collapsed tail of a long unfocused code block */
+.code-collapsed-more {
+    position: relative;
+}
+.code-collapsed-more::before {
+    content: '';
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 100%;
+    height: 1.6em;
+    background: linear-gradient(to bottom, transparent, var(--code-box-bg, rgba(248, 250, 252, 0.95)));
+    pointer-events: none;
+}
+.code-collapsed-pill {
+    display: inline-block;
+    font-family: var(--font-ui, system-ui);
+    font-size: 11px;
+    color: var(--text-muted);
+    padding: 1px 8px;
+    border-radius: 999px;
+    background: rgba(100, 116, 139, 0.1);
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.15s ease, color 0.15s ease;
+}
+.code-collapsed-pill:hover {
+    background: rgba(100, 116, 139, 0.18);
+    color: var(--text-primary, inherit);
+}
+
+/* Workspace file viewer (text / bib / images / PDF) */
+.file-viewer {
+    width: min(920px, calc(100vw - 48px));
+    height: min(720px, calc(100vh - 48px));
+    padding: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: 10px;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 24px 60px rgba(15, 23, 42, 0.22);
+    background: #fff;
+    overflow: hidden;
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+    transition: opacity 0.18s ease, transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1), display 0.2s allow-discrete, overlay 0.2s allow-discrete;
+}
+.file-viewer[open] {
+    display: flex;
+    flex-direction: column;
+    opacity: 1;
+    transform: none;
+}
+@starting-style {
+    .file-viewer[open] { opacity: 0; transform: translateY(8px) scale(0.985); }
+}
+.file-viewer::backdrop {
+    background: rgba(15, 23, 42, 0.3);
+    backdrop-filter: blur(2px);
+}
+.file-viewer-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px 8px 14px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 12.5px;
+}
+.file-viewer-name {
+    flex: 1;
+    min-width: 0;
+    font-family: var(--font-mono);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.file-viewer-tools {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+}
+.file-viewer-tool,
+.file-viewer-close {
+    border: 1px solid var(--border-subtle);
+    background: #fff;
+    border-radius: 5px;
+    padding: 2px 8px;
+    font-size: 12px;
+    cursor: pointer;
+}
+.file-viewer-tool:hover,
+.file-viewer-close:hover {
+    background: #f1f5f9;
+}
+.file-viewer-primary {
+    background: var(--accent, #2563eb);
+    border-color: transparent;
+    color: #fff;
+}
+.file-viewer-primary:hover {
+    background: var(--accent, #2563eb);
+    filter: brightness(1.08);
+}
+.file-viewer-close {
+    font-size: 16px;
+    line-height: 1;
+    border-color: transparent;
+}
+.file-viewer-zoom {
+    min-width: 44px;
+    text-align: center;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+}
+.file-viewer-body {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+}
+.file-viewer-body .cm-editor {
+    height: 100%;
+}
+.file-viewer-stage {
+    width: 100%;
+    height: 100%;
+    overflow: auto;
+    display: grid;
+    place-items: center;
+    background: repeating-conic-gradient(#f1f5f9 0% 25%, #fff 0% 50%) 0 0 / 16px 16px;
+    cursor: grab;
+}
+.file-viewer-stage.dragging {
+    cursor: grabbing;
+}
+.file-viewer-stage img {
+    max-width: none;
+    user-select: none;
+    image-rendering: auto;
+}
+.file-viewer-pdf {
+    width: 100%;
+    height: 100%;
+    border: 0;
+}
+.file-viewer-empty {
+    padding: 40px;
+    text-align: center;
+    color: var(--text-muted);
+}
+@media (prefers-reduced-motion: reduce) {
+    .file-viewer { transition: none; }
 }

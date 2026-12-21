@@ -37,10 +37,17 @@ TypstWYSIWYGEditor.prototype.confirmImagePasteUpload = function() {
     imgName += EditorConfig.files.defaultPastedImageExt;
   }
   if (this.pendingImageDataUrl) {
-    TypstVFS.putFile(imgName, this.pendingImageDataUrl, 'image');
+    // #image paths resolve relative to the file that contains them, so store
+    // the upload next to the active file and reference it relatively.
+    var activePath = TypstVFS.normalizePath(TypstVFS.activeFile || '');
+    var activeDir = activePath.indexOf('/') !== -1 ? activePath.slice(0, activePath.lastIndexOf('/') + 1) : '';
+    var relName = TypstVFS.normalizePath(imgName);
+    TypstVFS.putFile(activeDir + relName, this.pendingImageDataUrl, 'image');
     this.pendingImageDataUrl = null;
     modal.classList.remove('open');
-    this.insertTextAtCursors('#image("' + imgName + '", width: ' + EditorConfig.files.defaultImageWidth + ')');
+    this.scheduleAutosave();
+    this.updateSidebarPanes();
+    this.insertTextAtCursors('#image("' + relName + '", width: ' + EditorConfig.files.defaultImageWidth + ')');
     showToast('Added ' + imgName + ' to workspace');
     this.hiddenInput.focus();
   }
@@ -1234,6 +1241,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
       );
     }
     this.updateResponsiveScale();
+    if (this.scrollCursorIntoView) this.scrollCursorIntoView();
     return;
   }
 

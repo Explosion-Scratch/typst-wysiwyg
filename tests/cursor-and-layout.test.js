@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { TypstBidirectionalCursor } from '../src/cursor.js';
 import { TypstBidirectionalTranspiler } from '../src/transpiler.js';
 import { normalizeSnippetSvg, stripSvgFileUris } from '../src/wasm-svg-utils.js';
+import { TypstWYSIWYGEditor } from '../src/editor.js';
 
 function withMockDocument(fn) {
   const prevDoc = globalThis.document;
@@ -343,4 +344,45 @@ test('moveByVisualLine skips same-row sibling lines to reach distinct visual row
     const movedDownRight = cursor.moveByVisualLine(8, 1, 280);
     assert.ok(movedDownRight >= 18 && movedDownRight <= 23, `expected ArrowDown from row 0 col 1 to land in row 1 col 1 (18..23), got ${movedDownRight}`);
   });
+});
+
+test('isCodeBlockFocused exits when cursor moves outside the active inline code block', () => {
+  const editor = Object.create(TypstWYSIWYGEditor.prototype);
+  editor._activeInlineCm = { start: 10, end: 30 };
+  editor._dismissedBlockAt = null;
+  editor.cursors = [{ anchor: 35, head: 35 }];
+  assert.equal(editor.isCodeBlockFocused(10, 30), false);
+
+  editor.cursors = [{ anchor: 20, head: 20 }];
+  assert.equal(editor.isCodeBlockFocused(10, 30), true);
+
+  editor._dismissedBlockAt = 30;
+  editor.cursors = [{ anchor: 30, head: 30 }];
+  assert.equal(editor.isCodeBlockFocused(10, 30), false);
+});
+
+test('scrollCursorIntoView scrolls workspace horizontally and vertically when zoomed caret is out of view', () => {
+  const editor = Object.create(TypstWYSIWYGEditor.prototype);
+  editor.viewMode = 'wysiwyg';
+  editor._activeInlineCm = null;
+  editor.workspaceEl = {
+    clientWidth: 400,
+    clientHeight: 300,
+    scrollLeft: 0,
+    scrollTop: 0,
+    getBoundingClientRect() {
+      return { left: 0, top: 0, right: 400, bottom: 300, width: 400, height: 300 };
+    },
+  };
+  editor.cursorEngine = {
+    _caretEls: [{
+      getBoundingClientRect() {
+        return { left: 520, right: 522, top: 410, bottom: 430, width: 2, height: 20 };
+      },
+    }],
+  };
+
+  editor.scrollCursorIntoView();
+  assert.ok(editor.workspaceEl.scrollLeft > 0, `expected scrollLeft > 0, got ${editor.workspaceEl.scrollLeft}`);
+  assert.ok(editor.workspaceEl.scrollTop > 0, `expected scrollTop > 0, got ${editor.workspaceEl.scrollTop}`);
 });

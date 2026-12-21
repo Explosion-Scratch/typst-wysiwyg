@@ -4,7 +4,7 @@ import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_rende
 import { EditorConfig, showToast } from './config.js';
 import { TypstVFS } from './vfs.js';
 import { positionToOffset } from './tinymist/client.js';
-import { typstFontUrls } from './fonts.js';
+import { typstFontUrls, collectFontFamilies, resolveSystemFontUrls } from './fonts.js';
 import { TypstPackageCache } from './package-cache.js';
 import { extractPreambleLines } from './preamble.js';
 import { normalizeSnippetSvg, stripSvgFileUris } from './wasm-svg-utils.js';
@@ -145,6 +145,20 @@ function parseDiagnosticString(rawStr, rawSource) {
   };
 }
 
+function pickFallbackSvg(entry, code, offset) {
+  if (!entry || !entry.svg) return null;
+  if (typeof offset === 'number' && entry.offset === offset) return entry.svg;
+  var a = String(entry.code || '');
+  var b = String(code || '');
+  var longest = Math.max(a.length, b.length);
+  if (!longest) return entry.svg;
+  var pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  var suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  return (pre + suf) / longest >= 0.6 ? entry.svg : null;
+}
+
 function normalizeDiagnosticItem(item, rawSource, activeFile) {
   if (!item) return null;
   if (typeof item === 'string') {
@@ -249,6 +263,7 @@ var TypstWasmBridge = {
   lastGoodSlotSvg: {},
   lastGoodFnSvg: {},
   slotErrors: {},
+  _activeSlotKeysInPass: null,
   pendingSnippets: {},
   _snippetQueue: [],
   _snippetFlushScheduled: false,
@@ -274,6 +289,8 @@ var TypstWasmBridge = {
   _fullDiagTimer: null,
   _lastCompiledSource: null,
   _lastCompiledFile: null,
+  _lastCleanCompiledSource: null,
+  _lastCleanCompiledFile: null,
   _compileCount: 0,
   // Scheduling state for compileDocumentFull: while a compile is executing on
   // the wasm chain, newer requests are parked (latest only) instead of being
@@ -300,10 +317,125 @@ var TypstWasmBridge = {
   spinnerSvg:
     '<svg class="wasm-spinner" viewBox="0 0 24 24" width="14" height="14"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-dasharray="42 18"/></svg>',
 
+  _docWorker: null,
+  _docChain: Promise.resolve(),
+  _docSeq: 0,
+  _docPending: {},
+  _workerSigs: {},
+  _workerPkgKeys: null,
+
   _enqueueWasm: function(fn) {
     var next = this._wasmOpChain.then(fn, fn);
     this._wasmOpChain = next.catch(function() {});
     return next;
+  },
+
+  // Full-document work runs in a dedicated worker when available; it
+  // serializes its own requests, so it needs no shared main-thread queue.
+  _enqueueDoc: function(fn) {
+    if (!this._docWorker) return this._enqueueWasm(fn);
+    var next = this._docChain.then(fn, fn);
+    this._docChain = next.catch(function() {});
+    return next;
+  },
+
+  _docCall: function(type, payload) {
+    var self = this;
+    var worker = this._docWorker;
+    if (!worker) return Promise.reject(new Error('Typst document worker unavailable'));
+    var id = ++this._docSeq;
+    return new Promise(function(resolve, reject) {
+      self._docPending[id] = { resolve: resolve, reject: reject };
+      worker.postMessage(Object.assign({ id: id, type: type }, payload || {}));
+    });
+  },
+
+  _startDocWorker: async function(fontUrls) {
+    var self = this;
+    if (typeof Worker === 'undefined') return;
+    var worker;
+    try {
+      worker = new Worker(new URL('./typst-doc-worker.js', import.meta.url), { type: 'module' });
+    } catch (err) {
+      console.warn('Typst document worker could not start; compiling on main thread:', err);
+      return;
+    }
+    worker.onmessage = function(event) {
+      var msg = event.data || {};
+      var pending = self._docPending[msg.id];
+      if (!pending) return;
+      delete self._docPending[msg.id];
+      if (msg.ok) {
+        pending.resolve(msg.result);
+      } else {
+        var err = msg.error || {};
+        if (Array.isArray(err.diagnostics) && err.diagnostics.length) pending.reject(err.diagnostics);
+        else pending.reject(new Error(err.message || 'Typst document worker error'));
+      }
+    };
+    worker.onerror = function(event) {
+      console.warn('Typst document worker failed; compiling on main thread:', event.message || event);
+      var pend = self._docPending;
+      self._docPending = {};
+      self._docWorker = null;
+      self._renderSessionFresh = true;
+      Object.keys(pend).forEach(function(k) { pend[k].reject(new Error('Typst document worker crashed')); });
+    };
+    this._docWorker = worker;
+    this._workerSigs = {};
+    this._workerPkgKeys = new Set();
+    try {
+      await this._docCall('init', {
+        fontUrls: fontUrls,
+        localMode: Boolean(TypstVFS.localMode),
+        packages: this._newPackageEntries(),
+      });
+    } catch (err) {
+      console.warn('Typst document worker init failed; compiling on main thread:', err);
+      try { worker.terminate(); } catch (_) {}
+      this._docWorker = null;
+    }
+  },
+
+  _newPackageEntries: function() {
+    var out = [];
+    var sent = this._workerPkgKeys;
+    TypstPackageCache.packageBytes.forEach(function(bytes, key) {
+      if (sent.has(key)) return;
+      sent.add(key);
+      out.push([key, bytes]);
+    });
+    return out;
+  },
+
+  // Files (and package archives) the worker has not seen in their current
+  // version. Bytes are copied, not transferred: the main-thread compiler
+  // still needs them for inline snippets.
+  _collectWorkerDelta: function() {
+    var files = [];
+    var seen = {};
+    var names = Object.keys(TypstVFS.files);
+    for (var i = 0; i < names.length; i++) {
+      var entry = TypstVFS.files[names[i]];
+      var path = '/' + TypstVFS.normalizePath(names[i]);
+      seen[path] = true;
+      var sig = TypstVFS.getFileSignature(entry);
+      if (this._workerSigs[path] === sig) continue;
+      if (entry.kind === 'text' && typeof entry.content === 'string') {
+        files.push({ path: path, content: entry.content });
+      } else if (entry.kind === 'image' || entry.kind === 'binary') {
+        var bytes = entry.bytes || (typeof entry.content === 'string' ? TypstVFS.dataUrlToBytes(entry.content) : null);
+        if (!bytes) continue;
+        entry.bytes = bytes;
+        files.push({ path: path, bytes: bytes });
+      } else {
+        continue;
+      }
+      this._workerSigs[path] = sig;
+    }
+    var removed = Object.keys(this._workerSigs).filter(function(p) { return !seen[p]; });
+    for (var r = 0; r < removed.length; r++) delete this._workerSigs[removed[r]];
+    return { files: files, removed: removed, packages: this._newPackageEntries() };
   },
 
   init: function(onReady) {
@@ -347,8 +479,18 @@ var TypstWasmBridge = {
               $typst.use(TypstSnippet.fetchPackageRegistry());
             }
           }
+          // In desktop mode, also load installed system fonts for every family
+          // the workspace names (plus Typst's default families) so layout matches
+          // what native Typst produces on this machine.
+          var systemFontUrls = [];
+          if (TypstVFS.localMode) {
+            var typSources = Object.keys(TypstVFS.files)
+              .filter(function(name) { return /\.typ$/i.test(name); })
+              .map(function(name) { return TypstVFS.files[name].content; });
+            systemFontUrls = await resolveSystemFontUrls(collectFontFamilies(typSources));
+          }
           $typst.setCompilerInitOptions({
-            beforeBuild: [preloadRemoteFonts(typstFontUrls, { assets: false })],
+            beforeBuild: [preloadRemoteFonts(typstFontUrls.concat(systemFontUrls), { assets: false })],
             getModule: function() { return compilerWasmUrl; },
           });
           $typst.setRendererInitOptions({
@@ -367,6 +509,7 @@ var TypstWasmBridge = {
           console.warn('Could not read Typst compiler version:', vErr);
         }
         await self._initIncrementalPipeline();
+        await self._startDocWorker(typstFontUrls.concat(systemFontUrls || []));
         fireReady();
       } catch (err) {
         self.initializing = false;
@@ -473,6 +616,8 @@ var TypstWasmBridge = {
     this._workspaceEpoch++;
     this._lastCompiledSource = null;
     this._lastCompiledFile = null;
+    this._lastCleanCompiledSource = null;
+    this._lastCleanCompiledFile = null;
     this._probeCacheKey = null;
     this._probeCacheVal = null;
   },
@@ -492,6 +637,9 @@ var TypstWasmBridge = {
     this.pageStartOffsets = [0];
     this.svgAnchorPoints = [];
     this.diagnostics = [];
+    this.lspDiagnostics = [];
+    this._lastCleanCompiledSource = null;
+    this._lastCleanCompiledFile = null;
     // A parked pending compile belongs to the previous file; drop it so an
     // in-flight run (which cannot be cancelled) does not resurrect it. The
     // persistent incremental pipeline also tracks the previous file's
@@ -501,6 +649,15 @@ var TypstWasmBridge = {
     this._renderSessionFresh = true;
     this._mergedDeltaCount = 0;
     this.updateBadgeStatus(false);
+    if (this._docWorker) {
+      // The worker keeps its own incremental state and shadow files.
+      this._workerSigs = {};
+      this._enqueueDoc(function() {
+        return self._docCall('reset').catch(function(e) {
+          console.warn('Document worker reset on file switch skipped:', e);
+        });
+      });
+    }
     if (this.ready) {
       this._enqueueWasm(async function() {
         try {
@@ -528,13 +685,49 @@ var TypstWasmBridge = {
 
   setLspDiagnostics: function(diags) {
     var active = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+    var activeContent = TypstVFS.getFile(active)?.content || '';
     var list = Array.isArray(diags) ? diags : [];
-    this.lspDiagnostics = list.map(function(d) {
-      var parsed = normalizeDiagnosticItem(d, TypstVFS.getFile(active)?.content || '', active);
+    var mapped = list.map(function(d) {
+      var parsed = normalizeDiagnosticItem(d, activeContent, active);
       return parsed;
     }).filter(Boolean);
+    // If WASM already compiled this exact source with zero errors, ignore stale
+    // error diagnostics from Tinymist so resolved errors never resurrect.
+    if (
+      this.diagnostics.length === 0 &&
+      this._lastCleanCompiledFile === active &&
+      this._lastCleanCompiledSource === activeContent
+    ) {
+      mapped = mapped.filter(function(d) { return d.severity !== 'error'; });
+    }
+    this.lspDiagnostics = mapped;
     this.updateBadgeStatus(this.isCompiling);
     if (this.onDiagnosticsChangeCallback) this.onDiagnosticsChangeCallback();
+  },
+
+  beginSnippetRenderPass: function() {
+    this._activeSlotKeysInPass = new Set();
+  },
+
+  endSnippetRenderPass: function() {
+    var visited = this._activeSlotKeysInPass;
+    this._activeSlotKeysInPass = null;
+    if (!visited) return;
+    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+    var prefix = this._snippetEpoch + ':' + activeFile + ':';
+    var changed = false;
+    var keys = Object.keys(this.slotErrors);
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      if (!k.startsWith(prefix) || !visited.has(k)) {
+        delete this.slotErrors[k];
+        changed = true;
+      }
+    }
+    if (changed) {
+      this.updateBadgeStatus(this.isCompiling);
+      if (this.onDiagnosticsChangeCallback) this.onDiagnosticsChangeCallback();
+    }
   },
 
   getAllDiagnostics: function() {
@@ -551,12 +744,23 @@ var TypstWasmBridge = {
       }
     };
 
-    for (var i = 0; i < this.diagnostics.length; i++) pushUnique(this.diagnostics[i]);
+    var fullMessages = new Set();
+    for (var i = 0; i < this.diagnostics.length; i++) {
+      pushUnique(this.diagnostics[i]);
+      if (this.diagnostics[i] && this.diagnostics[i].message) {
+        fullMessages.add((this.diagnostics[i].file || active) + ':' + this.diagnostics[i].message);
+      }
+    }
 
+    // Snippet errors only carry an approximate (block-start) position, so the
+    // same failure reported by the full compile would otherwise be counted
+    // twice. The full-document diagnostic is authoritative.
     var slotKeys = Object.keys(this.slotErrors);
     for (var s = 0; s < slotKeys.length; s++) {
       var sErr = this.slotErrors[slotKeys[s]];
-      if (sErr) pushUnique(sErr);
+      if (!sErr) continue;
+      if (fullMessages.has((sErr.file || active) + ':' + sErr.message)) continue;
+      pushUnique(sErr);
     }
 
     if (this.diagnostics.length === 0) {
@@ -587,16 +791,25 @@ var TypstWasmBridge = {
     var cacheKey = epoch + ':' + activeFile + ':' + mode + ':' + preamble + '\n---\n' + snippetCode;
     var sKey = epoch + ':' + activeFile + ':' + (slotKey || (mode + ':' + (fnName || 'snippet')));
     var fKey = epoch + ':' + activeFile + ':' + mode + ':' + (fnName || '');
+    if (this._activeSlotKeysInPass) {
+      this._activeSlotKeysInPass.add(sKey);
+    }
 
     if (this.snippetSvgCache[cacheKey]) {
       var goodSvg = this.snippetSvgCache[cacheKey];
-      this.lastGoodSlotSvg[sKey] = goodSvg;
-      if (fnName) this.lastGoodFnSvg[fKey] = goodSvg;
+      var goodEntry = { svg: goodSvg, code: snippetCode, offset: blockStartOffset };
+      this.lastGoodSlotSvg[sKey] = goodEntry;
+      if (fnName) this.lastGoodFnSvg[fKey] = goodEntry;
       delete this.slotErrors[sKey];
       return { svg: goodSvg, error: null };
     }
 
-    var fallbackSvg = this.lastGoodSlotSvg[sKey] || (fnName && this.lastGoodFnSvg[fKey]) || null;
+    // While a snippet fails to compile, show its last good render, but only
+    // when that render came from this same snippet (same start offset or a
+    // closely matching source). Slot keys are positional, so without this a
+    // freshly wrapped equation would borrow a different equation's output.
+    var fallbackSvg = pickFallbackSvg(this.lastGoodSlotSvg[sKey], snippetCode, blockStartOffset) ||
+      (fnName ? pickFallbackSvg(this.lastGoodFnSvg[fKey], snippetCode, blockStartOffset) : null);
 
     if (this.snippetErrorCache[cacheKey]) {
       var cachedErr = this.snippetErrorCache[cacheKey];
@@ -683,8 +896,9 @@ var TypstWasmBridge = {
               var norm = self.normalizeSnippetSvg(svgStr, item.mode);
               self.snippetSvgCache[item.cacheKey] = norm;
               delete self.snippetErrorCache[item.cacheKey];
-              self.lastGoodSlotSvg[item.sKey] = norm;
-              if (item.fnName) self.lastGoodFnSvg[item.fKey] = norm;
+              var normEntry = { svg: norm, code: item.snippetCode, offset: item.blockStartOffset };
+              self.lastGoodSlotSvg[item.sKey] = normEntry;
+              if (item.fnName) self.lastGoodFnSvg[item.fKey] = normEntry;
               delete self.slotErrors[item.sKey];
               anyUpdated = true;
             }
@@ -971,6 +1185,10 @@ var TypstWasmBridge = {
     if (!astNodes || astNodes.length === 0) {
       return { naturalBreaks: [], pageStarts: [0], anchors: [] };
     }
+    // Without this, `self` below resolved to `window.self`, so probes never
+    // reached the document worker and compiled the whole document
+    // synchronously on the main thread (multi-second freezes after typing).
+    var self = this;
     var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
     var workspaceEpoch = this._workspaceEpoch;
     var cacheKey = workspaceEpoch + ':' + activeFile + ':' + rawSource;
@@ -981,26 +1199,36 @@ var TypstWasmBridge = {
     var explicitBreaks = [];
     var probeOffsets = [];
 
+    // Paragraph-like ranges whose interior may hold a natural page break.
+    // Phase 1 probes only their boundaries; word-level probes are added in
+    // phase 2 for the few ranges that actually straddle a page.
+    var paraRanges = [];
     var addParagraphProbes = function(pStart, pEnd) {
       probeOffsets.push(pStart);
-      if (pEnd - pStart > 48) {
-        var step = 32;
-        var cursor = pStart + step;
-        while (cursor < pEnd - 12) {
-          var sp = rawSource.indexOf(' ', cursor);
-          if (sp === -1 || sp >= pEnd - 6) break;
-          var nextPos = sp + 1;
-          var prefixSlice = rawSource.slice(pStart, nextPos);
-          var dollarCount = (prefixSlice.match(/\$/g) || []).length;
-          var openBrk = (prefixSlice.match(/\[/g) || []).length - (prefixSlice.match(/\]/g) || []).length;
-          var openPar = (prefixSlice.match(/\(/g) || []).length - (prefixSlice.match(/\)/g) || []).length;
-          if (dollarCount % 2 === 0 && openBrk <= 0 && openPar <= 0 && /[a-zA-Z0-9]/.test(rawSource[nextPos] || '')) {
-            probeOffsets.push(nextPos);
-          }
-          cursor = sp + step;
-        }
-      }
       if (pEnd > pStart) probeOffsets.push(pEnd);
+      if (pEnd - pStart > 48) paraRanges.push({ start: pStart, end: pEnd });
+    };
+    var wordProbesFor = function(pStart, pEnd) {
+      var out = [];
+      var step = 32;
+      var cursor = pStart + step;
+      while (cursor < pEnd - 12) {
+        var sp = rawSource.indexOf(' ', cursor);
+        if (sp === -1 || sp >= pEnd - 6) break;
+        var nextPos = sp + 1;
+        var prefixSlice = rawSource.slice(pStart, nextPos);
+        var dollarCount = (prefixSlice.match(/\$/g) || []).length;
+        var tickCount = (prefixSlice.match(/`/g) || []).length;
+        var openBrk = (prefixSlice.match(/\[/g) || []).length - (prefixSlice.match(/\]/g) || []).length;
+        var openPar = (prefixSlice.match(/\(/g) || []).length - (prefixSlice.match(/\)/g) || []).length;
+        var lineStart = rawSource.lastIndexOf('\n', nextPos - 1) + 1;
+        var inComment = rawSource.slice(lineStart, nextPos).indexOf('//') !== -1;
+        if (dollarCount % 2 === 0 && tickCount % 2 === 0 && !inComment && openBrk <= 0 && openPar <= 0 && /[a-zA-Z0-9]/.test(rawSource[nextPos] || '')) {
+          out.push(nextPos);
+        }
+        cursor = sp + step;
+      }
+      return out;
     };
 
     var collectProbes = function(nodeList) {
@@ -1060,23 +1288,25 @@ var TypstWasmBridge = {
 
     collectProbes(astNodes);
 
-    probeOffsets = Array.from(new Set(probeOffsets)).sort(function(a, b) { return a - b; });
-
-    var probeParts = [];
-    var lastPos = 0;
-    for (var pIdx = 0; pIdx < probeOffsets.length; pIdx++) {
-      var off = probeOffsets[pIdx];
-      if (off < lastPos || off > rawSource.length) continue;
-      probeParts.push(rawSource.slice(lastPos, off));
-      probeParts.push('#context [#metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt())) <__pb>]');
-      lastPos = off;
-    }
-    probeParts.push(rawSource.slice(lastPos));
-    var probeDoc = probeParts.join('');
-
-    try {
-      var compiler = await $typst.getCompiler();
+    var runProbes = async function(offsets) {
+      offsets = Array.from(new Set(offsets)).sort(function(a, b) { return a - b; });
+      var probeParts = [];
+      var lastPos = 0;
+      for (var pIdx = 0; pIdx < offsets.length; pIdx++) {
+        var off = offsets[pIdx];
+        if (off < lastPos || off > rawSource.length) continue;
+        probeParts.push(rawSource.slice(lastPos, off));
+        probeParts.push('#context [#metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt())) <__pb>]');
+        lastPos = off;
+      }
+      probeParts.push(rawSource.slice(lastPos));
+      var probeDoc = probeParts.join('');
       var probePath = TypstVFS.createTempFilePath(activeFile, 'pagebreak_probe');
+      if (self._docWorker) {
+        var wq = await self._docCall('probe', { probePath: probePath, probeDoc: probeDoc });
+        return Array.isArray(wq) ? wq : (wq ? [wq] : []);
+      }
+      var compiler = await $typst.getCompiler();
       await $typst.mapShadow(probePath, new TextEncoder().encode(probeDoc));
       var queried;
       try {
@@ -1095,7 +1325,32 @@ var TypstWasmBridge = {
       } finally {
         await $typst.unmapShadow(probePath);
       }
-      var results = Array.isArray(queried) ? queried : (queried ? [queried] : []);
+      return Array.isArray(queried) ? queried : (queried ? [queried] : []);
+    };
+    var pageOf = function(entry) {
+      var val = entry && entry.value !== undefined ? entry.value : entry;
+      return { o: Number(val?.o ?? val?.offset), p: Number(val?.p || val?.page) };
+    };
+
+    try {
+      var results = await runProbes(probeOffsets);
+      // Phase 2: only paragraphs whose start and end land on different pages
+      // can contain a natural break worth locating at word precision.
+      var pageAt = new Map();
+      for (var pr = 0; pr < results.length; pr++) {
+        var pe = pageOf(results[pr]);
+        if (!isNaN(pe.o) && pe.p) pageAt.set(pe.o, pe.p);
+      }
+      var extraProbes = [];
+      for (var rr = 0; rr < paraRanges.length; rr++) {
+        var rng = paraRanges[rr];
+        var ps = pageAt.get(rng.start);
+        var pend = pageAt.get(rng.end);
+        if (ps && pend && pend > ps) extraProbes = extraProbes.concat(wordProbesFor(rng.start, rng.end));
+      }
+      if (extraProbes.length) {
+        results = await runProbes(probeOffsets.concat(extraProbes));
+      }
       var naturalBreaks = [];
       var pageStarts = [0];
       var anchors = [];
@@ -1331,7 +1586,12 @@ var TypstWasmBridge = {
       return;
     }
 
-    this._scheduleCompileRun(rawSource, astNodes, activeFile, cb, force, EditorConfig.timing.wasmCompileDebounceMs);
+    // Scale the debounce with the measured compile cost: a 2s document should
+    // wait for a pause in typing rather than block the main thread (and the
+    // queued inline snippet renders) after every keystroke.
+    var baseDelay = EditorConfig.timing.wasmCompileDebounceMs;
+    var adaptiveDelay = Math.min(1200, Math.round((this.lastCompileMs || 0) * 0.5));
+    this._scheduleCompileRun(rawSource, astNodes, activeFile, cb, force, Math.max(baseDelay, adaptiveDelay));
   },
 
   _scheduleCompileRun: function(rawSource, astNodes, activeFile, cb, force, delay) {
@@ -1344,51 +1604,67 @@ var TypstWasmBridge = {
       }, EditorConfig.timing.spinnerShowDelayMs);
 
       self._compileInFlight = true;
-      self._enqueueWasm(async function() {
+      self._enqueueDoc(async function() {
         try {
-          await TypstVFS.syncToTypstWasm($typst);
           var mainPath = '/' + TypstVFS.normalizePath(activeFile);
-          var compiler = await $typst.getCompiler();
-          if (compiler && typeof compiler.addSource === 'function') {
-            await compiler.addSource(mainPath, rawSource);
-          }
-
-          var immediateDiagMode = self.fastCompileMode ? 'none' : 'full';
-          var tCompile0 = performance.now();
-          var compiled = compiler && typeof compiler.compile === 'function'
-            ? await self._compileVector(compiler, mainPath, immediateDiagMode)
-            : null;
-          self.lastCompileMs = +(performance.now() - tCompile0).toFixed(1);
-          self._compileCount++;
-
-          if (self._compileCount % 25 === 0 && compiler && typeof compiler.evictCache === 'function') {
-            try {
-              await compiler.evictCache(30000);
-            } catch (_) {}
-          }
-
-          var vectorData = compiled && compiled.result
-            ? compiled.result
-            : (compiled instanceof Uint8Array ? compiled : null);
-
-          if (!self.fastCompileMode) {
-            var rawDiags = compiled && Array.isArray(compiled.diagnostics) ? compiled.diagnostics : [];
-            self.diagnostics = rawDiags
-              .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
-              .filter(Boolean);
-          } else if (vectorData && !(compiled && compiled.hasError)) {
-            self.diagnostics = [];
-          } else if (compiled && compiled.hasError && !vectorData) {
-            var compiledErr = await self._compileVector(compiler, mainPath, 'full', false);
-            var errDiags = compiledErr && Array.isArray(compiledErr.diagnostics) ? compiledErr.diagnostics : [];
-            self.diagnostics = errDiags
-              .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
-              .filter(Boolean);
-          }
-
           var svgStr = null;
-          if (vectorData || (!self.fastCompileMode && self.diagnostics.length === 0)) {
-            svgStr = await self._renderVectorToSvg(vectorData, mainPath);
+          var rawDiags = [];
+          if (self._docWorker) {
+            // Off-main-thread path: the worker compiles, renders and returns
+            // the full SVG; typing and inline snippets stay responsive.
+            var delta = self._collectWorkerDelta();
+            var out = await self._docCall('compile', {
+              mainPath: mainPath,
+              source: rawSource,
+              files: delta.files,
+              removed: delta.removed,
+              packages: delta.packages,
+              seq: ++self._compileCount,
+            });
+            self.lastCompileMs = +out.compileMs.toFixed(1);
+            rawDiags = out.diagnostics || [];
+            svgStr = out.svg;
+          } else {
+            await TypstVFS.syncToTypstWasm($typst);
+            var compiler = await $typst.getCompiler();
+            if (compiler && typeof compiler.addSource === 'function') {
+              await compiler.addSource(mainPath, rawSource);
+            }
+
+            // Collect diagnostics from the incremental compile itself. A second
+            // diagnostics-only compile doubles the per-edit cost, which is
+            // seconds on heavy documents (e.g. per-word regex show rules).
+            var tCompile0 = performance.now();
+            var compiled = compiler && typeof compiler.compile === 'function'
+              ? await self._compileVector(compiler, mainPath, 'full')
+              : null;
+            self.lastCompileMs = +(performance.now() - tCompile0).toFixed(1);
+            self._compileCount++;
+
+            if (self._compileCount % 25 === 0 && compiler && typeof compiler.evictCache === 'function') {
+              try {
+                await compiler.evictCache(30000);
+              } catch (_) {}
+            }
+
+            var vectorData = compiled && compiled.result
+              ? compiled.result
+              : (compiled instanceof Uint8Array ? compiled : null);
+
+            rawDiags = compiled && Array.isArray(compiled.diagnostics) ? compiled.diagnostics : [];
+            if (vectorData || (!self.fastCompileMode && rawDiags.length === 0)) {
+              svgStr = await self._renderVectorToSvg(vectorData, mainPath);
+            }
+          }
+
+          self.diagnostics = rawDiags
+            .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
+            .filter(Boolean);
+          if (self.diagnostics.length === 0) {
+            self.slotErrors = {};
+            self.lspDiagnostics = [];
+            self._lastCleanCompiledSource = rawSource;
+            self._lastCleanCompiledFile = activeFile;
           }
 
           clearTimeout(self._spinnerTimer);
@@ -1472,24 +1748,14 @@ var TypstWasmBridge = {
     clearTimeout(this._fullDiagTimer);
     this._fullDiagTimer = setTimeout(function() {
       if ((TypstVFS.activeFile || EditorConfig.files.defaultMain) !== activeFile) return;
-      self._enqueueWasm(async function() {
+      self._enqueueDoc(async function() {
+        // A newer edit superseded this source while it waited in the queue.
+        if (self._lastCompiledSource !== rawSource || self._compileInFlight || self._pendingCompileReq) return;
         try {
-          var mainPath = '/' + TypstVFS.normalizePath(activeFile);
-          var compiler = await $typst.getCompiler();
-          if (!compiler || typeof compiler.compile !== 'function') return;
-
-          var compiledFull = await self._compileVector(compiler, mainPath, 'full', false);
-          var rawDiags = compiledFull && Array.isArray(compiledFull.diagnostics) ? compiledFull.diagnostics : [];
-          var nextDiags = rawDiags
-            .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
-            .filter(Boolean);
-          var diagsSig = function(list) {
-            return list.map(function(d) {
-              return [d.severity, d.line, d.character, d.message].join(':');
-            }).join('|');
-          };
-          var diagsChanged = diagsSig(nextDiags) !== diagsSig(self.diagnostics);
-          self.diagnostics = nextDiags;
+          // Diagnostics already came from the incremental compile; this
+          // deferred pass only refreshes page-break probes.
+          var nextDiags = self.diagnostics || [];
+          var diagsChanged = false;
 
           var breaksChanged = false;
           if (astNodes && !nextDiags.some(function(d) { return d.severity === 'error'; })) {
@@ -1521,7 +1787,7 @@ var TypstWasmBridge = {
           if (cb) cb(err, null);
         }
       });
-    }, EditorConfig.timing.fastDiagDebounceMs);
+    }, Math.max(EditorConfig.timing.fastDiagDebounceMs, Math.min(4000, Math.round((self.lastCompileMs || 0) * 1.5))));
   },
 
   compilePdf: async function(rawSource) {
@@ -1629,6 +1895,7 @@ var TypstWasmBridge = {
   },
 
   updateBadgeStatus: function(showSpinner) {
+    if (typeof document === 'undefined') return;
     var badge = document.getElementById('compilerBadge');
     var allDiags = this.getAllDiagnostics();
     var errCount = allDiags.filter(function(d) { return d.severity === 'error'; }).length;

@@ -28,6 +28,7 @@ type DesktopServer struct {
 	token      string
 	bindHost   string
 	fileServer http.Handler
+	fonts      *SystemFonts
 }
 
 func NewDesktopServer(assets fs.FS, workspace *Workspace, packages *PackageCache, token, bindHost string) *DesktopServer {
@@ -38,6 +39,7 @@ func NewDesktopServer(assets fs.FS, workspace *Workspace, packages *PackageCache
 		token:      token,
 		bindHost:   bindHost,
 		fileServer: http.StripPrefix("/", http.FileServer(http.FS(assets))),
+		fonts:      NewSystemFonts(nil),
 	}
 }
 
@@ -139,6 +141,10 @@ func (s *DesktopServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleRename(w, r)
 	case r.URL.Path == "/api/events":
 		s.handleEvents(w, r)
+	case r.URL.Path == "/api/fonts":
+		s.handleFonts(w, r)
+	case r.URL.Path == "/api/fonts/file":
+		s.handleFontFile(w, r)
 	case r.URL.Path == "/api/universe":
 		if !requireMethod(w, r, http.MethodGet) {
 			return
@@ -268,7 +274,10 @@ func (s *DesktopServer) handleEvents(w http.ResponseWriter, r *http.Request) {
 		case <-ticker.C:
 			_, _ = io.WriteString(w, ": ping\n\n")
 			flusher.Flush()
-		case event := <-events:
+		case event, ok := <-events:
+			if !ok {
+				return
+			}
 			data, err := json.Marshal(event)
 			if err != nil {
 				return

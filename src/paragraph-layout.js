@@ -377,7 +377,7 @@ function tightenRows(line, fixes) {
   });
 }
 
-function fontStack(font) {
+export function fontStack(font) {
   var names = Array.isArray(font) ? font : [font];
   return names.filter(Boolean).map(function(f) {
     return '"' + String(f && f.name ? f.name : f).replace(/["\\]/g, '') + '"';
@@ -423,7 +423,7 @@ var nextStamp = 1;
 export function newStamp(block) { block._layoutStamp = nextStamp++; }
 
 // A colour as Typst prints it. Plain black is the page's own ink.
-function inkOf(repr) {
+export function inkOf(repr) {
   var hex = /^rgb\("(#[0-9a-f]+)"\)$/.exec(repr);
   if (hex) return hex[1] === '#000000' ? '' : themeCssColors(hex[1]);
   var luma = /^luma\(([\d.]+)%\)$/.exec(repr);

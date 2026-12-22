@@ -4,6 +4,7 @@ import { renderTypstMarkdownHtml } from './highlight.js';
 import { TypstCompletionEngine, contentCallInsert } from './completion.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
+import { captionKey, clampToCaption, openCaptionAt, setupImageTools } from './figure-tools.js';
 
 /*************************************************************************
  * 11. CONTEXT-AWARE AUTOCOMPLETE, LOSSLESS TABLES & INPUT HANDLERS
@@ -671,6 +672,10 @@ TypstWYSIWYGEditor.prototype.deleteAtCursors = function(direction, e) {
         }
       }
     }
+    if (this._captionEdit) {
+      from = clampToCaption(this, from);
+      to = clampToCaption(this, to);
+    }
     if (from !== to) {
       this.rawSource = this.rawSource.slice(0, from) + this.rawSource.slice(to);
       changed = true;
@@ -781,6 +786,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
   var tableMenuEl = document.getElementById('tableContextMenu');
 
   this.setupHoverDelegation();
+  setupImageTools(this);
 
   var lspPopupEl = document.getElementById('lspPopup');
   if (lspPopupEl) {
@@ -830,6 +836,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     self._cmDrag = null;
     if (e.target.closest && e.target.closest('.cm-editor')) {
       // CodeMirror handles this drag until it leaves the block (see mousemove).
+      self._captionLost = null;
       if (self._activeInlineCm && e.target.closest('.cm-content')) self._cmDrag = { anchor: null };
       return;
     }
@@ -1007,7 +1014,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     }
 
     // 4b. Direct click inside an expanded WASM block's live preview or pill SVG
-    var livePreviewEl = e.target.closest ? e.target.closest('.typ-wasm-live-preview[data-preview-start]') : null;
+    self._captionPress = Boolean(openCaptionAt(self, e.target, e.clientX, e.clientY));
+    var livePreviewEl = !self._captionPress && e.target.closest ? e.target.closest('.typ-wasm-live-preview[data-preview-start]') : null;
     var clickedOffset;
     if (livePreviewEl) {
       e.preventDefault();
@@ -1025,7 +1033,10 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
     var directPillEl = e.target.closest ? e.target.closest('[data-seg-kind="pill"]') : null;
-    if (directPillEl) {
+    if (self._captionPress) {
+      directPillEl = null;
+      clickedOffset = clampToCaption(self, self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY));
+    } else if (directPillEl) {
       // Pieces of one thing stand for all of it.
       var pieceOf = directPillEl.hasAttribute('data-whole-start') ? 'data-whole-' : 'data-seg-';
       var dpStart = parseInt(directPillEl.getAttribute(pieceOf + 'start'), 10);
@@ -1092,8 +1103,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         triEnd = parseInt(tdEl.getAttribute('data-cell-end'), 10);
       } else {
         var parBounds = self.getParagraphBoundsAt(clickedOffset);
-        triStart = parBounds.start;
-        triEnd = parBounds.end;
+        triStart = clampToCaption(self, parBounds.start);
+        triEnd = clampToCaption(self, parBounds.end);
       }
       self.cursors = [{ anchor: triStart, head: triEnd, preferredX: null }];
       self.isMouseSelecting = true;
@@ -1281,7 +1292,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    var dragOffset = self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY);
+    var dragOffset = clampToCaption(self, self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY));
     var primary = self.cursors[self.cursors.length - 1];
     var dragModelX = self.cursorEngine.clientToModel(e.clientX, e.clientY).x;
 
@@ -1392,6 +1403,11 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       var curHead = self.cursors[0] ? self.cursors[0].head : 0;
       TypstCompletionEngine.triggerManualCompletion(self.rawSource, curHead, TypstVFS.activeFile);
       self.updateLspPopup(true);
+      return;
+    }
+
+    if (!isMod && captionKey(self, e)) {
+      e.preventDefault();
       return;
     }
 
@@ -1586,6 +1602,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
           cur.head = nextOff;
           if (!e.shiftKey) cur.anchor = nextOff;
         }
+        cur.head = clampToCaption(self, cur.head);
+        if (!e.shiftKey) cur.anchor = cur.head;
         cur.preferredX = null;
       }
       self.render(true);

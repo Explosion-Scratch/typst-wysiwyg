@@ -6,7 +6,7 @@ import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
 import { TypstWasmBridge, formatCompileErrorMessage } from './wasm-bridge.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
-import { landWhenPlaced, placedPageAt } from './placed-layout.js';
+import { holdView, landWhenPlaced, placedPageAt } from './placed-layout.js';
 import { TypstScopeEvaluator } from './scope.js';
 import { closeFileViewer, isActionAllowed, isViewerFile, openFileViewer } from './file-viewer.js';
 import { rememberCursor, saveDirectoryHandle } from './session-store.js';
@@ -198,6 +198,8 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   closeFileViewer();
   if (!fObj || fObj.kind !== 'text') return;
   rememberCursor(TypstVFS.activeFile, this.cursors[0]?.head);
+  if (this._dropView) this._dropView();
+  if (opts && opts.at) holdView(this);
   if (!opts || !opts.skipSync) {
     this.syncToVFS();
     captureVersion(TypstVFS.activeFile, this.rawSource);

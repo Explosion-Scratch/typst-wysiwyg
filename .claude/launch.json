@@ -4,14 +4,10 @@
     {
       "name": "vite",
       "runtimeExecutable": "npx",
-      "runtimeArgs": ["vite"],
+      "runtimeArgs": [
+        "vite"
+      ],
       "port": 8092
-    },
-    {
-      "name": "osurf",
-      "runtimeExecutable": "/tmp/osurf-test/server/tpst",
-      "runtimeArgs": ["--no-open", "--port", "8099", "/tmp/osurf-test/writing"],
-      "port": 8099
     }
   ]
 }

@@ -112,7 +112,7 @@ export function isPlacedHole(editor, node) {
 
 var metrics = new Map();
 // How far below the top of its line box the baseline of a line is, in points.
-function baselineIn(style, lineHeight) {
+export function baselineIn(style, lineHeight) {
   var name = [].concat(style.font).map(function(f) { return '"' + String(f && f.name ? f.name : f).replace(/["\\]/g, '') + '"'; }).join(', ') + ', "Libertinus Serif", serif';
   var known = metrics.get(name);
   if (!known) {
@@ -144,7 +144,7 @@ function readItems(editor) {
     item.caret = hasCaretIn(editor, block.start, block.end);
     var line = el.firstElementChild;
     var drawn = el.querySelector('svg, img, .par-line, .vline:not(.code-group-box .vline)');
-    var float = TypstWasmBridge.floats[TypstWasmBridge.toProbe(block.start, raw)];
+    var float = TypstWasmBridge.floatOf(raw, block.start, block.end);
     if (line && line.classList.contains('empty-vline')) item.kind = 'blank';
     else if (CHIP_TYPES[node.type]) { item.kind = 'chip'; item.icon = CHIP_TYPES[node.type]; }
     else if (node.type === 'paragraph' && /^\s*<[^<>\s]+>\s*$/.test(text)) { item.kind = 'chip'; item.icon = ''; }
@@ -369,13 +369,14 @@ export function placeBlocks(editor) {
     } else top = bottom === undefined || place.gap === null ? place.top : bottom + place.gap;
     item.pos = { region: region, x: columnLeftPt(geo, region % 100), y: top };
     bottoms[region] = top + (item.height || 0);
-    if (item.kind === 'flow' && !item.hidden) cover(region, top, item.height, false);
+    // A little more, for the tails of letters just below.
+    if (item.kind === 'flow' && !item.hidden) cover(region, top, item.height + 1.5, false);
     current = region;
     item.tails.forEach(function(t) {
       current = regionKey(t.p, t.col);
       t.pos = { region: current, x: columnLeftPt(geo, t.col), y: t.y - topOf(item).base };
       bottoms[current] = t.pos.y + t.height;
-      cover(current, t.pos.y, t.height, false);
+      cover(current, t.pos.y, t.height + 1.5, false);
     });
   });
 
@@ -534,6 +535,32 @@ export function placedPageAt(editor, clientY) {
   return Math.floor(region.key / 100) + placed.first - 1;
 }
 
+// Leaves a picture of the pages in view while the file opened from them is
+// being laid out; it opens at the same place.
+export function holdView(editor) {
+  var scroller = editor.workspaceEl;
+  var rect = scroller.getBoundingClientRect();
+  var picture = scroller.cloneNode(true);
+  picture.classList.add('view-picture');
+  picture.inert = true;
+  Object.assign(picture.style, { left: rect.left + 'px', top: rect.top + 'px', width: rect.width + 'px', height: rect.height + 'px' });
+  scroller.after(picture);
+  picture.scrollTop = scroller.scrollTop;
+  picture.scrollLeft = scroller.scrollLeft;
+  var timer = setTimeout(function() { editor._dropView(); }, 8000);
+  editor._dropView = function() {
+    clearTimeout(timer);
+    picture.remove();
+    editor._dropView = null;
+    ['wheel', 'keydown', 'mousedown'].forEach(function(name) { window.removeEventListener(name, drop, true); });
+  };
+  var drop = function() { if (editor._dropView) editor._dropView(); };
+  // From here on it would no longer show what the editor does.
+  setTimeout(function() {
+    if (picture.isConnected) ['wheel', 'keydown', 'mousedown'].forEach(function(name) { window.addEventListener(name, drop, true); });
+  }, 0);
+}
+
 // Bring the caret into view once a file that was just opened has its pages, or
 // the place `at` (from includeAtPoint) back to where it was clicked.
 export function landWhenPlaced(editor, at) {
@@ -543,6 +570,7 @@ export function landWhenPlaced(editor, at) {
   var file = TypstVFS.activeFile;
   editor._land = function() {
     editor._land = null;
+    if (editor._dropView) requestAnimationFrame(function() { if (editor._dropView) editor._dropView(); });
     if (TypstVFS.activeFile !== file || !editor._placed || !editor.cursors[0] || editor.cursors[0].head !== head || Math.abs(scroller.scrollTop - top) > 2) return;
     if (!at) { editor.scrollCursorIntoView(); return; }
     var y = (at.page - editor._placed.first) * pitchPx(editor._placed) + at.y;

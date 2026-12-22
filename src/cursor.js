@@ -83,7 +83,6 @@ TypstBidirectionalCursor.prototype.rebuildIndex = function() {
               c.classList.contains('typ-wasm-live-preview') ||
               c.classList.contains('typ-wasm-block-render') ||
               c.classList.contains('math-live-tooltip') ||
-              c.classList.contains('typ-image-container') ||
               c.classList.contains('cm-inline-host') ||
               c.classList.contains('cm-editor')
             ))

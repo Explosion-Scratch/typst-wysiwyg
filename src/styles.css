@@ -3822,8 +3822,7 @@ body.file-viewer-open .fab-outline {
 }
 
 .typ-container:hover > .typ-container-hover-badge,
-.typ-table-wrap:hover > .typ-table-hover-chip,
-.typ-image-wrap:hover > .typ-container-hover-badge {
+.typ-table-wrap:hover > .typ-table-hover-chip {
     opacity: 0.92;
     pointer-events: auto;
 }
@@ -3835,10 +3834,6 @@ body.file-viewer-open .fab-outline {
 
 .typ-line-el-wrap {
     margin: 4px 0;
-}
-
-.typ-image-wrap {
-    position: relative;
 }
 
 .vspace-drag-handle.hover-only-chip {
@@ -4130,6 +4125,13 @@ body.file-viewer-open .fab-outline {
     color: var(--text-muted);
 }
 
+.view-picture {
+    position: fixed !important;
+    z-index: 3;
+    margin: 0;
+    pointer-events: none;
+}
+
 .typst-page.is-unplaced > * {
     opacity: 0.35;
 }
@@ -4141,6 +4143,7 @@ body.file-viewer-open .fab-outline {
 }
 
 .is-placed .wysiwyg-block > .vline,
+.is-placed .wysiwyg-block > .typ-wasm-block-vline,
 .is-placed .wysiwyg-block > .typ-wasm-block-editor,
 .is-placed .wysiwyg-block > .math-wrapper {
     min-height: 0;
@@ -4180,6 +4183,78 @@ body.file-viewer-open .fab-outline {
 .is-placed .typ-wasm-live-preview {
     border: 0;
     background: none;
+}
+
+/* A caption being edited: text over the drawn one (figure-tools.js). */
+.typ-caption-cover {
+    position: absolute;
+    background: var(--bg-page);
+}
+
+.vline.typ-caption-edit {
+    position: absolute;
+    min-height: 0;
+    cursor: text;
+    hyphens: manual;
+}
+
+.typ-caption-edit * {
+    text-indent: 0;
+}
+
+.typ-caption-edit[data-before]::before {
+    content: attr(data-before);
+}
+
+.is-caption-edit > .typ-wasm-block-render:hover {
+    outline: 0;
+    background: none;
+}
+
+.typ-image-frame {
+    position: absolute;
+    z-index: 6;
+    outline: 1.5px solid var(--accent);
+    pointer-events: none;
+}
+
+.typ-image-frame [data-handle] {
+    position: absolute;
+    width: 9px;
+    height: 9px;
+    margin: -5px;
+    border: 1.5px solid var(--accent);
+    border-radius: 2px;
+    background: var(--bg-page);
+    pointer-events: auto;
+    touch-action: none;
+}
+
+.typ-image-frame [data-handle]::after {
+    content: "";
+    position: absolute;
+    inset: -5px;
+}
+
+.typ-image-frame [data-handle="e"] { left: 100%; top: 50%; cursor: ew-resize; }
+.typ-image-frame [data-handle="w"] { left: 0; top: 50%; cursor: ew-resize; }
+.typ-image-frame [data-handle="s"] { left: 50%; top: 100%; cursor: ns-resize; }
+.typ-image-frame [data-handle="se"] { left: 100%; top: 100%; cursor: nwse-resize; }
+.typ-image-frame [data-handle="sw"] { left: 0; top: 100%; cursor: nesw-resize; }
+
+.typ-image-size {
+    position: absolute;
+    right: 6px;
+    bottom: 6px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    background: var(--accent);
+    color: var(--bg-page);
+    font: 600 11px/1.4 var(--font-sans, sans-serif);
+}
+
+.typ-image-size:empty {
+    display: none;
 }
 
 /* The code of the block being edited floats under it, moving nothing. */
@@ -4442,34 +4517,6 @@ button.typ-include-result:focus-visible {
     color-scheme: light;
 }
 
-/* Rendered Image Block */
-.typ-image-container {
-    display: flex;
-    justify-content: center;
-    width: 100%;
-    margin: 4px 0;
-}
-
-.typ-image-render {
-    display: block;
-    max-width: 100%;
-    height: auto;
-    border-radius: 2px;
-    background: light-dark(transparent, #fff);
-}
-
-.typ-image-missing {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 12px;
-    border: 1px dashed light-dark(#cbd5e1, #454a52);
-    border-radius: 6px;
-    color: light-dark(#64748b, #98a2b0);
-    font-family: var(--font-sans);
-    font-size: 12px;
-    margin: 4px 0;
-}
 /* ---------- Developer tools drawer ---------- */
 .debug-drawer {
     width: 380px;

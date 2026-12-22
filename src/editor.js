@@ -14,6 +14,7 @@ import { getTinymistLsp } from './tinymist/lsp-transport.js';
 import { createTypstCodeEditor } from './code-editor.js';
 import { clearBreaksIn, layoutParagraphs, newStamp, splitParagraphAt, touchBlock, unjustifyLine } from './paragraph-layout.js';
 import { isPlacedHole, placeBlocks, preparePlaced, syncPlacedMode } from './placed-layout.js';
+import { captionHtml, captionInEdit, placeCaption } from './figure-tools.js';
 import { cutsOf, wordsOf } from './inline-pieces.js';
 import { typographic } from './typography.js';
 import { createZip } from './zip.js';
@@ -1357,6 +1358,9 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   } else {
     this.applyScopeSetRulesToPage(compiled.scope);
     TypstWasmBridge.beginSnippetRenderPass();
+    if (!this._activeInlineCm) this._captionLost = null;
+    this._captionBefore = this._captionEdit;
+    this._captionEdit = null;
     var blocks = this.renderTopLevelBlocks(compiled.astNodes, compiled.scope);
     TypstWasmBridge.endSnippetRenderPass();
     // Page gaps are removed and re-added below; the briefly shorter document
@@ -1372,6 +1376,7 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
     this.cursorEngine.renderSelections(this._activeInlineCm ? [] : this.cursors);
     this.cursorEngine.renderCarets(this._activeInlineCm ? [] : this.cursors);
     this.syncScaleStageHeight();
+    if (this.refreshImageFrame) this.refreshImageFrame();
     if (this.workspaceEl && this.workspaceEl.scrollTop !== keepScrollTop) this.workspaceEl.scrollTop = keepScrollTop;
     if (this._land && !TypstWasmBridge._layoutPending) this._land();
   }
@@ -1597,6 +1602,7 @@ TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
     this.layoutFootnoteAreas();
     this._fitPageHeights();
   }
+  placeCaption(this);
   if (this.workspaceEl && this.workspaceEl.scrollTop !== keepScrollTop) this.workspaceEl.scrollTop = keepScrollTop;
   if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
   this._laidOut = state;
@@ -2054,7 +2060,14 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       var wbIncludeData = n.includePath
         ? ' data-include-file="' + escapeHtml(n.includePath) + '" aria-label="Open included file: ' + escapeHtml(n.includePath) + '" title="Open included file: ' + escapeHtml(n.includePath) + '"'
         : '';
-      if (wbFocused) {
+      var wbCaption = wbHasVisibleSvg && wbFocused && (!cmOnThisBlock || this._captionLost === n.callStart)
+        ? captionInEdit(this, n.callStart, n.end, wbState.svg) : null;
+      // Half-typed code opens the figure's code until the caption is whole again.
+      if (wbFocused && !wbCaption && this._captionBefore && this._captionBefore.blockStart === n.callStart && !this._pointerEditClick) this._captionLost = n.callStart;
+      if (wbCaption) {
+        this._captionEdit = wbCaption;
+        html = captionHtml(this, wbCaption, wbSvgHtml, scope);
+      } else if (wbFocused) {
         var wbPreviewOpen = n.includePath
           ? '<button type="button" class="typ-wasm-live-preview typ-include-result"' + wbIncludeData
           : '<div class="typ-wasm-live-preview"';
@@ -2320,37 +2333,6 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
           (pbFocused
             ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.end), n.callStart, 'chip-inner', scope) + '</span>'
             : '<div class="page-break-divider" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 1) + '">Page Break</div>') +
-        '</div>';
-      continue;
-    }
-
-    if (n.type === 'image-block') {
-      var imgFocused = this.isRangeFocused(n.callStart, n.end, true);
-      var vfsImg = TypstVFS.getFile(n.path, TypstVFS.activeFile);
-      var imgPreviewHtml = '';
-      if (vfsImg && vfsImg.content) {
-        imgPreviewHtml =
-          '<div class="typ-image-container">' +
-            '<img class="typ-image-render" src="' + vfsImg.content + '" alt="' + escapeHtml(n.path) + '" style="width:' + escapeHtml(n.widthCss) + ';" />' +
-          '</div>';
-      } else {
-        var wasmImgSvg = TypstWasmBridge.getSnippetSvg(n.raw, this.rawSource, 'block-typst', this.nextSlotKey('img'), 'image', n.callStart);
-        if (wasmImgSvg && wasmImgSvg.indexOf('<svg') !== -1) {
-          imgPreviewHtml = '<div class="typ-image-container">' + wasmImgSvg + '</div>';
-        } else {
-          imgPreviewHtml =
-            '<div class="typ-image-missing">' +
-              '<svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="1.8" fill="none"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/></svg>' +
-              '<span>' + escapeHtml(n.path || 'image') + ' (' + escapeHtml(n.widthCss) + ')</span>' +
-            '</div>';
-        }
-      }
-      out +=
-        '<div class="vline typ-image-wrap" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
-          (imgFocused
-            ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(n.callStart, n.end), n.callStart, 'chip-inner', scope) + '</span>'
-            : '<span class="typ-container-hover-badge" data-seg-start="' + n.callStart + '" data-seg-end="' + n.end + '" data-seg-kind="pill" data-focus-offset="' + (n.callStart + 6) + '">#image</span>') +
-          imgPreviewHtml +
         '</div>';
       continue;
     }

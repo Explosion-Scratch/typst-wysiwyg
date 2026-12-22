@@ -7,6 +7,7 @@ import { positionToOffset } from './tinymist/client.js';
 import { typstFontUrls, collectFontFamilies, resolveSystemFontUrls } from './fonts.js';
 import { TypstPackageCache } from './package-cache.js';
 import { extractPreambleLines, leadingStatements } from './preamble.js';
+import { figureParts, markCaptions } from './figure-source.js';
 import { citationContext, projectBibliographyCall, projectRoot, templatePreamble } from './doc-context.js';
 import { columnAt, columnWidthPt, pageGeometry, regionKey } from './page-geometry.js';
 import { refHealing } from './ref-healing.js';
@@ -297,7 +298,9 @@ var PAGE_PROBE = ', g: (w: repr(page.width), h: repr(page.height), cols: page.co
 var FIGURE_PROBE = `#let __pbfig(o) = (..a) => {
   let named = a.named()
   let cap = named.at("caption", default: none)
-  if cap != none and not (type(cap) == content and cap.func() == figure.caption) { named.caption = [#cap#metadata((pbo: o))] }
+  if cap != none and not (type(cap) == content and cap.func() == figure.caption) {
+    named.caption = [#context [#metadata((fo: o, part: "text", x: here().position().x.pt()${STYLE_PROBE})) <__pb>]#cap#metadata((pbo: o))]
+  }
   let mark = context {
     let at = here().position()
     [#metadata((fo: o, part: "body", p: at.page, x: at.x.pt(), y: at.y.pt(), scope: named.at("scope", default: figure.scope), placement: repr(named.at("placement", default: figure.placement)))) <__pb>]
@@ -308,9 +311,10 @@ var FIGURE_PROBE = `#let __pbfig(o) = (..a) => {
 #show figure.caption: it => {
   let own = it.body.at("children", default: ()).filter(c => c.func() == metadata and type(c.value) == dictionary and "pbo" in c.value)
   if own.len() > 0 {
+    place(start + top, layout(size => [#metadata((fo: own.first().value.pbo, part: "box", x: here().position().x.pt(), w: size.width.pt())) <__pb>]))
     context {
       let at = here().position()
-      [#metadata((fo: own.first().value.pbo, part: "caption", p: at.page, x: at.x.pt(), y: at.y.pt(), kind: repr(it.kind), n: it.counter.get().first())) <__pb>]
+      [#metadata((fo: own.first().value.pbo, part: "caption", p: at.page, x: at.x.pt(), y: at.y.pt(), kind: repr(it.kind), n: it.counter.get().first(), before: (it.supplement, if it.numbering != none { numbering(it.numbering, ..it.counter.get()) }, it.separator).map(repr))) <__pb>]
     }
   }
   it
@@ -611,6 +615,41 @@ var TypstWasmBridge = {
 
   // Compile the document in the worker. `root` is the file it starts from,
   // which may include the active one. `type` 'pdf' makes a PDF instead.
+  // Finds the errors of a document that was only compiled with its bad
+  // references replaced, once there is time for it.
+  _checkHealing: function(cb) {
+    var self = this;
+    clearTimeout(this._checkTimer);
+    var todo = this._unchecked;
+    if (!todo) return;
+    this._checkTimer = setTimeout(function() {
+      var isStale = function() {
+        return self._unchecked !== todo || TypstVFS.activeFile !== todo.file || self._requestedSource !== todo.source || self._compileInFlight || self._pendingCompileReq;
+      };
+      self._enqueueDoc(async function() {
+        if (isStale()) return;
+        var errors = [];
+        try {
+          errors = (await todo.call(todo.source, '')).diagnostics || [];
+        } catch (err) {
+          errors = Array.isArray(err) ? err : err.diagnostics || [];
+        }
+        if (isStale()) return;
+        self._unchecked = null;
+        var found = normalizeDiagnosticError(errors, todo.source, todo.file);
+        if (refHealing(found) !== self._docHealing) {
+          // Something was put right, or went wrong: once more from the start.
+          self._knownHealing = null;
+          self._scheduleCompileRun(todo.source, self._checkNodes, todo.file, cb, true, 0);
+          return;
+        }
+        self.diagnostics = self._lastCompiledDiags = found;
+        self.updateBadgeStatus(false);
+        if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();
+      });
+    }, 2000);
+  },
+
   _compileInWorker: async function(rawSource, activeFile, root, type) {
     var self = this;
     var delta = this._collectWorkerDelta();
@@ -630,6 +669,18 @@ var TypstWasmBridge = {
         seq: type ? self._compileCount : ++self._compileCount,
       });
     };
+    // The same labels are most likely still wrong: start with what helped the
+    // last time. _checkHealing looks at the document as it is later.
+    var known = type ? null : this._knownHealing;
+    if (known && known.root === root && !(root === activeFile && this._docContext.file === activeFile && this._docContext.suffix)) {
+      try {
+        var quick = await call(rawSource, known.healing);
+        if (quick.svg || quick.result) {
+          this._unchecked = { source: rawSource, file: activeFile, call: call };
+          return Object.assign({}, quick, { healing: known.healing, unchecked: true });
+        }
+      } catch (_) {}
+    }
     if (root !== activeFile) return await this._withRefHealing(rawSource, activeFile, call);
     var last = null;
     try {
@@ -1075,9 +1126,17 @@ var TypstWasmBridge = {
     var mode = kind || 'inline-math';
     var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
     var preamble = this.extractPreambleLines(rawSource, snippetCode, mode, blockStartOffset) + this._textStyleRule(blockStartOffset, rawSource);
-    var template = this._docWorker && typeof blockStartOffset === 'number' ? this._templateSetup(mode, rawSource, blockStartOffset) : null;
+    var template = this._docWorker && typeof blockStartOffset === 'number' ? this._templateSetup(mode, rawSource, blockStartOffset, snippetCode.length) : null;
     var epoch = this._snippetEpoch;
     var cites = citationContext(snippetCode, rawSource, mode === 'inline-typst' || mode === 'inline-math');
+    if (mode === 'block-typst' && typeof blockStartOffset === 'number') {
+      cites = { before: this._figureCounters(rawSource, blockStartOffset, snippetCode.length) + cites.before, after: cites.after };
+    }
+    // Formulas in a caption look like the caption around them.
+    var cap = this.captionStyle;
+    if (cap && mode !== 'block-typst' && blockStartOffset >= cap.start && blockStartOffset <= cap.end) {
+      cites = { before: '#set text(size: ' + cap.text.size + 'pt, fill: ' + cap.text.fill + ', style: "' + cap.text.style + '");' + cites.before, after: cites.after };
+    }
     var cacheKey = activeFile + ':' + mode + ':' + (template ? template.before : preamble) + '\n---\n' + cites.before + snippetCode + cites.after;
     var sKey = epoch + ':' + activeFile + ':' + (slotKey || (mode + ':' + (fnName || 'snippet')));
     var fKey = epoch + ':' + activeFile + ':' + mode + ':' + (fnName || '');
@@ -1140,12 +1199,12 @@ var TypstWasmBridge = {
   // The document's own styles for a snippet: its template runs, and the snippet
   // goes on a page of its own, as wide as the space it has in the document and
   // with the counters where they are at that point. Null without a template.
-  _templateSetup: function(mode, rawSource, offset) {
+  _templateSetup: function(mode, rawSource, offset, length) {
     var preamble = templatePreamble(rawSource, offset);
     if (!preamble) return null;
     var block = mode === 'block-typst' || mode === 'block-math';
     var at = this.toProbe(offset, rawSource);
-    var float = this.floats[at];
+    var float = block ? this.floatOf(rawSource, offset, offset + length) : null;
     // The last anchor up to here.
     var anchors = this.svgAnchorPoints;
     var lo = 0;
@@ -1162,7 +1221,6 @@ var TypstWasmBridge = {
       width = (float && float.scope === 'parent' && float.placement !== 'none' ? geo.textWidth : columnWidthPt(geo)).toFixed(2) + 'pt';
     }
     var counters = '';
-    if (float && float.n > 1) counters += '#counter(figure.where(kind: ' + float.kind + ')).update(' + (float.n - 1) + ')';
     if (mode === 'block-math' && anchor && anchor.eq) counters += '#counter(math.equation).update(' + anchor.eq + ')';
     var margin = mode === 'inline-math' ? '(x: 0.25pt, y: 1pt)' : (block ? '(x: 0pt, y: 2pt)' : '(x: 0pt, y: 1pt)');
     return {
@@ -1170,6 +1228,41 @@ var TypstWasmBridge = {
         'numbering: none, header: none, footer: none, background: none, foreground: none)[' + counters,
       after: '\n]',
     };
+  },
+
+  // Where the block at `offset` floats to: a figure, or what is around one and
+  // floats with it, as `#place(float: true, ..)` and `#[#show ..; #figure(..)]`.
+  floatOf: function(rawSource, offset, end) {
+    var own = this.floats[this.toProbe(offset, rawSource)];
+    if (own || rawSource[offset] !== '#') return own;
+    var code = rawSource.slice(offset, end);
+    var isPlace = /^#place\(/.test(code) && /\bfloat:\s*true\b/.test(code);
+    // Only settings may stand around the figure.
+    if (!isPlace && !/^#\[\s*(?:#(?:set|show)\b[^\n]*\n\s*)*#figure\(/.test(code)) return undefined;
+    var self = this;
+    var inner = figureParts(code).figures.map(function(at) { return self.floats[self.toProbe(offset + at, rawSource)]; }).filter(Boolean);
+    var first = inner[0];
+    if (!first || (!isPlace && (inner.length > 1 || first.placement === 'none'))) return undefined;
+    if (!isPlace) return first;
+    return Object.assign({}, first, {
+      placement: 'auto',
+      scope: /\bscope:\s*"parent"/.test(code.slice(0, figureParts(code).figures[0])) ? 'parent' : 'column',
+      top: Math.min.apply(null, inner.filter(function(f) { return f.p === first.p; }).map(function(f) { return f.top; })),
+    });
+  },
+
+  // Has the figures in a snippet numbered as they are in the document.
+  _figureCounters: function(rawSource, offset, length) {
+    var from = this.toProbe(offset, rawSource);
+    var to = this.toProbe(offset + length, rawSource);
+    var first = {};
+    for (var o in this.floats) {
+      var float = this.floats[o];
+      if (+o >= from && +o < to && float.kind) first[float.kind] = Math.min(first[float.kind] || Infinity, float.n);
+    }
+    return Object.keys(first).filter(function(kind) { return first[kind] > 1; }).map(function(kind) {
+      return '#counter(figure.where(kind: ' + kind + ')).update(' + (first[kind] - 1) + ')';
+    }).join('');
   },
 
   // Compile `before + ... + after`, adding hidden context for whatever the
@@ -1267,10 +1360,15 @@ var TypstWasmBridge = {
           try {
             var svgStr = null;
             if (item.epoch !== self._snippetEpoch) { delete self.pendingSnippets[item.pendingKey]; continue; }
+            var marked = item.mode === 'block-typst' ? markCaptions(item.snippetCode) : item.snippetCode;
             if (item.template) {
               try {
-                svgStr = await self._renderSnippet(item, item.template.before + baselineMarker + item.cites.before + item.snippetCode + item.cites.after, item.template.after);
+                svgStr = await self._renderSnippet(item, item.template.before + baselineMarker + item.cites.before + marked + item.cites.after, item.template.after);
               } catch (_) {}
+            }
+            // Without the marks the second time, so that errors are where they are.
+            if (!svgStr && marked !== item.snippetCode) {
+              try { svgStr = await self._renderSnippet(item, headerPrefix + marked + item.cites.after, ''); } catch (_) {}
             }
             if (!svgStr) svgStr = await self._renderSnippet(item, fullSnippet, '');
             delete self.pendingSnippets[item.pendingKey];
@@ -1326,10 +1424,6 @@ var TypstWasmBridge = {
         }
       });
     }, EditorConfig.timing.snippetBatchMs);
-  },
-
-  getSnippetSvg: function(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset) {
-    return this.getSnippetRenderState(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset).svg;
   },
 
   // Render samples of the paragraph styles as this document would typeset them.
@@ -1678,7 +1772,9 @@ var TypstWasmBridge = {
         }
         nodeStarts.push(n.start);
         probeOffsets.push(n.callStart !== undefined ? n.callStart : n.start);
-        if (n.type === 'typst-wasm-block' && n.fnName === 'figure' && !n.incomplete && rawSource.startsWith('#figure(', n.callStart)) figures.push(n.callStart);
+        if (n.type === 'typst-wasm-block' && !n.incomplete && !n.includePath) {
+          figureParts(rawSource.slice(n.callStart, n.end)).figures.forEach(function(at) { figures.push(n.callStart + at); });
+        }
       }
     };
 
@@ -1690,10 +1786,12 @@ var TypstWasmBridge = {
         return !/^\s*<[a-zA-Z_][\w.:-]*>/.test(rawSource.slice(off, off + 120));
       });
       var inserts = offsets.map(function(off) {
-        return { at: off, code: '#context [#metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt()' +
+        // The empty box makes a heading's marker part of its line: on the baseline.
+        return { at: off, code: (styleKinds.get(off) === 'heading' ? '#box();' : '') + '#context [#metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt()' +
           (styleKinds.has(off) ? STYLE_PROBE : '') + (styleKinds.get(off) === 'heading' ? HEADING_PROBE : '') + PAGE_PROBE + ')) <__pb>]' };
       });
-      figures.forEach(function(at) { inserts.push({ at: at, skip: 7, code: '#__pbfig(' + at + ')', last: true }); });
+      figures.forEach(function(at) { var hash = rawSource[at] === '#' ? '#' : '';
+        inserts.push({ at: at, skip: hash.length + 6, code: hash + '__pbfig(' + at + ')', last: true }); });
       inserts.sort(function(a, b) { return a.at - b.at || (a.last ? 1 : 0) - (b.last ? 1 : 0); });
       var probeTail = '\n\n#context [#metadata((end: true, p: here().page(), x: here().position().x.pt(), y: here().position().y.pt())) <__pb>]';
       var probeParts = figures.length ? [FIGURE_PROBE] : [];
@@ -1809,6 +1907,9 @@ var TypstWasmBridge = {
         // Typst drops the punctuation around a referenced number.
         if (val && val.fo !== undefined) {
           var float = floats[val.fo] || (floats[val.fo] = {});
+          if (val.part === 'text') { float.text = val.s; (float.box || (float.box = {})).start = val.x; continue; }
+          if (val.part === 'box') { Object.assign(float.box || (float.box = {}), { x: val.x, w: val.w }); continue; }
+          if (val.before) float.before = val.before;
           // The caption sits above or below the body.
           float.top = float.top === undefined || val.p < float.p ? val.y : Math.min(float.top, val.y);
           float.p = float.p === undefined ? val.p : Math.min(float.p, val.p);
@@ -2103,6 +2204,8 @@ var TypstWasmBridge = {
             // the full SVG; typing and inline snippets stay responsive.
             var out = await self._compileInWorker(rawSource, activeFile, root);
             self._docHealing = out.healing || '';
+            self._knownHealing = out.healing ? { root: root, healing: out.healing } : null;
+            if (!out.unchecked) self._unchecked = null;
             self._docRoot = root;
             self.lastCompileMs = +out.compileMs.toFixed(1);
             rawDiags = out.diagnostics || [];
@@ -2141,7 +2244,7 @@ var TypstWasmBridge = {
             }
           }
 
-          self.diagnostics = rawDiags
+          self.diagnostics = self._unchecked ? self.diagnostics || [] : rawDiags
             .map(function(d) { return normalizeDiagnosticItem(d, rawSource, activeFile); })
             .filter(Boolean);
           if (self.diagnostics.length === 0) {
@@ -2269,6 +2372,8 @@ var TypstWasmBridge = {
           if (cb) cb(err, null);
         }
         self._layoutSettled();
+        self._checkNodes = astNodes;
+        self._checkHealing(cb);
       });
     }, self._layoutPending ? 0 : Math.max(EditorConfig.timing.fastDiagDebounceMs, Math.min(4000, Math.round((self.lastCompileMs || 0) * 0.5))));
   },

@@ -953,24 +953,8 @@ var TypstBidirectionalTranspiler = {
             continue;
           }
 
-          if (fn === 'image' && fnCall.hasArgs) {
-            var imgPath = (parsedArgs._pos[0] && parsedArgs._pos[0].value) ? parsedArgs._pos[0].value : '';
-            var imgWidth = (parsedArgs.width && parsedArgs.width.css) ? parsedArgs.width.css : EditorConfig.files.defaultImageWidth;
-            if (outline) {
-              outline.push({ kind: 'image', level: 2, title: imgPath || 'image', offset: fnCall.callStart });
-            }
-            nodes.push({
-              type: 'image-block',
-              path: imgPath,
-              widthCss: imgWidth,
-              start: pos,
-              callStart: fnCall.callStart,
-              end: lineEnd,
-              raw: src.slice(fnCall.callStart, lineEnd)
-            });
-            if (intermediateParts) intermediateParts.push(lineRaw);
-            pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-            continue;
+          if (fn === 'image' && fnCall.hasArgs && outline) {
+            outline.push({ kind: 'image', level: 2, title: (parsedArgs._pos[0] && parsedArgs._pos[0].value) || 'image', offset: fnCall.callStart });
           }
 
           if (fn === 'table' && fnCall.hasArgs) {
@@ -1064,10 +1048,14 @@ var TypstBidirectionalTranspiler = {
         var ctrlInlineFollow = /^#(\{|\(|if\b|for\b|while\b)/.test(restAfterHash);
         if (!ctrlInlineFollow && !/^#(text|underline|h|box|strike|highlight|super|sub|smallcaps|strong|emph|overline|link|footnote|comment)\b/.test(trimmedLine) && (!fnCall || (!fnCall.hasBody && !scope.vars[fnCall.fnName] && !scope.fns[fnCall.fnName]))) {
           var exprEnd = this.scanCodeStatementEnd(src, contentPos, rangeEnd);
+          // Settings for a single figure: shown and edited like the figure.
+          var aroundFigure = /^#\[\s*(?:#(?:set|show)\b[^\n]*\n\s*)*#figure\(/.test(src.slice(contentPos, exprEnd));
           nodes.push({
-            type: 'directive',
+            type: aroundFigure ? 'typst-wasm-block' : 'directive',
+            fnName: aroundFigure ? 'figure' : undefined,
             start: pos,
             callStart: contentPos,
+            headerEnd: exprEnd,
             end: exprEnd,
             raw: src.slice(pos, exprEnd)
           });

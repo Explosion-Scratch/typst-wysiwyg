@@ -158,6 +158,50 @@ export function projectRoot(rawSource) {
   return getProject(rawSource).root;
 }
 
+// The file that includes the active one, or null.
+export function parentFile(rawSource) {
+  var chain = getProject(rawSource).chain;
+  return chain.length ? chain[chain.length - 1].file : null;
+}
+
+// The files the document is made of: those whose text is part of it, and the
+// ones they import code from.
+var filesCache = { project: null, files: null };
+export function documentFiles(rawSource) {
+  var project = getProject(rawSource);
+  if (filesCache.project === project) return filesCache.files;
+  var parts = [];
+  var others = [];
+  var visit = function(file, list) {
+    if (project.sources[file] === undefined || parts.indexOf(file) !== -1 || others.indexOf(file) !== -1) return;
+    list.push(file);
+    var text = project.sources[file];
+    includesOf(text, file).forEach(function(inc) { visit(inc.path, list); });
+    Array.from(blankInert(text).matchAll(/\bimport\s*\(?\s*"([^"\n@]+\.typ)"/g)).forEach(function(m) { visit(resolvePath(m[1], file), others); });
+  };
+  visit(project.root, parts);
+  visit(TypstVFS.activeFile, parts);
+  filesCache = { project: project, files: { parts: parts, others: others } };
+  return filesCache.files;
+}
+
+// Whether the document turns `- [ ]` into checkboxes, as the cheq package does.
+export function usesChecklist(rawSource) {
+  var files = documentFiles(rawSource);
+  if (files.checklist === undefined) {
+    files.checklist = files.parts.concat(files.others).some(function(name) {
+      return /@(?:preview|local)\/cheq:/.test(blankInert(getProject(rawSource).sources[name] || ''));
+    });
+  }
+  return files.checklist;
+}
+
+// The `[x]` a list item starts with: its state, or null.
+export function checkState(rawSource, markerEnd) {
+  var m = /^\[([^\[\]\n\\])\] (?=\S)/.exec(rawSource.slice(markerEnd, markerEnd + 6));
+  return m && usesChecklist(rawSource) ? m[1] : null;
+}
+
 // All code in effect at `offset` of the active file, from the top of the
 // document down through the files that include it, when a template styles the
 // document. Null without one. Page settings are left out.

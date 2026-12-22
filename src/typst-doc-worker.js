@@ -183,7 +183,8 @@ async function compileDoc(msg) {
 async function renderOnce(msg) {
   await syncFiles(msg);
   const compiler = await $typst.getCompiler();
-  await compiler.addSource(msg.mainPath, msg.source);
+  if (msg.sources) for (const s of msg.sources) await compiler.addSource(s.path, s.content);
+  else await compiler.addSource(msg.mainPath, msg.source);
   try {
     const compiled = await compiler.compile({ mainFilePath: msg.mainPath, format: 'vector', diagnostics: 'full' });
     let svg = null;
@@ -197,7 +198,8 @@ async function renderOnce(msg) {
     }
     return { svg, diagnostics: (compiled && compiled.diagnostics) || [] };
   } finally {
-    try { await $typst.unmapShadow(msg.mainPath); } catch (_) {}
+    if (msg.after) for (const s of msg.after) await compiler.addSource(s.path, s.content);
+    else try { await $typst.unmapShadow(msg.mainPath); } catch (_) {}
   }
 }
 

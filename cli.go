@@ -54,8 +54,9 @@ func isTypstFile(name string) bool {
 }
 
 // resolveTarget turns the path given on the command line into a workspace
-// folder and, when the path is a file, the document to open inside it.
-func resolveTarget(raw string) (root, file string, err error) {
+// folder and, when the path is a file, the document to open inside it. The
+// folder has to be writable unless readOnly is set.
+func resolveTarget(raw string, readOnly bool) (root, file string, err error) {
 	if raw == "" {
 		raw = "."
 	}
@@ -81,7 +82,7 @@ func resolveTarget(raw string) (root, file string, err error) {
 		file = filepath.Base(canonical)
 		canonical = filepath.Dir(canonical)
 	}
-	root, err = prepareRoot(canonical)
+	root, err = prepareRoot(canonical, readOnly)
 	return root, file, err
 }
 

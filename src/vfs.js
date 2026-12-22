@@ -38,6 +38,7 @@ var TypstVFS = {
   _lastNativeError: null,
   localMode: false,
   localApi: null,
+  readOnly: false, // edits stay in this browser (see draft-api.js)
   rootPath: '',
   _localETags: {},
   _localBaseSources: {},

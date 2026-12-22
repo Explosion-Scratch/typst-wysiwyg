@@ -45,6 +45,8 @@ TypstWYSIWYGEditor.prototype.setRulersVisible = function(visible) {
 TypstWYSIWYGEditor.prototype.scheduleRulerUpdate = function() {
   var self = this;
   cancelAnimationFrame(this._rulerFrame || 0);
+  // Another part of the document is being opened: the page stays as it is.
+  if (this._viewPicture) return;
   this._rulerFrame = requestAnimationFrame(function() { self.updateRulers(); });
 };
 

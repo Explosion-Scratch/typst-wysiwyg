@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -123,6 +125,47 @@ func TestServerFileWritesETagsAndConflicts(t *testing.T) {
 		t.Fatalf("overwrite status = %d", resp.StatusCode)
 	}
 	resp.Body.Close()
+}
+
+func TestReadOnlyServerRefusesChanges(t *testing.T) {
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "main.typ"), []byte("kept"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	workspace, err := NewWorkspace(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	packages, _ := NewPackageCache(t.TempDir())
+	desktop := NewDesktopServer(testAssets(), workspace, packages, "token", "127.0.0.1")
+	desktop.ReadOnly = true
+	server := httptest.NewServer(desktop.Handler())
+	defer server.Close()
+
+	for _, request := range []struct{ method, path, body string }{
+		{http.MethodPut, "/api/file?path=main.typ", "changed"},
+		{http.MethodDelete, "/api/file?path=main.typ", ""},
+		{http.MethodPost, "/api/directory", `{"path":"new"}`},
+		{http.MethodPost, "/api/rename", `{"from":"main.typ","to":"other.typ"}`},
+	} {
+		resp := doRequest(t, request.method, server.URL+request.path, "token", "", []byte(request.body))
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusForbidden {
+			t.Errorf("%s %s = %d", request.method, request.path, resp.StatusCode)
+		}
+	}
+	entries, _ := os.ReadDir(root)
+	data, _ := os.ReadFile(filepath.Join(root, "main.typ"))
+	if len(entries) != 1 || string(data) != "kept" {
+		t.Fatalf("workspace changed: %v, %q", entries, data)
+	}
+
+	resp := doRequest(t, http.MethodGet, server.URL+"/api/workspace", "token", "", nil)
+	var snapshot WorkspaceSnapshot
+	decodeResponse(t, resp, &snapshot)
+	if !snapshot.ReadOnly || len(snapshot.Files) != 1 {
+		t.Fatalf("snapshot = %#v", snapshot)
+	}
 }
 
 func TestServerRejectsBadHostsOriginsAndPackageSpecs(t *testing.T) {

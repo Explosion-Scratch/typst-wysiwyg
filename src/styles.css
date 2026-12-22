@@ -401,6 +401,39 @@ select {
 .doc-title-input:hover { border-color: var(--border); }
 .doc-title-input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
 .doc-name-row.has-title .doc-title-input { display: block; }
+.doc-parent {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px 0 2px 6px;
+    border: 0;
+    border-radius: 5px;
+    background: none;
+    color: var(--text-muted);
+    font: 500 12.5px var(--font-sans);
+    white-space: nowrap;
+    cursor: pointer;
+}
+.doc-parent[hidden] { display: none; }
+.doc-parent:hover { color: var(--accent); }
+.doc-parent svg { width: 12px; height: 12px; }
+
+.read-only-wrap[hidden] { display: none; }
+.read-only-badge {
+    height: 20px;
+    margin-left: 6px;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 999px;
+    background: light-dark(#fbeed3, #3d3119);
+    color: light-dark(#7a5200, #e9c46a);
+    font: 600 11.5px var(--font-sans);
+    white-space: nowrap;
+    cursor: pointer;
+}
+.dropdown-menu.menu-read-only { width: 270px; white-space: normal; }
+.menu-read-only p { margin: 6px 12px 8px; color: var(--text-soft); font-size: 12.5px; line-height: 1.45; }
+.menu-read-only .menu-item:disabled { opacity: 0.5; pointer-events: none; }
 
 .doc-file-wrap { position: relative; display: flex; min-width: 0; }
 button.doc-filename {
@@ -4129,6 +4162,7 @@ body.file-viewer-open .fab-outline {
     position: fixed !important;
     z-index: 3;
     margin: 0;
+    background: var(--bg-canvas);
     pointer-events: none;
 }
 
@@ -4272,6 +4306,11 @@ body.file-viewer-open .fab-outline {
     z-index: 5;
 }
 
+.is-placed .code-group-box.focused > .cm-inline-host {
+    max-height: 50vh;
+    overflow: auto;
+}
+
 /* An error needs more room than the text it stands for. */
 .is-placed .wysiwyg-block:has(> .err-code-box) {
     z-index: 4;
@@ -4302,6 +4341,7 @@ body.file-viewer-open .fab-outline {
 }
 
 .is-placed .wysiwyg-block > :is(.list-bullet, .list-enum) {
+    margin-left: 0 !important;
     padding-left: var(--placed-indent, 1.35em);
 }
 
@@ -4309,6 +4349,74 @@ body.file-viewer-open .fab-outline {
     left: 0;
     width: calc(var(--placed-indent, 1.35em) - 0.5em);
     text-align: right;
+}
+
+.is-placed .list-marker-gutter[data-mark] {
+    width: auto !important;
+    color: transparent;
+}
+
+.is-placed .list-marker-gutter[data-mark]::before {
+    content: attr(data-mark);
+    position: absolute;
+    left: 0;
+    font-weight: 400;
+    white-space: pre;
+    color: light-dark(#000, #e8e8e8);
+}
+
+.typ-check {
+    display: inline-block;
+    position: relative;
+    box-sizing: border-box;
+    width: 0.85em;
+    height: 0.85em;
+    border: 0.05em solid currentColor;
+    border-radius: 0.2em;
+    vertical-align: -0.1em;
+    font-weight: 400;
+    line-height: 0.75em;
+    text-align: center;
+    color: light-dark(#616161, #a5a5a5);
+    cursor: pointer;
+}
+
+.typ-check:hover {
+    box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 25%, transparent);
+}
+
+.typ-check:is([data-check="x"], [data-check="-"]) {
+    background: currentColor;
+}
+
+.typ-check[data-check="/"] {
+    background: linear-gradient(90deg, currentColor 50%, transparent 50%);
+}
+
+.typ-check:is([data-check="x"], [data-check="-"])::after {
+    content: "";
+    position: absolute;
+    left: 0.26em;
+    top: 0.08em;
+    width: 0.16em;
+    height: 0.36em;
+    border: solid var(--bg-page);
+    border-width: 0 0.1em 0.1em 0;
+    transform: rotate(45deg);
+}
+
+.typ-check[data-check="-"]::after {
+    left: 0.12em;
+    top: 0.3em;
+    width: 0.5em;
+    height: 0;
+    border-width: 0 0 0.12em;
+    transform: none;
+}
+
+/* The box starts where the marker column does. */
+.is-placed .list-marker-gutter:has(.typ-check) {
+    width: auto !important;
 }
 
 .typ-aside {
@@ -4367,6 +4475,109 @@ body.file-viewer-open .fab-outline {
 
 .is-placed .is-hole {
     visibility: hidden;
+}
+
+.is-placed .is-tagged {
+    display: none;
+}
+
+/* Which file a part of the pages comes from (file-areas.js). */
+.file-areas {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+}
+
+.file-veil {
+    position: absolute;
+    background: var(--bg-page);
+    opacity: 0.55;
+}
+
+.file-area {
+    position: absolute;
+    width: 2px;
+    border-radius: 1px;
+    background: var(--border);
+}
+
+.file-area.is-own {
+    background: var(--accent);
+}
+
+.file-area > button {
+    position: absolute;
+    top: 0;
+    right: 3px;
+    max-height: max(100%, 40px);
+    padding: 5px 1px;
+    border: 0;
+    border-radius: 4px;
+    overflow: hidden;
+    background: none;
+    color: var(--text-muted);
+    font: 500 9.5px/12px var(--font-sans);
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    writing-mode: vertical-rl;
+    cursor: pointer;
+    pointer-events: auto;
+}
+
+.file-area:not(.is-right) > button {
+    transform: rotate(180deg);
+}
+
+.file-area.is-right > button {
+    right: auto;
+    left: 3px;
+}
+
+.file-area > button:hover {
+    background: var(--pill-bg);
+    color: var(--accent);
+}
+
+.file-area.is-own > button {
+    color: var(--accent);
+    font-weight: 600;
+    cursor: default;
+}
+
+.typ-field-code {
+    position: absolute;
+    z-index: 5;
+    padding: 2px 5px;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-page);
+    color: var(--text-muted);
+    font: 600 10px/14px var(--font-mono);
+    cursor: pointer;
+}
+
+.typ-field-code:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+}
+
+/* The text of a template, edited where it is drawn (field-editor.js). */
+.has-field .caret-layer {
+    display: none;
+}
+
+.typ-field-edit {
+    position: absolute;
+    z-index: 5;
+    box-sizing: border-box;
+    background: var(--bg-page);
+    outline: 1.5px solid var(--accent);
+    outline-offset: 3px;
+    border-radius: 1px;
+    box-shadow: 0 0 0 3px var(--bg-page);
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    cursor: text;
 }
 
 .is-placed .auto-page-break-divider {
@@ -4688,6 +4899,17 @@ button.typ-include-result:focus-visible {
     margin: 0 1px;
     user-select: none;
     pointer-events: none;
+}
+
+/* Placed text is as wide as Typst sets it: the mark takes no room. */
+.is-placed .t-softbreak::before {
+    position: absolute;
+    margin: 0;
+    font-size: 0.5em;
+}
+
+.is-placed .wysiwyg-block:not(.has-caret) .t-softbreak::before {
+    content: none;
 }
 
 .t-hardbreak {
@@ -5545,6 +5767,28 @@ body.ruler-dragging-y * {
     background: var(--accent-soft-strong);
     color: var(--accent-text);
     font-weight: 600;
+}
+
+.history-modes button:disabled:hover {
+    background: transparent;
+}
+
+/* Its room is always kept, so the bar does not move when it goes. */
+.history-spinner {
+    display: inline-block;
+    width: 11px;
+    height: 11px;
+    margin-left: 7px;
+    border: 1.5px solid var(--border-subtle);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    vertical-align: -1px;
+    visibility: hidden;
+}
+
+.is-preparing .history-spinner {
+    visibility: visible;
+    animation: wasmSpin 0.8s linear infinite;
 }
 
 .history-file {

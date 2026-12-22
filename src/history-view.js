@@ -15,6 +15,7 @@ import { semanticRanges } from './highlight.js';
 import { CHANGE_COLOR, renderDiff } from './typst-diff.js';
 import { themeSvgColors } from './theme.js';
 import { icon } from './icons.js';
+import { documentFiles, projectRoot } from './doc-context.js';
 
 var MINUTE = 60 * 1000;
 var HOUR = 60 * MINUTE;
@@ -85,14 +86,15 @@ export function initHistoryView(editor) {
   var rows = [];            // { i, base, group, isGroup, el, center }
   var selected = -1;        // position in `rows`
   var markerY = 0;          // --marker-y in styles.css
-  var mode = 'document';
+  var mode = 'source';
   var edits = [];
   var editAt = -1;
   var shownKey = '';
   var shown = null;         // { mode, source } of the version on screen
   var places = {};          // scroll position of each mode
   var loadSeq = 0;
-  var rendered = new Map();
+  var rendered = new Map(); // pages of each compared pair, null when it cannot be rendered
+  var preparing = '';       // the pair being rendered in the background
   var stats = new Map();
   var timers = {};
 
@@ -116,8 +118,8 @@ export function initHistoryView(editor) {
         '<div class="history-bar">' +
           '<button type="button" class="tb-btn" data-action="print" data-tooltip="Print this version" aria-label="Print this version">' + icon('printer') + '</button>' +
           '<div class="history-modes" role="group" aria-label="Show changes in">' +
-            '<button type="button" data-history-mode="document">Document</button>' +
             '<button type="button" data-history-mode="source">Source</button>' +
+            '<button type="button" data-history-mode="document"><span>Document</span><span class="history-spinner" aria-hidden="true"></span></button>' +
           '</div>' +
           '<select class="tb-select history-file" aria-label="File"></select>' +
           '<span class="history-count" role="status"></span>' +
@@ -138,6 +140,7 @@ export function initHistoryView(editor) {
     el.title = dlg.querySelector('.history-title');
     el.restore = dlg.querySelector('.history-restore');
     el.file = dlg.querySelector('.history-file');
+    el.documentTab = dlg.querySelector('[data-history-mode="document"]');
     el.count = dlg.querySelector('.history-count');
     el.stage = dlg.querySelector('.history-stage');
     el.timeline = dlg.querySelector('.history-timeline');
@@ -182,7 +185,6 @@ export function initHistoryView(editor) {
     dlg.showModal();
     window.addEventListener('keydown', guardShortcuts, true);
     window.addEventListener('paste', stopEvent, true);
-    setMode(mode);
     var active = TypstVFS.normalizePath(TypstVFS.activeFile);
     el.file.innerHTML = Object.keys(TypstVFS.files).filter(function(name) {
       var entry = TypstVFS.files[name];
@@ -214,7 +216,9 @@ export function initHistoryView(editor) {
     shownKey = '';
     shown = null;
     places = {};
-    clearTimeout(timers.spinner);
+    preparing = '';
+    mode = 'source';
+    markMode();
     el.stage.classList.remove('is-loading');
     el.stage.innerHTML = '';
     if (versions.length) renderRows({ i: 0, isGroup: true });
@@ -236,6 +240,7 @@ export function initHistoryView(editor) {
     rows = [];
     edits = [];
     shown = null;
+    preparing = '';
     rendered.clear();
     if (editor.viewMode === 'wysiwyg') editor.hiddenInput.focus({ preventScroll: true });
   }
@@ -437,10 +442,24 @@ export function initHistoryView(editor) {
 
   function setMode(next) {
     mode = next;
-    dlg.querySelectorAll('[data-history-mode]').forEach(function(b) {
-      b.setAttribute('aria-pressed', String(b.dataset.historyMode === next));
-    });
+    markMode();
     if (rows.length) load();
+  }
+
+  function markMode() {
+    dlg.querySelectorAll('[data-history-mode]').forEach(function(b) {
+      b.setAttribute('aria-pressed', String(b.dataset.historyMode === mode));
+    });
+  }
+
+  // The tab opens once the pages of the selected version are there.
+  function markDocumentTab(pair) {
+    var done = rendered.has(pair);
+    var failed = done && !rendered.get(pair);
+    el.documentTab.classList.toggle('is-preparing', !done);
+    el.documentTab.setAttribute('aria-busy', String(!done));
+    el.documentTab.disabled = mode !== 'document' && (!done || failed);
+    el.documentTab.title = failed ? 'This version could not be rendered' : done ? '' : 'Rendering this version…';
   }
 
   async function load() {
@@ -449,43 +468,57 @@ export function initHistoryView(editor) {
     if (!row || !isOpen()) return;
     var version = versions[row.i];
     var base = versions[row.base] || version;
-    var key = mode + ':' + row.base + '>' + row.i;
-    if (key === shownKey) return;
+    var pair = row.base + '>' + row.i;
+    var key = mode + ':' + pair;
     var seq = ++loadSeq;
-
-    if (mode === 'source') {
-      var colors = await Promise.all([sourceColors(base.source), sourceColors(version.source)]);
-      if (seq !== loadSeq) return;
-      return show(key, sourceDiffHtml(base.source, version.source, colors[0], colors[1]), version.source);
-    }
-
-    if (!rendered.has(key)) {
-      clearTimeout(timers.spinner);
-      timers.spinner = setTimeout(function() {
-        if (!el.stage.firstChild) el.stage.innerHTML = '<div class="history-message">Preparing this version…</div>';
+    markDocumentTab(pair);
+    if (key !== shownKey) {
+      if (mode === 'source') {
+        var colors = await Promise.all([sourceColors(base.source), sourceColors(version.source)]);
+        if (seq !== loadSeq) return;
+        show(key, sourceDiffHtml(base.source, version.source, colors[0], colors[1]), version.source);
+      } else if (rendered.has(pair)) {
+        showDocument(key, rendered.get(pair), version.source);
+      } else {
         el.stage.classList.add('is-loading');
-      }, 200);
-      var pages = null;
-      try {
-        var result = await renderDiff(base.source, version.source, function(source) {
-          if (seq !== loadSeq) throw STALE;
-          return TypstWasmBridge.renderStandalone(source, file);
-        });
-        pages = result && result.pages;
-      } catch (err) {
-        if (err !== STALE) console.warn('Could not render the version diff:', err);
       }
-      if (seq !== loadSeq) return;
-      if (!pages) {
-        return show(key, '<div class="history-message">This version could not be rendered. ' +
-          '<button type="button" class="side-btn" data-history-mode="source">Show source changes</button></div>');
-      }
-      if (rendered.size >= MAX_CACHED) rendered.delete(rendered.keys().next().value);
-      rendered.set(key, pages);
     }
-    show(key, '<div class="history-pages">' + rendered.get(key).map(function(svg) {
+    if (!rendered.has(pair)) prepareDocument(pair, base.source, version.source);
+  }
+
+  // Render the version with its changes marked, out of sight.
+  async function prepareDocument(pair, before, after) {
+    if (preparing === pair) return;
+    preparing = pair;
+    var path = file;
+    var parts = documentFiles(editor.rawSource).parts;
+    var root = parts.indexOf(path) !== -1 ? projectRoot(editor.rawSource) : path;
+    var pages = null;
+    try {
+      var result = await renderDiff(before, after, function(source) {
+        if (preparing !== pair || path !== file) throw STALE;
+        return TypstWasmBridge.renderStandalone(source, path, root);
+      });
+      pages = result && result.pages;
+    } catch (err) {
+      if (err === STALE) return;
+      console.warn('Could not render the version diff:', err);
+    }
+    if (preparing !== pair || path !== file) return;
+    preparing = '';
+    if (rendered.size >= MAX_CACHED) rendered.delete(rendered.keys().next().value);
+    rendered.set(pair, pages);
+    load();
+  }
+
+  function showDocument(key, pages, source) {
+    if (!pages) {
+      return show(key, '<div class="history-message">This version could not be rendered. ' +
+        '<button type="button" class="side-btn" data-history-mode="source">Show source changes</button></div>');
+    }
+    show(key, '<div class="history-pages">' + pages.map(function(svg) {
       return '<div class="svg-page-card">' + themeSvgColors(svg) + '</div>';
-    }).join('') + '</div>', version.source);
+    }).join('') + '</div>', source);
   }
 
   // Coloured by Typst's own parser, like the source editor.
@@ -525,7 +558,6 @@ export function initHistoryView(editor) {
 
   // `source` is the version shown; without it, `html` is only a message.
   function show(key, html, source) {
-    clearTimeout(timers.spinner);
     if (shown) places[shown.mode] = readPlace();
     el.stage.classList.remove('is-loading');
     el.stage.innerHTML = html;

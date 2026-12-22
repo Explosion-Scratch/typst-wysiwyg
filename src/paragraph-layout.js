@@ -1,5 +1,6 @@
 import { buildItems, breakParagraph, layoutLines, defaultBuildOptions, defaultBreakOptions, ItemType } from 'justif/core';
 import { hyphenateEnUS } from 'justif/hyphenate/en-us';
+import { lettersOf } from './page-text.js';
 import { themeCssColors } from './theme.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 
@@ -204,9 +205,87 @@ function breakSegment(leaves, runs, width, indent, hyphenate, wanted) {
   });
 }
 
-function planLine(line, hyphenate, wanted) {
+// The same as breakSegment, for lines that are known: `shown` is the text of
+// each as Typst set it. Null when they cannot all be told apart in the leaves.
+function linesAsShown(content, shown) {
+  // The words of a citation can be cut as well.
+  var leaves = content.map(function(leaf) {
+    var isWord = leaf.atomic && leaf.el.classList.contains('typ-cite-word') && leaf.el.childNodes.length === 1 && leaf.el.firstChild.nodeType === 3;
+    return isWord ? { el: leaf.el, text: leaf.el.textContent, run: 0, cite: true } : leaf;
+  });
+  var text = '';
+  var from = [];
+  leaves.forEach(function(leaf, l) {
+    if (leaf.edge) return;
+    var letters = lettersOf(leaf.atomic ? leaf.el.textContent : leaf.text);
+    letters.at.forEach(function(char) { from.push({ leaf: l, char: char }); });
+    text += letters.text;
+  });
+  var lines = [{ start: { leaf: 0, char: 0 }, spacing: 0, hyphenated: false }];
+  var at = 0;
+  // The character before a position, and where it is.
+  var before = function(pos) {
+    if (pos.char > 0) return leaves[pos.leaf].atomic ? null : { leaf: pos.leaf, char: pos.char - 1, ch: leaves[pos.leaf].text[pos.char - 1] };
+    for (var l = pos.leaf - 1; l >= 0; l--) {
+      if (leaves[l].edge) continue;
+      if (leaves[l].atomic) return { leaf: l, char: 0, ch: leaves[l].el.textContent.slice(-1), atomic: true };
+      if (leaves[l].text) return { leaf: l, char: leaves[l].text.length - 1, ch: leaves[l].text.slice(-1) };
+    }
+    return null;
+  };
+  for (var n = 1; n < shown.length; n++) {
+    var length = lettersOf(shown[n - 1]).text.length;
+    var letters = lettersOf(shown[n]);
+    var start = letters.text;
+    // An equation has letters there, but none here: the line may only be
+    // known by what follows it.
+    var found = -1;
+    var skipped = 0;
+    [0, 1, 2, 3, 4, 6].forEach(function(skip) {
+      [12, 8, 5].forEach(function(size) {
+        if (found !== -1 || start.length - skip < Math.min(size, 5)) return;
+        found = text.lastIndexOf(start.slice(skip, skip + size), at + length + 3);
+        if (found <= Math.max(at, at + length - 45)) found = -1;
+        skipped = skip;
+      });
+    });
+    if (found === -1 && n === shown.length - 1 && start && text.endsWith(start)) { found = text.length - start.length; skipped = 0; }
+    if (found === -1) return null;
+    var ahead = shown[n].slice(0, letters.at[skipped]).split(/\s+/).filter(Boolean);
+    var wordsAhead = /\s$/.test(shown[n].slice(0, letters.at[skipped])) ? ahead.length : Math.max(0, ahead.length - 1);
+    at = found;
+    var pos = { leaf: from[at].leaf, char: from[at].char };
+    var ends = shown[n - 1].replace(/\s+$/, '').slice(-1);
+    var prev = before(pos);
+    var hyphenated = false;
+    if (prev && /[\p{L}\p{N}]/u.test(prev.ch) && /[-\u00ad]/.test(ends)) hyphenated = true;
+    else {
+      while (prev && !/\s/.test(prev.ch) && prev.ch !== ends) { pos = { leaf: prev.leaf, char: prev.char }; prev = before(pos); }
+      // Words of the line in front of the one that was found.
+      for (; wordsAhead > 0 && prev; wordsAhead--) {
+        while (prev && /\s/.test(prev.ch)) prev = before({ leaf: prev.leaf, char: prev.char });
+        while (prev && !/\s/.test(prev.ch)) { pos = { leaf: prev.leaf, char: prev.char }; prev = before(pos); }
+      }
+      if (!prev) return null;
+    }
+    if (leaves[pos.leaf].atomic && pos.char > 0) return null;
+    lines[n - 1].hyphenated = hyphenated;
+    lines.push({ start: pos, spacing: 0, hyphenated: false });
+  }
+  var verbatim = lines.every(function(l) {
+    var leaf = leaves[l.start.leaf];
+    return !l.start.char || leaf.cite || Number(leaf.el.getAttribute('data-seg-end')) - Number(leaf.el.getAttribute('data-seg-start')) === leaf.text.length;
+  });
+  return verbatim ? { leaves: leaves, lines: lines } : null;
+}
+
+function planLine(line, hyphenate, wanted, shown) {
   var content = readLine(line);
   if (!content) return null;
+  if (shown && content.segments.length === 1) {
+    var known = linesAsShown(content.segments[0], shown);
+    if (known) return Object.assign([known], { asShown: true });
+  }
   var plan = [];
   for (var s = 0; s < content.segments.length; s++) {
     var leaves = content.segments[s];
@@ -283,7 +362,7 @@ function justifyLine(line, plan) {
       var leaf = leaves[at.leaf];
       var el = leaf.el;
       if (at.char > 0) {
-        var offset = Number(leaf.el.getAttribute('data-seg-start')) + at.char;
+        var offset = Math.min(Number(leaf.el.getAttribute('data-seg-end')), Number(leaf.el.getAttribute('data-seg-start')) + at.char);
         var text = leaf.el.firstChild.nodeValue;
         el = leaf.el.cloneNode(false);
         el.textContent = text.slice(at.char);
@@ -362,7 +441,7 @@ function measureOverflow(line) {
     var over = right === null ? 0 : (right - limit) / k;
     if (over <= 0.5 && !(row.full && spaces && over < -0.5)) return;
     var spacing = spaces ? row.spacing - over / spaces : -Infinity;
-    fixes.push({ row: row, spacing: spacing, fits: spacing >= tightest });
+    fixes.push({ row: row, over: over, spacing: spacing, fits: spacing >= tightest });
   });
   return fixes;
 }
@@ -432,6 +511,10 @@ export function inkOf(repr) {
   return themeCssColors('rgb(' + [v, v, v].join(', ') + ')');
 }
 
+export function weightOf(style) {
+  return String(style.weight === 'bold' ? 700 : style.weight === 'regular' ? 400 : style.weight || 400);
+}
+
 // What a template does to a heading.
 function placedHeading(style, line) {
   var printed = style.heading || {};
@@ -442,8 +525,9 @@ function placedHeading(style, line) {
     'line-height': (style.cap + style.lead).toFixed(3) + 'pt',
     'text-transform': printed.upper ? 'uppercase' : '',
     'color': inkOf(style.fill || ''),
-    '--heading-weight': String(style.weight === 'bold' ? 700 : style.weight === 'regular' ? 400 : style.weight || 700),
+    '--heading-weight': weightOf(style),
     'font-style': style.style === 'italic' ? 'italic' : '',
+    'letter-spacing': style.track ? style.track + 'pt' : '',
   };
 }
 
@@ -479,16 +563,22 @@ export function layoutParagraphs(editor) {
       if (s) {
         var aligned = /center|right|end/.exec(s.align);
         var isPar = line.classList.contains('par-line');
-        setStyles(block, {
+        setStyles(block, Object.assign(editor._placed ? {
+          'font-weight': weightOf(s) === '400' ? '' : weightOf(s),
+          'font-style': s.style === 'italic' ? 'italic' : '',
+          'letter-spacing': s.track ? s.track + 'pt' : '',
+          'color': inkOf(s.fill || ''),
+        } : {}, {
           'font-size': s.size + 'pt',
           'font-family': fontStack(s.font),
           'line-height': (s.cap + s.lead).toFixed(3) + 'pt',
           '--par-spacing': Math.max(0, s.space - s.lead).toFixed(3) + 'pt',
           '--par-indent': isPar ? indentPt(s, Boolean(previous && previous.classList.contains('par-line'))).toFixed(3) + 'pt' : '',
           'text-align': aligned ? aligned[0] : (s.justify ? 'justify' : 'left'),
-        });
-        if (editor._placed && s.fill) block.style.color = inkOf(s.fill);
-        if (s.justify && !aligned) justify.push({ block: block, line: line, hyphenate: s.lang === 'en' && s.hyphenate !== 'false' });
+        }));
+        // Ragged lines are only set when it is known where Typst ends them.
+        var known = block._shownLines && block._shownLines.key === block._relKey;
+        if (!aligned && (s.justify || known)) justify.push({ block: block, line: line, ragged: !s.justify, hyphenate: s.lang === 'en' && s.hyphenate !== 'false' });
         else if (line._justified) { clearBreaksIn(block); unjustifyLine(line); block._layoutStamp = nextStamp++; touchBlock(block); }
       }
     }
@@ -500,13 +590,17 @@ export function layoutParagraphs(editor) {
   var todo = justify.filter(function(job) {
     var want = job.block._wantLines;
     job.wanted = want && want.key === job.block._relKey ? want.lines : 0;
-    job.key = job.wanted + '|' + (job.block._colW || width) + '|' + job.hyphenate + '|' + job.block._styleKey + '|' + job.block._relKey;
+    var shown = job.block._shownLines;
+    job.shown = shown && shown.key === job.block._relKey && !shown.bad ? shown.lines : null;
+    job.key = (job.shown ? job.shown.join('\n') : job.wanted) + '|' + (job.block._colW || width) + '|' + job.hyphenate + '|' + job.block._styleKey + '|' + job.block._relKey;
     return job.block._justKey !== job.key;
   });
   todo.forEach(function(job) { clearBreaksIn(job.block); unjustifyLine(job.line); });
   todo.forEach(function(job) {
     try {
-      job.plan = planLine(job.line, job.hyphenate, job.wanted);
+      job.plan = planLine(job.line, job.hyphenate, job.wanted, job.shown);
+      if (job.ragged && job.plan && !job.plan.asShown) job.plan = null;
+      job.block._asShown = Boolean(job.plan && job.plan.asShown);
     } catch (err) {
       console.warn('Paragraph could not be justified:', err);
     }
@@ -520,7 +614,25 @@ export function layoutParagraphs(editor) {
   // The same again for corrections: all reads, then all writes.
   var set = todo.filter(function(job) { return job.plan; });
   set.forEach(function(job) { job.fixes = measureOverflow(job.line); });
-  set.forEach(function(job) { if (job.fixes.length) tightenRows(job.line, job.fixes); });
+  set.forEach(function(job) {
+    if (job.ragged && job.fixes.some(function(fix) { return fix.over > 40; })) {
+      job.block._shownLines.bad = true;
+      job.block._asShown = false;
+      return unjustifyLine(job.line);
+    }
+    if (job.ragged) job.fixes = job.fixes.filter(function(fix) { return fix.fits && fix.spacing < 0; });
+    else if (job.plan.asShown && job.fixes.some(function(fix) { return !fix.fits; })) {
+      // Not the lines after all: break them here.
+      job.block._shownLines.bad = true;
+      job.block._asShown = false;
+      unjustifyLine(job.line);
+      var plan = planLine(job.line, job.hyphenate, job.wanted);
+      if (!plan) return;
+      justifyLine(job.line, plan);
+      job.fixes = measureOverflow(job.line);
+    }
+    if (job.fixes.length) tightenRows(job.line, job.fixes);
+  });
 }
 
 // Fonts that arrive late change every measured width.

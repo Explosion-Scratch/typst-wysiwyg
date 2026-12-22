@@ -22,10 +22,18 @@
                 <div class="doc-block">
                     <div class="doc-name-row">
                         <input class="doc-title-input" id="docTitleInput" type="text" placeholder="Document title" aria-label="Document title" autocomplete="off" spellcheck="false" />
+                        <button class="doc-parent" id="docParentFile" hidden data-tooltip="Back to the whole document"></button>
                         <div class="menu-wrap doc-file-wrap">
                             <button class="doc-filename" id="activeFileNameLabel" data-menu-toggle="menuDocFiles" aria-haspopup="menu" data-tooltip="Switch file">main.typ</button>
                             <button class="doc-file-chevron" id="docFileChevron" data-menu-toggle="menuDocFiles" aria-haspopup="menu" data-tooltip="Switch file" aria-label="Switch file"><i data-icon="caretDown"></i></button>
                             <div class="dropdown-menu menu-doc-files" id="menuDocFiles" role="menu"></div>
+                        </div>
+                        <div class="menu-wrap read-only-wrap" id="readOnlyWrap" hidden>
+                            <button class="read-only-badge" id="btnReadOnly" data-menu-toggle="menuReadOnly" aria-haspopup="menu">Read-only</button>
+                            <div class="dropdown-menu menu-read-only" id="menuReadOnly" role="menu">
+                                <p>The files in this folder are not changed. Your edits are kept in this browser. <span id="readOnlyEdited"></span></p>
+                                <button class="menu-item" id="btnDiscardDrafts" role="menuitem"><span class="menu-label">Discard edits and reload</span></button>
+                            </div>
                         </div>
                     </div>
                     <nav class="menubar" role="menubar" aria-label="Main menu">

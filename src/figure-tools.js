@@ -4,7 +4,7 @@
 
 import { figureParts, imageSizeEdits, markColor, scaledSize } from './figure-source.js';
 import { baselineIn } from './placed-layout.js';
-import { fontStack, inkOf, touchBlock } from './paragraph-layout.js';
+import { fontStack, inkOf, touchBlock, weightOf } from './paragraph-layout.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 
@@ -114,7 +114,7 @@ export function placeCaption(editor) {
     width: width.toFixed(2) + 'px',
     fontFamily: fontStack(style.font),
     fontSize: (style.size * pt).toFixed(3) + 'px',
-    fontWeight: style.weight === 'bold' ? '700' : style.weight === 'regular' ? '400' : String(style.weight),
+    fontWeight: weightOf(style),
     fontStyle: style.style === 'italic' ? 'italic' : 'normal',
     lineHeight: (height * pt).toFixed(3) + 'px',
     color: inkOf(style.fill || ''),

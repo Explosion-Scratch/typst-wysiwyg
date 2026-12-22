@@ -29,6 +29,10 @@ type DesktopServer struct {
 	bindHost   string
 	fileServer http.Handler
 	fonts      *SystemFonts
+
+	// ReadOnly refuses every request that would change the workspace. The
+	// editor then keeps edits in the browser.
+	ReadOnly bool
 }
 
 func NewDesktopServer(assets fs.FS, workspace *Workspace, packages *PackageCache, token, bindHost string) *DesktopServer {
@@ -127,12 +131,18 @@ func (s *DesktopServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *DesktopServer) handleAPI(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly && changesWorkspace(r) {
+		writeError(w, http.StatusForbidden, "read_only", "This workspace is open read-only.")
+		return
+	}
 	switch {
 	case r.URL.Path == "/api/workspace":
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
-		writeJSON(w, http.StatusOK, s.workspace.Snapshot())
+		snapshot := s.workspace.Snapshot()
+		snapshot.ReadOnly = s.ReadOnly
+		writeJSON(w, http.StatusOK, snapshot)
 	case r.URL.Path == "/api/file":
 		s.handleFile(w, r)
 	case r.URL.Path == "/api/directory":
@@ -162,6 +172,16 @@ func (s *DesktopServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "API route not found.")
 	}
+}
+
+func changesWorkspace(r *http.Request) bool {
+	switch r.URL.Path {
+	case "/api/file":
+		return r.Method != http.MethodGet && r.Method != http.MethodHead
+	case "/api/directory", "/api/rename":
+		return true
+	}
+	return false
 }
 
 func (s *DesktopServer) handleFile(w http.ResponseWriter, r *http.Request) {

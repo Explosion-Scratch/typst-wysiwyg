@@ -13,7 +13,8 @@
 // definitions back in a local scope.
 //
 // Anything that still fails to compile falls back, piece by piece: word-level
-// changes, then the whole segment, then its source as text (see renderDiff).
+// changes, the whole segment, the new version below its changed lines of
+// source, and last its source as text (see renderDiff).
 import { diffHunks } from './text-diff.js';
 
 // Colours that identify changes in the compiled SVG; not used elsewhere.
@@ -581,7 +582,8 @@ function statementNote(a, b) {
 }
 
 // Pieces of merged source: { text, id, changed, kind }. levelOf(id) picks the
-// treatment: 0 finest, 1 whole segments, 2 source shown as text.
+// treatment: 0 finest, 1 whole segments, 2 the new version as it is with the
+// changed lines of its source above it, 3 source shown as text.
 function mergeSegments(oldSrc, newSrc, ctx, levelOf) {
   var oldSegs = splitSegments(oldSrc);
   var newSegs = splitSegments(newSrc);
@@ -621,6 +623,10 @@ function mergeSegments(oldSrc, newSrc, ctx, levelOf) {
     }
 
     flushNotes();
+    if (level === 2 && changed && b) {
+      push('\n\n', codeNote(statementNote(a, b)) + '\n\n', -1, true, 'note');
+      return push(b.gap, b.text, id, true, b.kind);
+    }
     if (level >= 2) {
       if (a) push('\n\n', codeNote([['-', a.text]]) + '\n\n', id, true, 'raw');
       if (b) push('\n\n', codeNote([[changed ? '+' : ' ', b.text]]) + '\n\n', id, true, 'raw');
@@ -661,14 +667,14 @@ export async function renderDiff(oldSrc, newSrc, compile) {
   var levelOf = function(id) { return Math.max(base, levels.get(id) || 0); };
   for (var attempt = 0; attempt < 10; attempt++) {
     // The last attempt shows both versions as source text, which always works.
-    if (attempt === 9) base = 2;
+    if (attempt === 9) base = 3;
     var doc = buildMergedDocument(oldSrc, newSrc, levelOf);
     var out = await compile(doc.source);
     if (out.svg) return out;
-    if (base === 2) return null;
+    if (base === 3) return null;
 
     var hit = doc.pieces.filter(function(p) {
-      return p.id >= 0 && levelOf(p.id) < 2 && out.errors.some(function(e) { return e.offset >= p.start && e.offset < p.end; });
+      return p.id >= 0 && levelOf(p.id) < 3 && out.errors.some(function(e) { return e.offset >= p.start && e.offset < p.end; });
     });
     var changedHits = hit.filter(function(p) { return p.changed; });
     if (changedHits.length) {
@@ -678,10 +684,11 @@ export async function renderDiff(oldSrc, newSrc, compile) {
     // Unchanged content that is broken in this version, else an error with no
     // usable position: show every change as source.
     var suspects = hit.length ? hit : doc.pieces.filter(function(p) {
-      return p.changed && p.id >= 0 && p.kind !== 'stmt' && levelOf(p.id) < 2;
+      return p.changed && p.id >= 0 && p.kind !== 'stmt' && levelOf(p.id) < 3;
     });
-    if (!suspects.length) base = 2;
-    suspects.forEach(function(p) { levels.set(p.id, 2); });
+    if (!suspects.length) base = 3;
+    // Both versions of a segment have the same id.
+    new Map(suspects.map(function(p) { return [p.id, p]; })).forEach(function(p, id) { levels.set(id, p.changed && levelOf(id) < 2 ? 2 : 3); });
   }
   return null;
 }

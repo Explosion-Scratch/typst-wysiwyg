@@ -1,5 +1,5 @@
 import { referenceAt, referenceCardHtml } from './references.js';
-import { isBibliographyKey, outlineContext } from './doc-context.js';
+import { checkState, isBibliographyKey, outlineContext } from './doc-context.js';
 import { EditorConfig, escapeHtml, showToast } from './config.js';
 import { TypstBidirectionalCursor } from './cursor.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
@@ -13,7 +13,7 @@ import { fileUriFor, offsetToPosition } from './tinymist/client.js';
 import { getTinymistLsp } from './tinymist/lsp-transport.js';
 import { createTypstCodeEditor } from './code-editor.js';
 import { clearBreaksIn, layoutParagraphs, newStamp, splitParagraphAt, touchBlock, unjustifyLine } from './paragraph-layout.js';
-import { isPlacedHole, placeBlocks, preparePlaced, syncPlacedMode } from './placed-layout.js';
+import { fitOpenCode, isPlacedHole, placeBlocks, preparePlaced, syncPlacedMode } from './placed-layout.js';
 import { captionHtml, captionInEdit, placeCaption } from './figure-tools.js';
 import { cutsOf, wordsOf } from './inline-pieces.js';
 import { typographic } from './typography.js';
@@ -164,7 +164,7 @@ function hasVisibleSvg(svgStr) {
 TypstWYSIWYGEditor.prototype.isCodeBlockFocused = function(start, end) {
   if (
     this._dismissedBlockAt !== null &&
-    (this._dismissedBlockAt === end || this._dismissedBlockAt === start) &&
+    this._dismissedBlockAt >= start && this._dismissedBlockAt <= end &&
     this.cursors.length === 1 &&
     this.cursors[0].anchor === this.cursors[0].head &&
     this.cursors[0].head === this._dismissedBlockAt
@@ -226,7 +226,7 @@ TypstWYSIWYGEditor.prototype.setSaveStatus = function(text, state, detail) {
 
 TypstWYSIWYGEditor.prototype.updateLastSavedStatus = function(location) {
   if (!this.lastSavedAt) return false;
-  location = location || '';
+  location = TypstVFS.readOnly ? ' in this browser' : location || '';
   this._saveLocation = location;
   var absolute = new Date(this.lastSavedAt).toLocaleString();
   this.setSaveStatus(lastSavedStatusText(this.lastSavedAt, location), location ? 'local' : 'saved', absolute);
@@ -804,6 +804,8 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
         head: cmStateRef.start + lHead,
         preferredX: null,
       }];
+      // Setting the first selection of code that just opened moves nothing.
+      if (self._activeInlineCm !== cmStateRef) return;
       self.scrollCursorIntoView();
       self.updateToolbarActiveStates();
       self.updateFooterStats();
@@ -1603,6 +1605,7 @@ TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
     this._fitPageHeights();
   }
   placeCaption(this);
+  if (this._placed) fitOpenCode(this);
   if (this.workspaceEl && this.workspaceEl.scrollTop !== keepScrollTop) this.workspaceEl.scrollTop = keepScrollTop;
   if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
   this._laidOut = state;
@@ -2048,7 +2051,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       var cmOnThisBlock = Boolean(this._activeInlineCm && this._activeInlineCm.start === n.callStart);
       var dismissed = Boolean(
         this._dismissedBlockAt !== null &&
-        (this._dismissedBlockAt === n.end || this._dismissedBlockAt === n.callStart) &&
+        this._dismissedBlockAt >= n.callStart && this._dismissedBlockAt <= n.end &&
         !cmOnThisBlock &&
         !this._pointerEditClick &&
         this.cursors.length === 1 &&
@@ -2418,6 +2421,14 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
     }
 
     if (n.type === 'list-item') {
+      var check = checkState(this.rawSource, n.markerEnd);
+      var bodyStart = n.markerEnd;
+      if (check !== null && n.inlines[0] && n.inlines[0].type === 'text' && n.inlines[0].end >= n.markerEnd + 4) {
+        // The box stands for the brackets.
+        bodyStart += 4;
+        var opening = Object.assign({}, n.inlines[0], { start: bodyStart, text: this.rawSource.slice(bodyStart, n.inlines[0].end) });
+        n = Object.assign({}, n, { inlines: [opening].concat(n.inlines.slice(1)) });
+      } else check = null;
       var listBody = this.renderInlineNodes(n.inlines, scope);
       if (!listBody) {
         listBody = '<span class="t-run" data-seg-start="' + n.markerEnd + '" data-seg-end="' + n.end + '" data-seg-kind="run"></span>';
@@ -2437,7 +2448,10 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       var markerGlyph = n.listKind === 'bullet' ? '•' : (enumCounter++ + '.');
       out +=
         '<div class="vline list-' + n.listKind + '" style="margin-left:' + indentEm + 'em;" data-line-start="' + n.markerStart + '" data-line-end="' + n.end + '">' +
-          '<span class="list-marker-gutter" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="bracket-open">' + markerGlyph + '</span>' +
+          (check === null
+            ? '<span class="list-marker-gutter" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="bracket-open">' + markerGlyph + '</span>'
+            : '<span class="list-marker-gutter" data-seg-start="' + n.markerStart + '" data-seg-end="' + bodyStart + '" data-seg-kind="bracket-open">' +
+              '<span class="typ-check" role="checkbox" aria-checked="' + (check === 'x') + '" data-check="' + escapeHtml(check) + '" data-focus-offset="' + (n.markerEnd + 1) + '">' + (' x/-'.indexOf(check) === -1 ? escapeHtml(check) : '') + '</span></span>') +
           listBody +
         '</div>';
       continue;

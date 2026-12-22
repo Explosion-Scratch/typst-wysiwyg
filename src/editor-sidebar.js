@@ -6,6 +6,7 @@ import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
 import { TypstWasmBridge, formatCompileErrorMessage } from './wasm-bridge.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
+import { closeField } from './field-editor.js';
 import { holdView, landWhenPlaced, placedPageAt } from './placed-layout.js';
 import { TypstScopeEvaluator } from './scope.js';
 import { closeFileViewer, isActionAllowed, isViewerFile, openFileViewer } from './file-viewer.js';
@@ -199,7 +200,9 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   if (!fObj || fObj.kind !== 'text') return;
   rememberCursor(TypstVFS.activeFile, this.cursors[0]?.head);
   if (this._dropView) this._dropView();
-  if (opts && opts.at) holdView(this);
+  closeField(this);
+  // Another part of the same document opens in the same place.
+  if (opts && opts.at && this._placed) holdView(this);
   if (!opts || !opts.skipSync) {
     this.syncToVFS();
     captureVersion(TypstVFS.activeFile, this.rawSource);
@@ -217,6 +220,10 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   this.rawSource = fObj.content;
   captureVersion(fObj.name, fObj.content);
   this.restoreCursor();
+  if (opts && opts.at && opts.at.offset !== undefined) {
+    this.cursors = [{ anchor: opts.at.offset, head: opts.at.offset, preferredX: null }];
+    this._dismissedBlockAt = null;
+  }
   this.undoStack = [];
   this.redoStack = [];
   this._renderedBlocks = [];

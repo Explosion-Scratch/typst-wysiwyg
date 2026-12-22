@@ -1,4 +1,4 @@
-import { includeAtPoint } from './placed-layout.js';
+import { editShownText, pressOnPage } from './page-click.js';
 import { EditorConfig, escapeHtml, showToast, parsePastedLinkUrl, createTypstLink } from './config.js';
 import { renderTypstMarkdownHtml } from './highlight.js';
 import { TypstCompletionEngine, contentCallInsert } from './completion.js';
@@ -771,13 +771,17 @@ TypstWYSIWYGEditor.prototype.isCursorInsideCodeblockFence = function(offset) {
   return false;
 };
 
+TypstWYSIWYGEditor.prototype.editShownText = function(offset, run, page, point) {
+  editShownText(this, offset, run, page, point);
+};
+
 TypstWYSIWYGEditor.prototype.openIncludeTarget = function(path, at) {
   var entry = TypstVFS.getFile(path, TypstVFS.activeFile, false);
   if (!entry || entry.kind !== 'text') {
     showToast('Included file not found: ' + path);
     return;
   }
-  this.switchToFile(entry.name, { at: at });
+  this.switchToFile(entry.name, { at: at || {} });
   this.hiddenInput.focus({ preventScroll: true });
 };
 
@@ -820,6 +824,15 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (e.button !== 0 || (e.ctrlKey && /Mac/.test(navigator.platform))) return;
     if (self.viewMode === 'source') return;
     if (self.hideLspHoverTooltip) self.hideLspHoverTooltip();
+    if (e.target.closest && e.target.closest('.typ-field-edit, .typ-field-code')) return;
+    // Another file is being opened: what shows is only a picture of it.
+    if (self._viewPicture) { e.preventDefault(); return; }
+    var areaEl = e.target.closest ? e.target.closest('[data-area-file]') : null;
+    if (areaEl && areaEl.contains(e.target)) {
+      e.preventDefault();
+      if (areaEl.getAttribute('data-area-file') !== TypstVFS.activeFile) self.openIncludeTarget('/' + areaEl.getAttribute('data-area-file'));
+      return;
+    }
     if (tableMenuEl && !tableMenuEl.contains(e.target)) {
       tableMenuEl.classList.remove('open');
     }
@@ -846,11 +859,28 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
 
+    var openCode = self._activeInlineCm && self._activeInlineCm.hostEl.closest('.wysiwyg-block');
+    if (openCode) {
+      self.cursorEngine.openBlock = openCode;
+      Promise.resolve().then(function() { self.cursorEngine.openBlock = null; });
+    }
+
     var includeEl = e.target.closest ? e.target.closest('[data-include-file]') : null;
     if (includeEl) {
       e.preventDefault();
       e.stopPropagation();
       self.openIncludeTarget(includeEl.getAttribute('data-include-file'));
+      return;
+    }
+
+    var checkEl = e.target.closest ? e.target.closest('.typ-check[data-check]') : null;
+    if (checkEl) {
+      e.preventDefault();
+      var checkAt = parseInt(checkEl.getAttribute('data-focus-offset'), 10);
+      self.pushUndo();
+      self.rawSource = self.rawSource.slice(0, checkAt) + (checkEl.getAttribute('data-check') === 'x' ? ' ' : 'x') + self.rawSource.slice(checkAt + 1);
+      self.render();
+      self.hiddenInput.focus({ preventScroll: true });
       return;
     }
 
@@ -863,10 +893,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
       return;
     }
-    var included = self._placed ? includeAtPoint(self, e.clientX, e.clientY) : null;
-    if (included) {
+    if (self._placed && e.detail < 2 && !e.shiftKey && pressOnPage(self, e)) {
       e.preventDefault();
-      self.openIncludeTarget(included.path, included);
       return;
     }
 

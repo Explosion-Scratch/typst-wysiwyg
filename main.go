@@ -40,6 +40,7 @@ func run(args []string) error {
 	port := flags.Int("port", 0, "port to bind (0 picks one per project)")
 	noOpen := flags.Bool("no-open", false, "do not open the system browser")
 	packageCacheDir := flags.String("package-cache-dir", "", "directory for cached Typst packages and metadata")
+	readOnly := flags.Bool("read-only", false, "never change the files; edits are kept in the browser")
 	showVersion := flags.Bool("version", false, "print version and exit")
 	creating := len(args) > 0 && args[0] == "new"
 	if creating {
@@ -57,6 +58,10 @@ func run(args []string) error {
 		return errors.New("expected at most one folder or file")
 	}
 
+	if creating && *readOnly {
+		return errors.New("a new project cannot be created with --read-only")
+	}
+
 	target := "."
 	if len(paths) == 1 {
 		target = paths[0]
@@ -71,7 +76,7 @@ func run(args []string) error {
 		}
 		fmt.Printf("%s %s\n", style(cliFaint, "Created:"), target)
 	}
-	root, openFile, err := resolveTarget(target)
+	root, openFile, err := resolveTarget(target, *readOnly)
 	if err != nil {
 		return err
 	}
@@ -126,8 +131,10 @@ func run(args []string) error {
 	defer unsubscribe()
 	go logWorkspaceEvents(ctx, events)
 
+	desktop := NewDesktopServer(assets, workspace, packages, token, *host)
+	desktop.ReadOnly = *readOnly
 	server := &http.Server{
-		Handler:           NewDesktopServer(assets, workspace, packages, token, *host).Handler(),
+		Handler:           desktop.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		// Request contexts derive from ctx, so long-lived requests such as the
@@ -146,7 +153,7 @@ func run(args []string) error {
 		browserHost = "127.0.0.1"
 	}
 	localURL := "http://" + net.JoinHostPort(browserHost, fmt.Sprintf("%d", actualPort)) + "/?token=" + url.QueryEscape(token)
-	printBanner(workspace.Root(), openFile, localURL)
+	printBanner(workspace.Root(), openFile, localURL, *readOnly)
 
 	if !*noOpen {
 		if err := openBrowser(localURL); err != nil {
@@ -187,7 +194,7 @@ func listen(host string, port int, root string) (net.Listener, error) {
 	return net.Listen("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", port)))
 }
 
-func prepareRoot(raw string) (string, error) {
+func prepareRoot(raw string, readOnly bool) (string, error) {
 	if raw == "" {
 		raw = "."
 	}
@@ -205,6 +212,9 @@ func prepareRoot(raw string) (string, error) {
 	}
 	if !info.IsDir() {
 		return "", fmt.Errorf("workspace path is not a folder: %s", canonical)
+	}
+	if readOnly {
+		return canonical, nil
 	}
 	probe, err := os.CreateTemp(canonical, ".typst-wysiwyg-write-test-*")
 	if err != nil {
@@ -251,11 +261,14 @@ func style(code, s string) string {
 	return "\x1b[" + code + "m" + s + "\x1b[0m"
 }
 
-func printBanner(root, file, localURL string) {
+func printBanner(root, file, localURL string, readOnly bool) {
 	fmt.Printf("%s\n", style(cliBold, "Typst WYSIWYG "+version))
 	fmt.Printf("%s %s\n", style(cliFaint, "Workspace:"), root)
 	if file != "" {
 		fmt.Printf("%s %s\n", style(cliFaint, "File:"), file)
+	}
+	if readOnly {
+		fmt.Printf("%s %s\n", style(cliFaint, "Read-only:"), "files are not changed; edits are kept in the browser")
 	}
 	fmt.Printf("%s %s\n", style(cliFaint, "Open:"), style(cliGreen+";"+cliBold, localURL))
 	fmt.Printf("%s\n", style(cliFaint, "Press Ctrl+C to stop. Watching for file changes…"))

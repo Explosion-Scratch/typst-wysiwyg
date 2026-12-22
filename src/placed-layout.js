@@ -1,6 +1,6 @@
-// The layout for documents styled by a template: several columns, or a file
-// that is one part of a larger document. Typst says on which page, in which
-// column and how far down every block starts, and each block is put there.
+// Lays documents out as Typst does. It says on which page, in which column and
+// how far down every block starts, and each block is put there. A file that is
+// part of a larger document is shown in its place among all of the pages.
 // Everything on those pages that is not from this file (the text before and
 // after it, page numbers, footnotes) is shown as Typst drew it, behind them.
 //
@@ -8,10 +8,13 @@
 // one above, so text below the caret moves along while typing.
 
 import { projectRoot } from './doc-context.js';
+import { placeField } from './field-editor.js';
+import { placeAreas } from './file-areas.js';
 import { columnAt, columnLeftPt, columnWidthPt, pageGeometry, regionKey } from './page-geometry.js';
 import { clearBreaksIn, splitIntoTail, touchBlock } from './paragraph-layout.js';
+import { linesBetween, markerBefore, textOfPage } from './page-text.js';
 import { lightSvg } from './svg-light.js';
-import { themeSvgColors } from './theme.js';
+import { themeCssColors, themeSvgColors } from './theme.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 
@@ -27,17 +30,12 @@ export function syncPlacedMode(editor) {
   var anchors = W.svgAnchorPoints;
   var placed = null;
   if (editor.viewMode === 'wysiwyg' && anchors.length && W.pageSvgs.length && anchors[0].g) {
-    var isPart = Boolean(W._docRoot && W._docRoot !== TypstVFS.activeFile);
-    if (isPart || anchors.some(function(a) { return a.g && a.g.cols > 1; })) {
-      var first = Infinity;
-      var last = 0;
-      var see = function(p) { first = Math.min(first, p); last = Math.max(last, p); };
-      anchors.forEach(function(a) { see(a.p); });
-      Object.keys(W.floats).forEach(function(o) { see(W.floats[o].p); });
-      if (W.fileEnd) see(W.fileEnd.p);
-      // The main file also owns what its template puts around it.
-      if (!isPart) { first = 1; last = W.pageSvgs.length; }
-      placed = { first: first, last: Math.min(last, W.pageSvgs.length), geo: pageGeometry(anchors[0].g), footnotes: anchors[0].fn || 0 };
+    var geo = pageGeometry(anchors[0].g);
+    if (samePages(W.pageSvgs, geo)) {
+      placed = {
+        first: 1, last: W.pageSvgs.length, geo: geo, pitch: geo.height * K + PAGE_GAP, footnotes: anchors[0].fn || 0,
+        isPart: Boolean(W._docRoot && W._docRoot !== TypstVFS.activeFile),
+      };
     }
   }
   if (Boolean(editor._placed) !== Boolean(placed)) {
@@ -52,6 +50,18 @@ export function syncPlacedMode(editor) {
   return placed;
 }
 
+// Pages of their own height, or of different sizes, are not laid out this way.
+var sizesOf = { pages: null, same: false };
+function samePages(pages, geo) {
+  if (sizesOf.pages !== pages || sizesOf.geo !== geo) {
+    sizesOf = { pages: pages, geo: geo, same: pages.every(function(svg) {
+      var m = /viewBox="0 0 ([\d.]+) ([\d.]+)"/.exec(svg.slice(0, 600));
+      return !m || (Math.abs(m[1] - geo.width) < 1 && Math.abs(m[2] - geo.height) < 1);
+    }) };
+  }
+  return sizesOf.same;
+}
+
 function leavePlacedMode(editor) {
   Array.prototype.slice.call(editor.contentEl.children).forEach(function(el) {
     if (el._pageGap) { el.remove(); return; }
@@ -64,10 +74,11 @@ function leavePlacedMode(editor) {
   });
   editor.contentEl.style.height = '';
   if (editor._pagesEl) editor._pagesEl.replaceChildren();
+  if (editor._areasEl) { editor._areasEl.replaceChildren(); editor._areasEl._html = ''; }
   editor._pageGaps = null;
 }
 
-function pitchPx(placed) { return placed.geo.height * K + PAGE_GAP; }
+function pitchPx(placed) { return placed.pitch; }
 
 // The column under a point of the page, in reading order, with its edges.
 function regionAt(placed, x, y) {
@@ -113,7 +124,7 @@ export function isPlacedHole(editor, node) {
 var metrics = new Map();
 // How far below the top of its line box the baseline of a line is, in points.
 export function baselineIn(style, lineHeight) {
-  var name = [].concat(style.font).map(function(f) { return '"' + String(f && f.name ? f.name : f).replace(/["\\]/g, '') + '"'; }).join(', ') + ', "Libertinus Serif", serif';
+  var name = [].concat(style.font || []).map(function(f) { return '"' + String(f && f.name ? f.name : f).replace(/["\\]/g, '') + '"'; }).concat('"Libertinus Serif"', 'serif').join(', ');
   var known = metrics.get(name);
   if (!known) {
     var ctx = document.createElement('canvas').getContext('2d');
@@ -157,8 +168,96 @@ function readItems(editor) {
   });
 }
 
+var INLINE_CALL = /^(?:box|h|text|strong|emph|link|super|sub|smallcaps|underline|overline|strike|highlight|linebreak)$/;
+var ENDS_PARAGRAPH = /#(?:v|pagebreak|colbreak|parbreak)\b/;
+
+// Text next to code can be one paragraph for Typst but several blocks here.
+// Those show as the compiled page does, but for the one being edited.
+function hideRunOns(items, raw) {
+  var group = [];
+  var close = function() {
+    if (group.length > 1) group.forEach(function(item) { item.hidden = !item.caret; item.runOn = true; });
+    group = [];
+  };
+  items.forEach(function(item) {
+    var type = item.node.type;
+    if (item.kind === 'flow' && (type === 'paragraph' || (type === 'typst-wasm-block' && INLINE_CALL.test(item.node.fnName)))) group.push(item);
+    else if (item.kind !== 'chip' || item.node.includePath || ENDS_PARAGRAPH.test(raw.slice(item.start, item.end))) close();
+  });
+  close();
+}
+
 function setClass(el, name, on) {
   if (el.classList.contains(name) !== Boolean(on)) el.classList.toggle(name, Boolean(on));
+}
+
+// The bullet, number or checkbox as Typst draws it.
+function setMarker(item, raw) {
+  var gutter = item.line.querySelector('.list-marker-gutter');
+  var style = item.node.type === 'list-item' && TypstWasmBridge.styleAt(item.start, raw, 'text');
+  if (!gutter || !style) return;
+  var mark = markerBefore(TypstWasmBridge.pageDrawing(item.anchor.p), item.anchor.x, item.anchor.y + style.cap, style.size);
+  var check = gutter.querySelector('.typ-check');
+  if (check) { if (mark && mark.stroke) check.style.color = themeCssColors(mark.stroke); return; }
+  if (!mark || !mark.text) return;
+  if (gutter.getAttribute('data-mark') !== mark.text) gutter.setAttribute('data-mark', mark.text);
+  gutter.style.left = ((mark.x - item.anchor.x) * K + (parseFloat(item.indent) || 0) * K).toFixed(2) + 'px';
+}
+
+// Whether the text of a block runs across columns, as an abstract may.
+function isAcross(item) {
+  var geo = item.geo;
+  if (geo.columns < 2 || !item.line) return false;
+  var style = TypstWasmBridge.styleAt(item.start, item.raw, item.node.type === 'heading' ? 'heading' : 'text');
+  if (!style) return false;
+  var col = columnAt(item.anchor.g, item.anchor.x);
+  var right = columnLeftPt(geo, col) + columnWidthPt(geo);
+  return col < geo.columns - 1 && textOfPage(TypstWasmBridge.pageDrawing(item.anchor.p)).runs.some(function(r) {
+    return Math.abs(r.y - item.anchor.y - style.cap) < style.size * 3 && r.y > item.anchor.y && r.x < right - 10 && r.x + r.width > right + geo.gutter;
+  });
+}
+
+// The lines Typst broke each paragraph into, read from the compiled pages. The
+// paragraph being typed in keeps the lines it has.
+function readShownLines(items, raw) {
+  var W = TypstWasmBridge;
+  items.forEach(function(item, i) {
+    var el = item.el;
+    if (!item.line || item.node.type === 'heading' || item.hidden) return;
+    var known = el._shownLines;
+    var width = el._colW || 0;
+    if (known && known.key === el._relKey && known.width === width) return;
+    if (item.caret && el._justKey && el._relKey !== undefined && known) return;
+    var from = anchorIn(item.start, item.end, raw);
+    var style = W.styleAt(item.start, raw, 'text');
+    if (!from || !style) return;
+    var next = null;
+    for (var n = i + 1; n < items.length && !next; n++) {
+      if (items[n].kind !== 'float') next = anchorIn(items[n].start, items[n].end, raw);
+    }
+    // The end of the file is marked on its last line, not below it.
+    var onLastLine = !next && !/\n\s*\n/.test(raw.slice(item.end));
+    next = next || W.fileEnd;
+    var g = from.g;
+    var start = regionKey(from.p, columnAt(g, from.x));
+    var end = next ? regionKey(next.p, columnAt(g, next.x)) : start;
+    var geo = pageGeometry(g);
+    var lines = [];
+    for (var page = from.p; page <= Math.floor(end / 100) && page < from.p + 4; page++) {
+      for (var col = 0; col < geo.columns; col++) {
+        var key = regionKey(page, col);
+        if (key < start || key > end || (item.across && key !== start)) continue;
+        var left = columnLeftPt(geo, col);
+        linesBetween(W.pageDrawing(page), {
+          top: key === start ? from.y + style.cap - 2 : geo.top,
+          bottom: (key === end || item.across) && next && next.p === page ? next.y + (onLastLine ? style.cap + 2 : next.y > geo.top + 2 ? -0.5 : 0) : geo.height - geo.bottom + 4,
+          left: left, right: item.across ? geo.width : left + columnWidthPt(geo),
+        }, style.size).forEach(function(line) { lines.push(line.text); });
+      }
+    }
+    el._shownLines = lines.length ? { key: el._relKey, width: width, lines: lines } : null;
+    if (el._shownLines) el._justKey = null;
+  });
 }
 
 // Before the lines are set: which column a block is in decides its width.
@@ -166,13 +265,18 @@ export function preparePlaced(editor) {
   var placed = editor._placed;
   var raw = editor.rawSource;
   var items = readItems(editor);
+  hideRunOns(items, raw);
+  var isFresh = TypstWasmBridge._probeSource === raw;
   items.forEach(function(item) {
     var el = item.el;
     var chip = item.kind === 'chip';
+    item.raw = raw;
     el._isAside = chip || item.kind === 'float';
     setClass(el, 'is-chip', chip);
     setClass(el, 'is-label', chip && !item.icon);
     setClass(el, 'is-open', chip && item.caret);
+    // Its file has a tag of its own.
+    setClass(el, 'is-tagged', chip && item.node.includePath && !item.caret);
     setClass(el, 'is-hole', item.hidden);
     setClass(el, 'has-caret', item.caret);
     if (chip && el.getAttribute('data-chip') !== item.icon) el.setAttribute('data-chip', item.icon);
@@ -180,7 +284,9 @@ export function preparePlaced(editor) {
     if (el._wantLines && el._wantLines.squeezed && el._wantLines.key !== el._relKey) el._styleKey = el._wantLines = null;
     var geo = item.anchor ? pageGeometry(item.anchor.g) : placed.geo;
     item.geo = geo;
-    var wide = chip || (item.float && item.float.scope === 'parent');
+    if (isFresh && item.kind === 'flow') el._across = Boolean(item.anchor) && isAcross(item);
+    item.across = Boolean(el._across);
+    var wide = chip || item.across || (item.float && item.float.scope === 'parent');
     var width = (wide ? geo.textWidth : columnWidthPt(geo)) * K;
     if (Math.abs((el._colW || 0) - width) > 0.01) {
       el._colW = width;
@@ -196,8 +302,10 @@ export function preparePlaced(editor) {
         el._justKey = null;
         touchBlock(el);
       }
+      if (isFresh) setMarker(item, raw);
     }
   });
+  if (isFresh) readShownLines(items, raw);
   editor._placedItems = items;
 }
 
@@ -264,6 +372,7 @@ function matchLineCounts(editor, items) {
     var el = pair.item.el;
     var style = TypstWasmBridge.styleAt(pair.item.start, pair.item.raw, 'text');
     if (!style || !el._relKey) return;
+    if (el._asShown) return;
     var tried = el._wantLines && el._wantLines.key === el._relKey;
     if (tried && el._wantLines.squeezed) return;
     var pitch = style.cap + style.lead;
@@ -351,6 +460,8 @@ export function placeBlocks(editor) {
     var region = item.kind === 'flow' && place ? place.region : current;
     var bottom = bottoms[region];
     if (item.kind === 'chip') {
+      // One that prints something shows where that is.
+      if (item.anchor && fresh) { region = regionKey(item.anchor.p, columnAt(item.anchor.g, item.anchor.x)); bottom = item.anchor.y; }
       var y = bottom === undefined ? geo.top : bottom;
       var isLast = region % 100 === geo.columns - 1 && geo.columns > 1;
       // One under the other when several belong to the same place.
@@ -370,7 +481,7 @@ export function placeBlocks(editor) {
     item.pos = { region: region, x: columnLeftPt(geo, region % 100), y: top };
     bottoms[region] = top + (item.height || 0);
     // A little more, for the tails of letters just below.
-    if (item.kind === 'flow' && !item.hidden) cover(region, top, item.height + 1.5, false);
+    if (item.kind === 'flow' && !item.hidden) cover(region, top, item.height + 1.5, item.across);
     current = region;
     item.tails.forEach(function(t) {
       current = regionKey(t.p, t.col);
@@ -411,8 +522,47 @@ export function placeBlocks(editor) {
   var pages = placed.last - placed.first + 1;
   editor.contentEl.style.height = (pages * pitch - PAGE_GAP - (pageGeo.top + pageGeo.bottom) * K).toFixed(2) + 'px';
   placePageGaps(editor, pages, pitch);
-  if (fresh || !editor._pagesFor) placePages(editor, pages, pitch, covers);
+  if (fresh || !editor._pagesFor) {
+    placePages(editor, pages, pitch, covers);
+    placeAreas(editor, items);
+    placeField(editor);
+  }
   return true;
+}
+
+// Code opens over the page, where there is room: under what it draws, above it,
+// or else moved up as far as it takes to be in view.
+export function fitOpenCode(editor) {
+  var cm = editor._activeInlineCm;
+  var host = cm && cm.hostEl;
+  var block = host && host.closest('.wysiwyg-block');
+  var box = block && (block.classList.contains('is-chip') ? block : host.closest('.code-group-box'));
+  var fitted = editor._fittedCode;
+  if (fitted && (fitted.host !== host || fitted.box !== box)) {
+    fitted.box.style.translate = fitted.host.style.maxHeight = '';
+    fitted = editor._fittedCode = null;
+  }
+  if (!box || fitted) return;
+  var view = editor.workspaceEl.getBoundingClientRect();
+  var rect = box.getBoundingClientRect();
+  if (rect.top > view.bottom || rect.bottom < view.top) return;
+  editor._fittedCode = { host: host, box: box };
+  var scale = editor.cursorEngine.scale || 1;
+  var up = 0;
+  if (rect.bottom > view.bottom - 12) {
+    var drawing = box === block ? rect : block.getBoundingClientRect();
+    var above = drawing.top - view.top - 12;
+    var below = view.bottom - rect.top - 12;
+    if (box !== block && Math.max(above, below) > 170) {
+      var room = Math.max(above, below);
+      if (rect.height > room) {
+        host.style.maxHeight = ((room - (rect.height - host.offsetHeight * scale)) / scale).toFixed(0) + 'px';
+        rect = box.getBoundingClientRect();
+      }
+      if (above > below) up = rect.bottom - drawing.top + 6 * scale;
+    } else up = Math.min(rect.bottom - view.bottom + 16, rect.top - view.top - 16);
+  }
+  if (up > 0) box.style.translate = '0 ' + (-up / scale).toFixed(1) + 'px';
 }
 
 function placePageGaps(editor, pages, pitch) {
@@ -460,7 +610,8 @@ function uncovered(placed, page, covers) {
       if (span[0] - y > 11) rect(left, y, right - left, span[0] - y - 1);
       y = Math.max(y, span[1]);
     });
-    if (end - y > 11) rect(left, y, right - left, end - y);
+    // Boxes and descenders of the last line reach below it.
+    if (end - y > 11) rect(left, y + 4, right - left, end - y - 4);
   }
   return path;
 }
@@ -508,6 +659,14 @@ function drawPage(el) {
   el.replaceChildren(lightSvg(tmp.firstElementChild || tmp));
 }
 
+// The page at a point of the window, and where on it in points.
+export function pagePointAt(editor, clientX, clientY) {
+  var placed = editor._placed;
+  var at = editor.cursorEngine.clientToModel(clientX, clientY);
+  var page = Math.max(0, Math.min(placed.last - placed.first, Math.floor((at.y + PAGE_GAP / 2) / placed.pitch)));
+  return { page: page + placed.first, x: at.x / K, y: (at.y - page * placed.pitch) / K };
+}
+
 // The included file whose text was clicked, with where on its pages.
 export function includeAtPoint(editor, clientX, clientY) {
   var placed = editor._placed;
@@ -547,22 +706,28 @@ export function holdView(editor) {
   scroller.after(picture);
   picture.scrollTop = scroller.scrollTop;
   picture.scrollLeft = scroller.scrollLeft;
-  var timer = setTimeout(function() { editor._dropView(); }, 8000);
+  // Scrolling moves the picture meanwhile.
+  var onWheel = function(e) {
+    if (!scroller.contains(e.target) || e.ctrlKey) return;
+    e.preventDefault();
+    picture.scrollTop += e.deltaY;
+    picture.scrollLeft += e.deltaX;
+  };
+  window.addEventListener('wheel', onWheel, { capture: true, passive: false });
+  var timer = setTimeout(function() { editor._dropView(); }, 15000);
+  editor._viewPicture = picture;
   editor._dropView = function() {
     clearTimeout(timer);
+    window.removeEventListener('wheel', onWheel, { capture: true });
     picture.remove();
-    editor._dropView = null;
-    ['wheel', 'keydown', 'mousedown'].forEach(function(name) { window.removeEventListener(name, drop, true); });
+    editor._dropView = editor._viewPicture = null;
+    editor.scheduleRulerUpdate();
   };
-  var drop = function() { if (editor._dropView) editor._dropView(); };
-  // From here on it would no longer show what the editor does.
-  setTimeout(function() {
-    if (picture.isConnected) ['wheel', 'keydown', 'mousedown'].forEach(function(name) { window.addEventListener(name, drop, true); });
-  }, 0);
 }
 
-// Bring the caret into view once a file that was just opened has its pages, or
-// the place `at` (from includeAtPoint) back to where it was clicked.
+// Once a file that was just opened has its pages: brings the caret into view,
+// or, when it was opened from the page at `at`, leaves everything where it was
+// and puts the caret (or a field) there.
 export function landWhenPlaced(editor, at) {
   var scroller = editor.workspaceEl;
   var head = editor.cursors[0] && editor.cursors[0].head;
@@ -570,11 +735,21 @@ export function landWhenPlaced(editor, at) {
   var file = TypstVFS.activeFile;
   editor._land = function() {
     editor._land = null;
-    if (editor._dropView) requestAnimationFrame(function() { if (editor._dropView) editor._dropView(); });
-    if (TypstVFS.activeFile !== file || !editor._placed || !editor.cursors[0] || editor.cursors[0].head !== head || Math.abs(scroller.scrollTop - top) > 2) return;
-    if (!at) { editor.scrollCursorIntoView(); return; }
+    var picture = editor._viewPicture;
+    if (picture && editor._placed) {
+      scroller.scrollTop = picture.scrollTop;
+      scroller.scrollLeft = picture.scrollLeft;
+    }
+    if (picture) requestAnimationFrame(function() { requestAnimationFrame(function() { if (editor._viewPicture === picture) editor._dropView(); }); });
+    if (TypstVFS.activeFile !== file || !editor._placed || !editor.cursors[0]) return;
+    if (!at) {
+      if (editor.cursors[0].head === head && Math.abs(scroller.scrollTop - top) <= 2) editor.scrollCursorIntoView();
+      return;
+    }
+    if (editor.cursors[0].head !== head) return; // typed meanwhile
+    if (at.run) { setTimeout(function() { editor.editShownText(at.offset, at.run, at.page, at.point); }, 0); return; }
+    if (at.y === undefined) return;
     var y = (at.page - editor._placed.first) * pitchPx(editor._placed) + at.y;
-    scroller.scrollTop += editor.cursorEngine.modelToClient(at.x, y).y - at.clientY;
     var point = editor.cursorEngine.modelToClient(at.x, y);
     var offset = editor.cursorEngine.visualToSourcePosition(point.x, point.y);
     editor.cursors = [{ anchor: offset, head: offset, preferredX: null }];

@@ -4,6 +4,7 @@
 // files. With no title yet, the file name takes the title's place until it
 // is clicked.
 import { topLevelStatements } from './preamble.js';
+import { parentFile } from './doc-context.js';
 import { TypstVFS } from './vfs.js';
 import { icon } from './icons.js';
 
@@ -31,7 +32,20 @@ export function initDocTitle(editor) {
   var editing = false;
   var lastTitle = null;
 
+  var parentBtn = document.getElementById('docParentFile');
+  parentBtn.addEventListener('click', function() {
+    editor.openIncludeTarget('/' + parentBtn.getAttribute('data-file'));
+  });
+
   function sync() {
+    // A file that is included somewhere is shown as part of that file.
+    var parent = parentFile(editor.rawSource);
+    parentBtn.hidden = !parent;
+    if (parent && parentBtn.getAttribute('data-file') !== parent) {
+      parentBtn.setAttribute('data-file', parent);
+      parentBtn.innerHTML = '<span></span>' + icon('caretRight', 'mi');
+      parentBtn.firstChild.textContent = parent.split('/').pop();
+    }
     var title = readDocumentTitle(editor.rawSource);
     var file = TypstVFS.activeFile || fileBtn.textContent;
     document.title = (title || file) + ' · Typst';

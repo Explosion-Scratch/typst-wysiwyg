@@ -489,6 +489,12 @@ TypstBidirectionalCursor.prototype._hitTest = function(clientX, clientY) {
     var over = pool.filter(function(line) { return line.boxLeft <= middle && line.boxRight >= middle; });
     if (over.length) pool = over;
   }
+  // A press beside open code is for the text around it, however near.
+  if (this.openBlock) {
+    var openBlock = this.openBlock;
+    var around = pool.filter(function(line) { return !openBlock.contains(line.el); });
+    if (around.length) pool = around;
+  }
   for (var i = 0; i < pool.length; i++) {
     var vl = pool[i];
     var dy = 0;

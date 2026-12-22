@@ -9,6 +9,8 @@ import './editor-sidebar.js';
 import { initModeSwitch, initSidebarTabs } from './mode-switch.js';
 import { mirrorSession, restoreSession } from './session-store.js';
 import { LocalWorkspaceAPI } from './local-api.js';
+import { DraftWorkspaceAPI } from './draft-api.js';
+import { initReadOnly } from './read-only.js';
 import { WorkspaceSync } from './workspace-sync.js';
 import { TypstPackageCache } from './package-cache.js';
 import { initSidebarMenus } from './sidebar-menu.js';
@@ -44,6 +46,12 @@ var editor = new TypstWYSIWYGEditor({
 
 var localApi = new LocalWorkspaceAPI();
 var localSnapshot = await localApi.connect();
+if (localSnapshot && localSnapshot.readOnly) {
+  localApi = new DraftWorkspaceAPI(localApi.clientId, localSnapshot.root);
+  localSnapshot = localApi.overlay(localSnapshot);
+  TypstVFS.readOnly = true;
+  initReadOnly(localApi);
+}
 if (localSnapshot) {
   TypstPackageCache.configure(localApi);
   await TypstVFS.loadLocalWorkspace(localSnapshot, localApi);

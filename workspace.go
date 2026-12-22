@@ -44,6 +44,7 @@ type WorkspaceSnapshot struct {
 	ActiveFile  string     `json:"activeFile"`
 	Files       []FileMeta `json:"files"`
 	Directories []string   `json:"directories"`
+	ReadOnly    bool       `json:"readOnly,omitempty"`
 }
 
 type WorkspaceChange struct {

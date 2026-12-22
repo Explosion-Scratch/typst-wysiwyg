@@ -8,7 +8,7 @@ import { typstFontUrls, collectFontFamilies, resolveSystemFontUrls } from './fon
 import { TypstPackageCache } from './package-cache.js';
 import { extractPreambleLines, leadingStatements } from './preamble.js';
 import { figureParts, markCaptions } from './figure-source.js';
-import { citationContext, projectBibliographyCall, projectRoot, templatePreamble } from './doc-context.js';
+import { checkState, citationContext, projectBibliographyCall, projectRoot, templatePreamble } from './doc-context.js';
 import { columnAt, columnWidthPt, pageGeometry, regionKey } from './page-geometry.js';
 import { refHealing } from './ref-healing.js';
 import { carvePages, joinPages } from './svg-pages.js';
@@ -279,10 +279,36 @@ function formatCompileErrorMessage(err, rawSource, activeFile) {
 }
 
 // The text and paragraph settings in effect where a paragraph starts.
+// A heading can be printed again, in an outline or the header of a page. Its
+// place is the last one within the margins.
+function withoutReprints(results) {
+  var valueOf = function(entry) { return entry && entry.value !== undefined ? entry.value : entry; };
+  var seen = new Map();
+  results.forEach(function(entry, i) {
+    var val = valueOf(entry);
+    if (!val || val.o === undefined || !val.g) return;
+    var list = seen.get(val.o);
+    if (list) list.push(i);
+    else seen.set(val.o, [i]);
+  });
+  var drop = new Set();
+  seen.forEach(function(list) {
+    if (list.length < 2) return;
+    var inside = list.filter(function(i) {
+      var val = valueOf(results[i]);
+      var geo = pageGeometry(val.g);
+      return val.y >= geo.top - 1 && val.y <= geo.height - geo.bottom + 1;
+    });
+    var keep = inside.length ? inside[inside.length - 1] : list[list.length - 1];
+    list.forEach(function(i) { if (i !== keep) drop.add(i); });
+  });
+  return drop.size ? results.filter(function(_entry, i) { return !drop.has(i); }) : results;
+}
+
 var STYLE_PROBE = ', s: (size: text.size.to-absolute().pt(), font: text.font, lang: text.lang, hyphenate: repr(text.hyphenate), ' +
   'lead: par.leading.to-absolute().pt(), space: par.spacing.to-absolute().pt(), justify: par.justify, ' +
   'indent: repr(par.first-line-indent), align: repr(align.alignment), cap: measure([H]).height.pt(), ' +
-  'fill: repr(text.fill), weight: text.weight, style: text.style)';
+  'fill: repr(text.fill), weight: text.weight, style: text.style, track: text.tracking.to-absolute().pt())';
 
 // What a heading prints that its source does not say: its number, and whether
 // a rule turns it into capitals (as wide as "SS" is what "ß" becomes then).
@@ -1632,6 +1658,11 @@ var TypstWasmBridge = {
 
   // Settings Typst uses at `offset`: those of the text it starts, or of the
   // closest text before it. A heading only ever has its own.
+  // A page's drawing without the glyphs it shares with the others.
+  pageDrawing: function(number) {
+    return this.pageBodies[number - 1] || this.pageSvgs[number - 1] || '';
+  },
+
   styleAt: function(offset, source, kind) {
     var at = this.toProbe(offset, source);
     var found = null;
@@ -1714,6 +1745,7 @@ var TypstWasmBridge = {
       return out;
     };
 
+    var checks = new Set();
     var collectProbes = function(nodeList) {
       for (var i = 0; i < nodeList.length; i++) {
         var n = nodeList[i];
@@ -1754,6 +1786,8 @@ var TypstWasmBridge = {
         if (n.type === 'heading' || n.type === 'list-item') {
           if (n.markerEnd !== undefined && n.markerEnd <= n.end) {
             styleKinds.set(n.markerEnd, n.type === 'heading' ? 'heading' : 'text');
+            // A checkbox is only one when nothing is in front of it.
+            if (n.type === 'list-item' && checkState(rawSource, n.markerEnd) !== null) checks.add(n.markerEnd);
             addParagraphProbes(n.markerEnd, n.end, n.start);
           }
           continue;
@@ -1787,8 +1821,10 @@ var TypstWasmBridge = {
       });
       var inserts = offsets.map(function(off) {
         // The empty box makes a heading's marker part of its line: on the baseline.
-        return { at: off, code: (styleKinds.get(off) === 'heading' ? '#box();' : '') + '#context [#metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt()' +
-          (styleKinds.has(off) ? STYLE_PROBE : '') + (styleKinds.get(off) === 'heading' ? HEADING_PROBE : '') + PAGE_PROBE + ')) <__pb>]' };
+        // Behind the backslash of a line break it would be escaped.
+        var broken = /(?:^|[^\\])(?:\\\\)*\\$/.test(rawSource.slice(Math.max(0, off - 20), off));
+        return { at: broken ? off - 1 : checks.has(off) ? off + 4 : off, code: (styleKinds.get(off) === 'heading' ? '#box();' : '') + '#context [#metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt()' +
+          (styleKinds.has(off) ? STYLE_PROBE : '') + (styleKinds.get(off) === 'heading' ? HEADING_PROBE : '') + PAGE_PROBE + ')) <__pb>];' };
       });
       figures.forEach(function(at) { var hash = rawSource[at] === '#' ? '#' : '';
         inserts.push({ at: at, skip: hash.length + 6, code: hash + '__pbfig(' + at + ')', last: true }); });
@@ -1899,6 +1935,7 @@ var TypstWasmBridge = {
       while (pageStarts.length < lastPage) pageStarts.push(0);
       var prevOffset = null;
 
+      results = withoutReprints(results);
       for (var r = 0; r < results.length; r++) {
         var entry = results[r];
         var val = entry && entry.value !== undefined ? entry.value : entry;
@@ -2381,24 +2418,33 @@ var TypstWasmBridge = {
   // Compile a source that is not the open document (an earlier version, a
   // diff), as if it sat next to `file` (the active one by default). Leaves the open document's
   // compile state alone. Resolves to { svg, pages, errors }.
-  renderStandalone: async function(rawSource, file) {
+  // With `root`, the file is shown inside the document that includes it.
+  renderStandalone: async function(rawSource, file, root) {
     if (!this.ready) await new Promise(this.init.bind(this));
     var self = this;
     return await this._enqueueDoc(async function() {
       var mainPath = TypstVFS.createTempFilePath(file || TypstVFS.activeFile, 'history');
-      var fileName = TypstVFS.normalizePath(mainPath);
+      var asPart = Boolean(self._docWorker && root && TypstVFS.normalizePath(root) !== TypstVFS.normalizePath(file) && TypstVFS.files[TypstVFS.normalizePath(root)]);
+      if (asPart) mainPath = '/' + TypstVFS.normalizePath(root);
+      var fileName = TypstVFS.normalizePath(asPart ? file : mainPath);
       var savedContext = self._docContext;
       self._docContext = { file: null, suffix: '' };
       var svg = null;
       var diagnostics;
       try {
         var delta = self._docWorker ? self._collectWorkerDelta() : null;
-        var out = await self._withDocContext(rawSource, fileName, async function(source) {
+        var compile = async function(source, healing) {
           if (self._docWorker) {
             var files = delta || { files: [], removed: [], packages: [] };
             delta = null;
-            return await self._docCall('render', Object.assign({ mainPath: mainPath, source: source }, files));
+            var sent = asPart ? {
+              mainPath: mainPath,
+              sources: self._healedSources('/' + fileName, source, mainPath, healing),
+              after: [fileName, TypstVFS.normalizePath(root)].map(function(name) { return { path: '/' + name, content: TypstVFS.files[name].content }; }),
+            } : { mainPath: mainPath, source: healing + source };
+            return await self._docCall('render', Object.assign(sent, files));
           }
+          source = healing + source;
           await TypstVFS.syncToTypstWasm($typst);
           var compiler = await $typst.getCompiler();
           await compiler.addSource(mainPath, source);
@@ -2411,6 +2457,10 @@ var TypstWasmBridge = {
           } finally {
             try { await $typst.unmapShadow(mainPath); } catch (_) {}
           }
+        };
+        var out = await self._withRefHealing(rawSource, fileName, function(source, healing) {
+          if (asPart) return compile(source, healing);
+          return self._withDocContext(source, fileName, function(whole) { return compile(whole, healing); });
         });
         svg = out.svg;
         diagnostics = normalizeDiagnosticError(out.diagnostics, rawSource, fileName);
@@ -2431,11 +2481,13 @@ var TypstWasmBridge = {
       } else {
         svg = null;
       }
+      // Bad references are put right once nothing else is wrong.
+      var errors = diagnostics.filter(function(d) { return d.severity === 'error'; });
+      var others = errors.filter(function(d) { return !refHealing([d]); });
       return {
         svg: svg,
         pages: pages,
-        errors: diagnostics
-          .filter(function(d) { return d.severity === 'error'; })
+        errors: (others.length ? others : errors)
           .map(function(d) { return { message: d.message, offset: d.file === fileName && d.endOffset > 0 ? d.offset : -1 }; }),
       };
     });

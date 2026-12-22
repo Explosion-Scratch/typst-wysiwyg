@@ -10,7 +10,7 @@ import (
 
 func TestPrepareRootCanonicalizesAndRejectsFiles(t *testing.T) {
 	root := t.TempDir()
-	prepared, err := prepareRoot(root)
+	prepared, err := prepareRoot(root, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestPrepareRootCanonicalizesAndRejectsFiles(t *testing.T) {
 	if err := os.WriteFile(file, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareRoot(file); err == nil || !strings.Contains(err.Error(), "not a folder") {
+	if _, err := prepareRoot(file, false); err == nil || !strings.Contains(err.Error(), "not a folder") {
 		t.Fatalf("file root error = %v", err)
 	}
 }
@@ -42,10 +42,10 @@ func TestResolveTargetTreatsFoldersAndFilesSeparately(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if gotRoot, file, err := resolveTarget(root); err != nil || gotRoot != root || file != "" {
+	if gotRoot, file, err := resolveTarget(root, false); err != nil || gotRoot != root || file != "" {
 		t.Fatalf("folder = %q, %q, %v", gotRoot, file, err)
 	}
-	gotRoot, file, err := resolveTarget(filepath.Join(root, "notes.typ"))
+	gotRoot, file, err := resolveTarget(filepath.Join(root, "notes.typ"), false)
 	if err != nil || gotRoot != root || file != "notes.typ" {
 		t.Fatalf("file = %q, %q, %v", gotRoot, file, err)
 	}
@@ -58,7 +58,7 @@ func TestResolveTargetTreatsFoldersAndFilesSeparately(t *testing.T) {
 		t.Fatalf("active file = %q", active)
 	}
 	for _, name := range []string{"data.csv", "missing"} {
-		if _, _, err := resolveTarget(filepath.Join(root, name)); err == nil {
+		if _, _, err := resolveTarget(filepath.Join(root, name), false); err == nil {
 			t.Errorf("%s should be rejected", name)
 		}
 	}
@@ -139,5 +139,16 @@ func TestFormatWorkspaceChangeLogsSizeAndTime(t *testing.T) {
 	deleted := formatWorkspaceChange(WorkspaceChange{Path: "old.typ", Type: "deleted"})
 	if deleted != "- deleted old.typ" {
 		t.Fatalf("deleted change = %q", deleted)
+	}
+}
+
+func TestReadOnlyTargetNeedsNoWriteAccess(t *testing.T) {
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	if err := os.Chmod(root, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(root, 0o755)
+	if got, _, err := resolveTarget(root, true); err != nil || got != root {
+		t.Fatalf("read-only root = %q, %v", got, err)
 	}
 }

@@ -39,12 +39,17 @@ Flags can go before or after the path:
 --host 127.0.0.1       Bind address; loopback by default
 --port 0               Port; 0 picks one per project
 --no-open              Do not launch the browser
+--read-only            Never change the files; edits are kept in the browser
 --package-cache-dir    Override the package/metadata cache directory
 --version              Print the version
 --help                 Show help
 ```
 
 The selected folder is fixed for the process. The File menu's “Open Folder” action reports that folder instead of opening a browser picker. New files, folders, uploads, renames, images, ZIPs, and normal saves all write back to the same root.
+
+### Read-only
+
+With `--read-only` the server refuses every change to the folder. You can still edit: edits, new files, and renames are kept in this browser's local storage and are there again the next time you open the folder with `--read-only`. A **Read-only** button beside the file name says so, and discards the edits when you want the files as they are on disk. Local storage holds about 5 MB; when it is full, the status bar shows that saving failed.
 
 ## Theme
 

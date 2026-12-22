@@ -139,6 +139,8 @@ func (s *DesktopServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 		s.handleDirectory(w, r)
 	case r.URL.Path == "/api/reveal":
 		s.handleReveal(w, r)
+	case r.URL.Path == "/api/spell":
+		s.handleSpell(w, r)
 	case r.URL.Path == "/api/rename":
 		s.handleRename(w, r)
 	case r.URL.Path == "/api/events":

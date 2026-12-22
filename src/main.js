@@ -18,7 +18,9 @@ import { hydrateIcons } from './icons.js';
 import { initMenuSearch } from './menu-search.js';
 import { initHeaderLayout } from './header-layout.js';
 import { resetParagraphLayout } from './paragraph-layout.js';
+import { warmTypstCodeEditor } from './code-editor.js';
 import { initRulers } from './rulers.js';
+import { initSpellCheck } from './spell.js';
 import { initDocTitle } from './doc-title.js';
 import { initHistoryView } from './history-view.js';
 import { capture as captureVersion } from './history-store.js';
@@ -80,16 +82,63 @@ if (editor.lastSavedAt) {
 setInterval(function() {
   editor.refreshLastSavedStatus();
 }, 30000);
-requestAnimationFrame(function() {
+function placeView() {
   if (editor.workspaceEl) editor.workspaceEl.scrollTop = editor._restoreScrollTop || 0;
   if (restoredMode === 'source' && editor._sourceCm && editor._sourceCm.view) {
     editor._sourceCm.view.scrollDOM.scrollTop = editor._restoreSourceScrollTop || 0;
   }
-  if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
+  if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm && !workspaceWrap.classList.contains('is-laying-out')) {
     editor.hiddenInput.focus({ preventScroll: true });
     if (!editor._restoreScrollTop) editor.scrollCursorIntoView();
   }
-});
+}
+requestAnimationFrame(placeView);
+
+// Show the document once its layout has settled: compiled, page breaks found,
+// equations and other snippets drawn, fonts loaded. Never wait forever.
+var workspaceWrap = document.getElementById('workspaceWrap');
+var LAYOUT_WAIT_MS = 15000;
+var layoutWaitStart = performance.now();
+function showDocument() {
+  if (!workspaceWrap.classList.contains('is-laying-out')) return;
+  workspaceWrap.classList.remove('is-laying-out');
+  TypstWasmBridge.onProgress = null;
+  if (editor.viewMode !== 'source') placeView();
+  setTimeout(warmTypstCodeEditor, 300);
+}
+var loadingPercent = 0;
+TypstWasmBridge.onProgress = function(step, detail, percent) {
+  // Steps can repeat (a second compile); the bar never goes back.
+  if (percent < loadingPercent) return;
+  loadingPercent = percent;
+  document.getElementById('loadingStep').textContent = step + '…';
+  document.getElementById('loadingDetail').textContent = detail || '';
+  var bar = document.getElementById('loadingBar');
+  bar.setAttribute('aria-valuenow', String(percent));
+  // It keeps creeping towards the next step, also while a step keeps the page
+  // busy: the browser runs this transition on its own.
+  bar.firstElementChild.style.transform = 'scaleX(' + Math.min(100, percent + 14) / 100 + ')';
+};
+var mostPending = 0;
+function showWhenDrawn() {
+  var pending = Object.keys(TypstWasmBridge.pendingSnippets).length;
+  var fontsLoading = document.fonts && document.fonts.status === 'loading';
+  var busy = pending || fontsLoading;
+  mostPending = Math.max(mostPending, pending);
+  if (pending) {
+    var drawn = mostPending - pending;
+    TypstWasmBridge._progress('Drawing citations and equations', drawn + ' of ' + mostPending, 80 + Math.round(18 * drawn / mostPending));
+  } else if (fontsLoading) {
+    TypstWasmBridge._progress('Loading page fonts', '', 98);
+  }
+  if (busy && performance.now() - layoutWaitStart < LAYOUT_WAIT_MS) setTimeout(showWhenDrawn, 50);
+  else requestAnimationFrame(showDocument);
+}
+TypstWasmBridge.onLayoutSettled = function() {
+  TypstWasmBridge.onLayoutSettled = null;
+  showWhenDrawn();
+};
+setTimeout(showDocument, LAYOUT_WAIT_MS);
 
 initModeSwitch();
 initSidebarTabs();
@@ -100,6 +149,7 @@ var menuSearch = initMenuSearch(editor);
 var docTitle = initDocTitle(editor);
 editor._ui = { toggleMenus: headerLayout.toggleMenus, openMenuSearch: menuSearch.open, syncDocTitle: docTitle.sync };
 initRulers(editor);
+initSpellCheck(editor);
 editor._history = initHistoryView(editor);
 
 var workspaceSync = null;
@@ -147,6 +197,7 @@ TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.renderIfDiagnosticsChanged();
 };
 if (TypstVFS.localMode) {
+  TypstWasmBridge._progress('Loading packages', 'Typst packages this project imports', 5);
   await TypstPackageCache.prefetch();
 }
 TypstPackageCache.onReady = function() {
@@ -166,15 +217,19 @@ TypstUniverseRegistry.fetchRegistry(function() {
 });
 
 if (document.fonts && document.fonts.ready) {
-  document.fonts.ready.then(function() {
+  var relayout = function() {
     if (editor.viewMode === 'wysiwyg') {
       resetParagraphLayout(editor);
+      editor._layoutDirty = true;
       editor.injectRealTypstPageBreakMarkers();
       editor.cursorEngine.rebuildIndex();
       editor.cursorEngine.renderSelections(editor._activeInlineCm ? [] : editor.cursors);
       editor.cursorEngine.renderCarets(editor._activeInlineCm ? [] : editor.cursors);
     }
-  });
+  };
+  document.fonts.ready.then(relayout);
+  // A font first used later on (a new style, a bold word) also changes widths.
+  document.fonts.addEventListener('loadingdone', relayout);
 }
 
 window.addEventListener('resize', function() {
@@ -211,7 +266,21 @@ function queueScrollSessionSave() {
   clearTimeout(scrollSaveTimer);
   scrollSaveTimer = setTimeout(function() { editor.scheduleSessionSave(); }, 150);
 }
-if (editor.workspaceEl) editor.workspaceEl.addEventListener('scroll', queueScrollSessionSave, { passive: true });
+if (editor.workspaceEl) {
+  editor.workspaceEl.addEventListener('scroll', queueScrollSessionSave, { passive: true });
+  // Captured, so the source editor's own scrolling counts too.
+  var pageFrame = 0;
+  editor.workspaceEl.addEventListener('scroll', function() {
+    cancelAnimationFrame(pageFrame);
+    pageFrame = requestAnimationFrame(function() { editor.updateCurrentPage(); });
+  }, { passive: true, capture: true });
+  // Scrolling by hand ends the hold of a page that was jumped to.
+  var unpin = function() { editor._pinnedPage = null; };
+  ['wheel', 'touchmove', 'pointerdown'].forEach(function(type) {
+    editor.workspaceEl.addEventListener(type, unpin, { passive: true, capture: true });
+  });
+  document.addEventListener('keydown', unpin, true);
+}
 document.addEventListener('pointerup', function() { editor.scheduleSessionSave(); }, { passive: true });
 document.addEventListener('keyup', function() { editor.scheduleSessionSave(); }, { passive: true });
 window.addEventListener('pagehide', function() {
@@ -713,7 +782,6 @@ document.getElementById('sidePane-thumbs').addEventListener('click', function(e)
   }
 
   editor.selectedThumbPages.clear();
-  editor.selectedThumbPages.add(pageIdx);
   editor.lastSelectedThumbPage = pageIdx;
 
   var starts = editor.getPageStartOffsets();
@@ -736,6 +804,7 @@ document.getElementById('sidePane-thumbs').addEventListener('click', function(e)
     if (best && best.o >= targetOffset) targetOffset = best.o;
   }
   editor.jumpToSourceLocation(targetOffset, TypstVFS.activeFile);
+  editor.pinPage(pageIdx);
 });
 
 // Sidebar Outline Jump + Quick File Switch / New .typ File Creation
@@ -966,47 +1035,98 @@ document.getElementById('btnCloseDebug').addEventListener('click', function() {
   var resizer = document.getElementById('sidebarResizer');
   if (!sidebar || !resizer) return;
 
-  function applySidebarWidth(px) {
-    var maxW = Math.min(480, Math.round(window.innerWidth * 0.65));
-    var clamped = Math.max(148, Math.min(maxW, Math.round(px)));
-    sidebar.style.setProperty('--sidebar-width', clamped + 'px');
-    sidebar.dataset.sidebarWidth = String(clamped);
-    resizer.setAttribute('aria-valuenow', String(clamped));
-    editor.updateResponsiveScale();
-    editor.updateFileActiveIndicator(false);
-    document.querySelector('.sidebar-tabs')?.dispatchEvent(new Event('segmented:refresh'));
+  var MIN_WIDTH = 180;
+  // Narrower than this, letting go closes the sidebar.
+  var CLOSE_BELOW = 100;
+
+  function maxWidth() {
+    return Math.min(480, Math.round(window.innerWidth * 0.65));
   }
 
-  var dragging = false;
-  var dragStartX = 0;
-  var dragStartWidth = 0;
+  function showWidth(px) {
+    sidebar.style.setProperty('--sidebar-width', px + 'px');
+    editor.updateResponsiveScale();
+  }
+
+  function applySidebarWidth(px) {
+    var clamped = Math.max(MIN_WIDTH, Math.min(maxWidth(), Math.round(px)));
+    sidebar.dataset.sidebarWidth = String(clamped);
+    resizer.setAttribute('aria-valuenow', String(clamped));
+    showWidth(clamped);
+    editor.updateFileActiveIndicator(false);
+  }
+
+  // The width to come back to after the sidebar was dragged shut.
+  function restoreWidth() {
+    var saved = sidebar.dataset.sidebarWidth;
+    if (saved) sidebar.style.setProperty('--sidebar-width', saved + 'px');
+    else sidebar.style.removeProperty('--sidebar-width');
+  }
+
+  var drag = null;
 
   resizer.addEventListener('pointerdown', function(e) {
-    if (!sidebar.classList.contains('open')) return;
+    if (e.button !== 0) return;
     e.preventDefault();
-    dragging = true;
-    dragStartX = e.clientX;
-    dragStartWidth = sidebar.getBoundingClientRect().width;
+    var open = sidebar.classList.contains('open');
+    drag = {
+      startX: e.clientX,
+      startWidth: open ? sidebar.getBoundingClientRect().width : 0,
+      wasOpen: open,
+      moved: false,
+      width: 0,
+      frame: 0,
+    };
     resizer.classList.add('dragging');
     resizer.setPointerCapture?.(e.pointerId);
   });
 
-  window.addEventListener('pointermove', function(e) {
-    if (!dragging) return;
-    applySidebarWidth(dragStartWidth + (e.clientX - dragStartX));
+  function drawDrag() {
+    drag.frame = 0;
+    if (!sidebar.classList.contains('open')) editor.toggleSidebar(true);
+    showWidth(drag.width);
+  }
+
+  resizer.addEventListener('pointermove', function(e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.startX;
+    if (!drag.moved) {
+      if (Math.abs(dx) < 3) return;
+      drag.moved = true;
+      sidebar.classList.add('resizing');
+      document.body.classList.add('sidebar-resizing');
+    }
+    drag.width = Math.max(0, Math.min(maxWidth(), Math.round(drag.startWidth + dx)));
+    if (!drag.frame) drag.frame = requestAnimationFrame(drawDrag);
   });
 
-  function stopDrag(e) {
-    if (!dragging) return;
-    dragging = false;
+  function stopDrag() {
+    if (!drag) return;
+    var ended = drag;
+    drag = null;
+    cancelAnimationFrame(ended.frame);
     resizer.classList.remove('dragging');
-    if (e && e.pointerId !== undefined) resizer.releasePointerCapture?.(e.pointerId);
+    sidebar.classList.remove('resizing');
+    document.body.classList.remove('sidebar-resizing');
+    if (!ended.moved) {
+      if (!ended.wasOpen) editor.toggleSidebar(true);
+      return;
+    }
+    if (ended.width < CLOSE_BELOW) {
+      restoreWidth();
+      editor.toggleSidebar(false);
+      return;
+    }
+    if (!sidebar.classList.contains('open')) editor.toggleSidebar(true);
+    applySidebarWidth(ended.width);
     editor.scheduleSessionSave();
   }
-  window.addEventListener('pointerup', stopDrag);
-  window.addEventListener('pointercancel', stopDrag);
+  resizer.addEventListener('pointerup', stopDrag);
+  resizer.addEventListener('pointercancel', stopDrag);
+  resizer.addEventListener('lostpointercapture', stopDrag);
 
   resizer.addEventListener('dblclick', function() {
+    if (!sidebar.classList.contains('open')) return;
     sidebar.style.removeProperty('--sidebar-width');
     delete sidebar.dataset.sidebarWidth;
     editor.updateResponsiveScale();
@@ -1018,8 +1138,17 @@ document.getElementById('btnCloseDebug').addEventListener('click', function() {
   resizer.addEventListener('keydown', function(e) {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
+    var isOpen = sidebar.classList.contains('open');
+    if (!isOpen) {
+      if (e.key === 'ArrowRight') editor.toggleSidebar(true);
+      return;
+    }
     var step = e.shiftKey ? 32 : 12;
     var curW = sidebar.getBoundingClientRect().width || 240;
+    if (e.key === 'ArrowLeft' && curW <= MIN_WIDTH) {
+      editor.toggleSidebar(false);
+      return;
+    }
     applySidebarWidth(curW + (e.key === 'ArrowRight' ? step : -step));
     editor.scheduleSessionSave();
   });

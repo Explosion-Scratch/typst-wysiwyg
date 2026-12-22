@@ -1,6 +1,7 @@
+import { includeAtPoint } from './placed-layout.js';
 import { EditorConfig, escapeHtml, showToast, parsePastedLinkUrl, createTypstLink } from './config.js';
 import { renderTypstMarkdownHtml } from './highlight.js';
-import { TypstCompletionEngine } from './completion.js';
+import { TypstCompletionEngine, contentCallInsert } from './completion.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
 
@@ -176,10 +177,11 @@ TypstWYSIWYGEditor.prototype.acceptLspCompletion = function(idx) {
       edits.push({ start: toOff(ed.range.start), end: toOff(ed.range.end), text: ed.newText || '' });
     }
   }
-  edits.push({ start: replaceStart, end: replaceEnd, text: item.insert, isPrimary: true });
+  var chosen = contentCallInsert(item.label, this.rawSource, replaceStart, replaceEnd, item.insert) || item;
+  edits.push({ start: replaceStart, end: replaceEnd, text: chosen.insert, isPrimary: true });
   edits.sort(function(a, b) { return b.start - a.start; });
 
-  var newHead = replaceStart + item.insert.length - (item.cursorBack || 0);
+  var newHead = replaceStart + chosen.insert.length - (chosen.cursorBack || 0);
   var shiftBeforePrimary = 0;
   for (var e = 0; e < edits.length; e++) {
     var cur = edits[e];
@@ -523,7 +525,7 @@ TypstWYSIWYGEditor.prototype.moveByWordOffset = function(offset, dir) {
     } else if (pos > 0) {
       while (pos > 0 && !isWord(src[pos - 1]) && !isSpace(src[pos - 1])) pos--;
     }
-    return pos;
+    return this.cursorEngine.isInsideEscape(pos) ? pos - 1 : pos;
   } else {
     while (pos < len && isSpace(src[pos])) pos++;
     if (pos < len && isWord(src[pos])) {
@@ -531,7 +533,7 @@ TypstWYSIWYGEditor.prototype.moveByWordOffset = function(offset, dir) {
     } else if (pos < len) {
       while (pos < len && !isWord(src[pos]) && !isSpace(src[pos])) pos++;
     }
-    return pos;
+    return this.cursorEngine.isInsideEscape(pos) ? this.moveByWordOffset(pos, 1) : pos;
   }
 };
 
@@ -571,8 +573,10 @@ TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
     var from = Math.min(c.anchor, c.head);
     var to = Math.max(c.anchor, c.head);
     var selectedText = this.rawSource.slice(from, to);
+    // After a backslash the character is meant literally: no pairing.
+    var escaping = from === to && /(?:^|[^\\])(?:\\\\)*\\$/.test(this.rawSource.slice(Math.max(0, from - 32), from));
 
-    if (from === to && (text === ')' || text === ']' || text === '}' || text === '"' || text === '$') && this.rawSource[from] === text) {
+    if (!escaping && from === to && (text === ')' || text === ']' || text === '}' || text === '"' || text === '$') && this.rawSource[from] === text) {
       c.anchor = c.head = from + 1;
       continue;
     }
@@ -582,7 +586,7 @@ TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
       this.rawSource = this.rawSource.slice(0, from) + wrapped + this.rawSource.slice(to);
       c.anchor = from + 1;
       c.head = from + 1 + selectedText.length;
-    } else if (from === to && (text === '(' || text === '[' || text === '{' || text === '"' || text === '$')) {
+    } else if (!escaping && from === to && (text === '(' || text === '[' || text === '{' || text === '"' || text === '$')) {
       var pairInsert = text + pairs[text];
       this.rawSource = this.rawSource.slice(0, from) + pairInsert + this.rawSource.slice(to);
       c.anchor = c.head = from + 1;
@@ -654,16 +658,16 @@ TypstWYSIWYGEditor.prototype.deleteAtCursors = function(direction, e) {
         } else {
           var prevCh = this.rawSource[from - 1];
           var nextCh = this.rawSource[from];
-          if (pairs[prevCh] && pairs[prevCh] === nextCh) {
-            to++;
-          }
           from--;
+          if (this.cursorEngine.isInsideEscape(from)) from--;
+          else if (pairs[prevCh] && pairs[prevCh] === nextCh) to++;
         }
       } else if (direction > 0 && to < this.rawSource.length) {
         if (isAlt) {
           to = this.moveByWordOffset(to, 1);
         } else {
           to++;
+          if (this.cursorEngine.isInsideEscape(to)) to++;
         }
       }
     }
@@ -762,13 +766,13 @@ TypstWYSIWYGEditor.prototype.isCursorInsideCodeblockFence = function(offset) {
   return false;
 };
 
-TypstWYSIWYGEditor.prototype.openIncludeTarget = function(path) {
+TypstWYSIWYGEditor.prototype.openIncludeTarget = function(path, at) {
   var entry = TypstVFS.getFile(path, TypstVFS.activeFile, false);
   if (!entry || entry.kind !== 'text') {
     showToast('Included file not found: ' + path);
     return;
   }
-  this.switchToFile(entry.name);
+  this.switchToFile(entry.name, { at: at });
   this.hiddenInput.focus({ preventScroll: true });
 };
 
@@ -806,7 +810,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     });
   }
   this.workspaceEl.addEventListener('mousedown', function(e) {
-    if (e.button !== 0) return;
+    // Control-click is a right click on a Mac.
+    if (e.button !== 0 || (e.ctrlKey && /Mac/.test(navigator.platform))) return;
     if (self.viewMode === 'source') return;
     if (self.hideLspHoverTooltip) self.hideLspHoverTooltip();
     if (tableMenuEl && !tableMenuEl.contains(e.target)) {
@@ -842,6 +847,22 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
 
+    var chipEl = self._placed && e.target.closest ? e.target.closest('.wysiwyg-block.is-chip:not(.is-open)') : null;
+    if (chipEl) {
+      e.preventDefault();
+      e.stopPropagation();
+      self.cursors = [{ anchor: chipEl._blockStart + 1, head: chipEl._blockStart + 1, preferredX: null }];
+      self.render(true);
+      if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
+      return;
+    }
+    var included = self._placed ? includeAtPoint(self, e.clientX, e.clientY) : null;
+    if (included) {
+      e.preventDefault();
+      self.openIncludeTarget(included.path, included);
+      return;
+    }
+
     // Footnote number in the text: open the note in place, caret at its end.
     var fnRef = e.target.closest ? e.target.closest('.typ-fn-ref[data-focus-offset]') : null;
     if (fnRef) {
@@ -859,6 +880,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (fnItem) {
       e.preventDefault();
       e.stopPropagation();
+      var fnCall = self.contentEl.querySelector('.typ-fn-ref[data-fn-num="' + fnItem.getAttribute('data-fn-num') + '"]');
+      var fnAt = fnCall ? parseInt(fnCall.getAttribute('data-fn-at'), 10) : NaN;
       var fnOff = parseInt(fnItem.getAttribute('data-fn-focus'), 10);
       var fnSeg = e.target.closest('[data-fn-seg-start]');
       if (fnSeg && fnItem.contains(fnSeg)) {
@@ -875,8 +898,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         } catch (_) {}
         if (!isNaN(segStart)) fnOff = Math.min(isNaN(segEnd) ? segStart + local : segEnd, segStart + local);
       }
-      if (!isNaN(fnOff)) {
-        fnOff = Math.max(0, Math.min(self.rawSource.length, fnOff));
+      if (!isNaN(fnOff) && !isNaN(fnAt)) {
+        fnOff = Math.max(0, Math.min(self.rawSource.length, fnAt + fnOff));
         self.cursors = [{ anchor: fnOff, head: fnOff, preferredX: null }];
         self.render(true);
         self.hiddenInput.focus({ preventScroll: true });
@@ -977,7 +1000,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       var jumpPos = self.cursorEngine.sourceToVisualPosition(svgHitOffset);
       self.workspaceEl.scrollTo({
         top: Math.max(0, jumpPos.y * (self.cursorEngine.scale || 1) - EditorConfig.overlays.scrollTopOffsetOutlinePx),
-        behavior: 'smooth'
+        behavior: 'instant'
       });
       if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
       return;
@@ -1003,8 +1026,10 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     }
     var directPillEl = e.target.closest ? e.target.closest('[data-seg-kind="pill"]') : null;
     if (directPillEl) {
-      var dpStart = parseInt(directPillEl.getAttribute('data-seg-start'), 10);
-      var dpEnd = parseInt(directPillEl.getAttribute('data-seg-end'), 10);
+      // Pieces of one thing stand for all of it.
+      var pieceOf = directPillEl.hasAttribute('data-whole-start') ? 'data-whole-' : 'data-seg-';
+      var dpStart = parseInt(directPillEl.getAttribute(pieceOf + 'start'), 10);
+      var dpEnd = parseInt(directPillEl.getAttribute(pieceOf + 'end'), 10);
       clickedOffset = self.cursorEngine.mapClickInsidePillToSource(directPillEl, dpStart, dpEnd, e.clientX, e.clientY, self.rawSource);
       if (e.detail === 1) self._lastExpandedPillClick = { time: performance.now(), offset: clickedOffset, x: e.clientX, y: e.clientY };
     } else {
@@ -1142,7 +1167,22 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     self.openIncludeTarget(includeEl.getAttribute('data-include-file'));
   });
 
+  // The pointer reports more moves than the screen has frames: only the last
+  // one before each frame counts, and releasing the button applies it first.
+  var pendingDrag = null;
+  var flushDrag = function() {
+    var e = pendingDrag;
+    pendingDrag = null;
+    if (e) onDragMove(e);
+  };
   window.addEventListener('mousemove', function(e) {
+    if (!self.activeScrub && !self._cmDrag && !self.isMouseSelecting) return;
+    if (self.isMouseSelecting) e.preventDefault();
+    if (!pendingDrag) requestAnimationFrame(flushDrag);
+    pendingDrag = e;
+  });
+
+  var onDragMove = function(e) {
     // Handle active Unit / #v(...) scrubbing
     if (self.activeScrub) {
       var dy = self.activeScrub.startY - e.clientY;
@@ -1207,7 +1247,6 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     }
 
     if (!self.isMouseSelecting) return;
-    e.preventDefault();
 
     // Enforce drag threshold so simple clicks never accidentally create a range selection
     if (!self.hasExceededDragThreshold) {
@@ -1257,8 +1296,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         primary.preferredX = dragModelX;
         self.cursorEngine.renderSelections(self.cursors);
         self.cursorEngine.renderCarets(self.cursors);
-        self.updateFooterStats();
-        self.updateDebugInspector();
+        self.scheduleChromeUpdate();
       }
       return;
     }
@@ -1274,8 +1312,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         primary.preferredX = dragModelX;
         self.cursorEngine.renderSelections(self.cursors);
         self.cursorEngine.renderCarets(self.cursors);
-        self.updateFooterStats();
-        self.updateDebugInspector();
+        self.scheduleChromeUpdate();
       }
       return;
     }
@@ -1289,13 +1326,13 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       } else {
         self.cursorEngine.renderSelections(self.cursors);
         self.cursorEngine.renderCarets(self.cursors);
-        self.updateFooterStats();
-        self.updateDebugInspector();
+        self.scheduleChromeUpdate();
       }
     }
-  });
+  };
 
   window.addEventListener('mouseup', function(e) {
+    flushDrag();
     self._cmDrag = null;
     if (self._crossDragging) {
       // A selection that ended up back inside one block reopens its editor.
@@ -1523,6 +1560,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
           cur.anchor = cur.head;
         } else {
           var nextOff = Math.max(0, Math.min(self.rawSource.length, cur.head + dir));
+          if (self.cursorEngine.isInsideEscape(nextOff)) nextOff += dir;
           var isOffsetRendered = function(off) {
             var segs = self.cursorEngine && self.cursorEngine.segments;
             if (!segs) return true;

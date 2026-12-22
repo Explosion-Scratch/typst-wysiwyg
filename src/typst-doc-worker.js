@@ -8,9 +8,12 @@
 // Protocol: main posts {id, type, ...}; worker replies {id, ok, result|error}.
 // Not all-in-one-lite: that entry assigns window.$typst, which throws in a worker.
 import { $typst, TypstSnippet } from '@myriaddreamin/typst.ts/dist/esm/contrib/snippet.mjs';
+import { CompileFormatEnum } from '@myriaddreamin/typst.ts/dist/esm/compiler.mjs';
 import { FetchPackageRegistry, preloadRemoteFonts } from '@myriaddreamin/typst.ts/dist/esm/main.mjs';
 import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url';
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
+
+import { carvePages, lastPageOf } from './svg-pages.js';
 
 const packageBytes = new Map();
 let localMode = false;
@@ -129,7 +132,7 @@ function rebaseIncremental() {
 async function compileDoc(msg) {
   await syncFiles(msg);
   const compiler = await $typst.getCompiler();
-  await compiler.addSource(msg.mainPath, msg.source);
+  for (const s of msg.sources) await compiler.addSource(s.path, s.content);
   const t0 = performance.now();
   let compiled;
   try {
@@ -164,7 +167,15 @@ async function compileDoc(msg) {
       throw err;
     }
   }
-  return { svg, diagnostics, compileMs };
+  let pages = null;
+  if (svg && svg.includes('<svg')) {
+    try {
+      pages = carvePages(svg, msg.pageWidthPt, msg.pageHeightPt);
+    } catch (err) {
+      console.warn('[typst-doc-worker] could not split pages:', err);
+    }
+  }
+  return { svg, pages, diagnostics, compileMs };
 }
 
 // Compile and render a one-off document without touching the incremental state
@@ -182,6 +193,7 @@ async function renderOnce(msg) {
         await session.manipulateData({ action: 'reset', data: compiled.result });
         return await session.renderSvg({ format: 'vector', renderSession: session });
       });
+      if (msg.lastPage) svg = lastPageOf(svg);
     }
     return { svg, diagnostics: (compiled && compiled.diagnostics) || [] };
   } finally {
@@ -189,16 +201,24 @@ async function renderOnce(msg) {
   }
 }
 
+async function makePdf(msg) {
+  await syncFiles(msg);
+  const compiler = await $typst.getCompiler();
+  for (const s of msg.sources) await compiler.addSource(s.path, s.content);
+  const compiled = await compiler.compile({ mainFilePath: msg.mainPath, format: CompileFormatEnum.pdf, diagnostics: 'full' });
+  return { result: compiled && compiled.result, diagnostics: (compiled && compiled.diagnostics) || [], compileMs: 0 };
+}
+
 async function probe(msg) {
   const compiler = await $typst.getCompiler();
-  await $typst.mapShadow(msg.probePath, new TextEncoder().encode(msg.probeDoc));
+  for (const s of msg.sources) await compiler.addSource(s.path, s.content);
   try {
-    return await compiler.runWithWorld({ mainFilePath: msg.probePath }, async (world) => {
+    return await compiler.runWithWorld({ mainFilePath: msg.mainPath }, async (world) => {
       await world.compile({ diagnostics: 'none' });
       return await world.query({ selector: '<__pb>', field: 'value' });
     });
   } finally {
-    await $typst.unmapShadow(msg.probePath);
+    for (const s of msg.after) await compiler.addSource(s.path, s.content);
   }
 }
 
@@ -209,7 +229,7 @@ async function reset() {
   rebaseIncremental();
 }
 
-const handlers = { init, sync: syncFiles, compile: compileDoc, render: renderOnce, probe, reset };
+const handlers = { init, sync: syncFiles, compile: compileDoc, render: renderOnce, pdf: makePdf, probe, reset };
 
 // Serialize: the compiler is single-threaded and the incremental state must
 // advance in order.

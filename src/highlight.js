@@ -5,7 +5,9 @@ import { escapeHtml } from './config.js';
  * 9. TYPST SYNTAX HIGHLIGHTER & EXPRESSION-SAFE UNIT SCRUBBER
  *************************************************************************/
 var TypstSyntaxHighlighter = {
-  tokenRegex: /^(\s*={1,6}\s+[^\n]*)|(\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|("(?:\\.|[^"\\\n])*")|(#?<[a-zA-Z_][a-zA-Z0-9_.:-]*>|@[a-zA-Z_][a-zA-Z0-9_.:-]*)|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)(?![a-zA-Z0-9_-]))|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|([a-zA-Z_][a-zA-Z0-9_-]*(?=\s*:))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)(?![a-zA-Z0-9_])|(0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|-?\d+(?:\.\d+)?)(?![a-zA-Z0-9_])|(\$)|([#\(\)\[\]\{\}:.,+=\-\*\/<>|"']+)|(\s+)|([^\s#\(\)\[\]\{\}:.,+=\-\*\/<>|"']+)/gm,
+  // Punctuation runs stop before a quote, `#`, comment or label, each of which
+  // starts a token of its own.
+  tokenRegex: /^(\s*={1,6}\s+[^\n]*)|((?<!:)\/\/[^\n]*|\/\*[\s\S]*?\*\/)|(#?(?:rgb|luma)\(\s*(?:"#[0-9a-fA-F]{3,8}"|'#[0-9a-fA-F]{3,8}'|[^)\n]+)\s*\))|("(?:\\.|[^"\\\n])*")|(#?<[a-zA-Z_][a-zA-Z0-9_.:-]*>|@[a-zA-Z_][a-zA-Z0-9_.:-]*)|(#?(?:let|set|show|import|include|context|if|else|for|while|in|return|and|or|not|true|false|none|auto)(?![a-zA-Z0-9_-]))|(#?[a-zA-Z_][a-zA-Z0-9_-]*(?=\s*[\(\[]))|([a-zA-Z_][a-zA-Z0-9_-]*(?=\s*:))|(-?\d+(?:\.\d+)?)(pt|mm|cm|in|em|%|deg|rad|fr)(?![a-zA-Z0-9_])|(0x[0-9a-fA-F]+|0b[01]+|0o[0-7]+|-?\d+(?:\.\d+)?)(?![a-zA-Z0-9_])|(\$)|((?:(?!\/\*|(?<!:)\/\/|<[a-zA-Z_][a-zA-Z0-9_.:-]*>)[\(\)\[\]\{\}:.,+=\-\*\/<>|'])+|[#"\/<])|(\s+)|([a-zA-Z_][a-zA-Z0-9_-]*|[^\s#\(\)\[\]\{\}:.,+=\-\*\/<>|"'$]+)/gm,
 
   // Checks whether a unit token in rawCode is part of a binary expression like `2pt + col`
   isCompoundUnitExpression: function(rawCode, matchIndex, matchLen) {
@@ -65,7 +67,9 @@ var TypstSyntaxHighlighter = {
     return swatches;
   },
 
-  renderSyntaxSpan: function(rawCode, absStart, segKind, scope) {
+  // `state` ({} at first) carries open brackets from one line to the next when
+  // code is rendered line by line.
+  renderSyntaxSpan: function(rawCode, absStart, segKind, scope, state) {
     var kind = segKind || 'chip-inner';
     if (!rawCode) {
       return '<span class="t-run" data-seg-start="' + absStart + '" data-seg-end="' + absStart + '" data-seg-kind="' + kind + '"></span>';
@@ -73,7 +77,8 @@ var TypstSyntaxHighlighter = {
     var out = '';
     var re = new RegExp(this.tokenRegex.source, 'gm');
     var m;
-    var modeStack = [];
+    var modeStack = (state && state.modeStack) || [];
+    if (state) state.modeStack = modeStack;
     var afterCall = false;
     var afterCallParen = false;
     while ((m = re.exec(rawCode)) !== null) {
@@ -193,9 +198,10 @@ var TypstSyntaxHighlighter = {
         cls = 'tok-sym';
         for (var si = 0; si < tok.length; si++) {
           var sch = tok[si];
+          var prevCh = rawCode[m.index + si - 1];
           var curTop = modeStack.length ? modeStack[modeStack.length - 1] : 'root';
           if (sch === '(') {
-            if (afterCall || curTop === 'code-paren' || curTop === 'code-brace' || curTop === 'root') {
+            if (afterCall || prevCh === '#' || curTop === 'code-paren' || curTop === 'code-brace' || curTop === 'root') {
               modeStack.push('code-paren');
             }
             afterCall = false;
@@ -209,7 +215,7 @@ var TypstSyntaxHighlighter = {
             }
             afterCall = false;
           } else if (sch === '{') {
-            if (curTop !== 'content' || tok[si - 1] === '#') {
+            if (curTop !== 'content' || prevCh === '#') {
               modeStack.push('code-brace');
             }
             afterCall = false;
@@ -219,7 +225,7 @@ var TypstSyntaxHighlighter = {
             afterCall = false;
             afterCallParen = false;
           } else if (sch === '[') {
-            if (afterCall || afterCallParen || curTop === 'code-paren' || curTop === 'code-brace' || tok[si - 1] === '#') {
+            if (afterCall || afterCallParen || curTop === 'code-paren' || curTop === 'code-brace' || prevCh === '#') {
               modeStack.push('content');
             }
             afterCall = false;
@@ -239,6 +245,7 @@ var TypstSyntaxHighlighter = {
         afterCall = false;
         afterCallParen = false;
         var cleanIdent = tok.replace(/^#/, '');
+        if (rawCode[m.index - 1] === '#') cls = 'tok-param';
         if (Object.prototype.hasOwnProperty.call(TypstScopeEvaluator.namedColors, cleanIdent)) {
           var namedHex = TypstScopeEvaluator.namedColors[cleanIdent];
           var namedCol = TypstScopeEvaluator.parseHexColor(namedHex);
@@ -254,6 +261,37 @@ var TypstSyntaxHighlighter = {
     return out;
   }
 };
+
+// Typst's own semantic tokens (LSP encoding) as { from, to, cls } ranges.
+function semanticRanges(source, tokens) {
+  var legend = tokens.legend;
+  var data = tokens.data;
+  // Line starts computed once: looking each token up separately would split
+  // the whole document again per token.
+  var lineStarts = [0];
+  for (var k = 0; k < source.length; k++) {
+    if (source.charCodeAt(k) === 10) lineStarts.push(k + 1);
+  }
+  var safe = function(name) { return name.replace(/[^a-zA-Z0-9_-]/g, '-'); };
+  var ranges = [];
+  var line = 0;
+  var char = 0;
+  for (var i = 0; i + 4 < data.length; i += 5) {
+    line += data[i];
+    char = data[i] > 0 ? data[i + 1] : char + data[i + 1];
+    var type = legend.tokenTypes[data[i + 3]] || '';
+    var mods = data[i + 4];
+    if (type === 'text' && !mods) continue;
+    var next = line + 1 < lineStarts.length ? lineStarts[line + 1] - 1 : source.length;
+    var from = Math.min(lineStarts[Math.min(line, lineStarts.length - 1)] + char, next);
+    var cls = 'cm-sem-' + safe(type);
+    (legend.tokenModifiers || []).forEach(function(mod, m) {
+      if (mods & (1 << m)) cls += ' cm-sem-mod-' + safe(mod);
+    });
+    ranges.push({ from: from, to: from + data[i + 2], cls: cls });
+  }
+  return ranges;
+}
 
 function renderTypstMarkdownHtml(mdText, scope) {
   var raw = String(mdText || '').trim();
@@ -347,4 +385,4 @@ function renderTypstMarkdownHtml(mdText, scope) {
   return out;
 }
 
-export { TypstSyntaxHighlighter, renderTypstMarkdownHtml };
+export { TypstSyntaxHighlighter, semanticRanges, renderTypstMarkdownHtml };

@@ -1486,8 +1486,37 @@ body.file-viewer-open :is(
     touch-action: none;
 }
 
+/* A closed sidebar leaves a strip at the window edge to click or drag open. */
 .left-sidebar:not(.open) + .sidebar-resizer {
-    display: none;
+    width: 8px;
+    margin: 0 -8px 0 0;
+    cursor: e-resize;
+}
+
+.left-sidebar:not(.open) + .sidebar-resizer::after {
+    left: 0;
+}
+
+/* While it is dragged the sidebar has exactly the width under the pointer,
+   down to nothing; its content keeps a readable width and is cut off. */
+.left-sidebar.open.resizing {
+    width: var(--sidebar-width);
+    overflow: clip;
+    transition: none;
+}
+
+.left-sidebar.resizing > * {
+    min-width: 180px;
+}
+
+/* Scale the page as a layer during the drag instead of repainting it. */
+body.sidebar-resizing .typst-page {
+    will-change: transform;
+}
+
+body.sidebar-resizing {
+    cursor: col-resize;
+    user-select: none;
 }
 
 .sidebar-resizer::after {
@@ -1689,6 +1718,12 @@ body.file-viewer-open :is(
     border-radius: 12px;
     cursor: pointer;
     transition: background-color var(--dur-fast) ease;
+}
+
+/* Pages scrolled out of the pane cost nothing while it is resized. */
+.thumb-card {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 132px auto 190px;
 }
 
 .thumb-card:hover {
@@ -2628,6 +2663,29 @@ body.scrubbing * {
     background: var(--bg-hover);
 }
 
+button.ctx-item {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+}
+
+button.ctx-item:focus-visible {
+    background: var(--bg-hover);
+}
+
+.spell-note {
+    padding: 6px 8px;
+    color: var(--text-muted);
+}
+
+::highlight(misspelled) {
+    text-decoration: underline wavy var(--danger);
+    text-decoration-thickness: 1px;
+}
+
 .ctx-danger {
     color: var(--danger);
 }
@@ -3237,19 +3295,21 @@ body.file-viewer-open .fab-outline {
         animation: caretBlink 0.48s ease-in-out infinite alternate;
     }
 
-    /* Glide between positions; timing matches the CodeMirror cursor. */
-    .editor-caret {
-        transition:
-            left 65ms cubic-bezier(0.22, 1, 0.36, 1),
-            top 65ms cubic-bezier(0.22, 1, 0.36, 1),
-            height 65ms cubic-bezier(0.22, 1, 0.36, 1);
-    }
-
-    .editor-caret.caret-no-anim {
-        transition: none;
+    /* Restarts the blink when the caret moves (resetCaretBlink). */
+    .editor-caret.blink-again {
+        animation-name: caretBlinkAgain;
     }
 
     @keyframes caretBlink {
+        0% {
+            opacity: 1;
+        }
+        100% {
+            opacity: 0.55;
+        }
+    }
+
+    @keyframes caretBlinkAgain {
         0% {
             opacity: 1;
         }
@@ -4070,6 +4130,198 @@ body.file-viewer-open .fab-outline {
     color: var(--text-muted);
 }
 
+.typst-page.is-unplaced > * {
+    opacity: 0.35;
+}
+
+/* Placed layout: every block sits where Typst has it (placed-layout.js). */
+.is-placed .wysiwyg-block {
+    position: absolute;
+    z-index: 1;
+}
+
+.is-placed .wysiwyg-block > .vline,
+.is-placed .wysiwyg-block > .typ-wasm-block-editor,
+.is-placed .wysiwyg-block > .math-wrapper {
+    min-height: 0;
+    margin: 0;
+}
+
+.is-placed .wysiwyg-block > .par-tail {
+    position: absolute;
+    width: 100%;
+    --par-indent: 0;
+}
+
+.is-placed .typ-math-rendered,
+.is-placed .typ-wasm-block-render,
+.is-placed .typ-wasm-live-preview {
+    padding: 0;
+    margin: 0;
+}
+
+.is-placed .typ-math-rendered svg {
+    max-width: none;
+}
+
+.typ-math-piece {
+    clip-path: inset(-0.6em 0);
+    white-space: nowrap;
+}
+
+.typ-math-piece > span {
+    display: inline-block;
+}
+
+.vline.is-justified :is(.typ-cite-word, .t-cite-space) {
+    white-space: pre;
+}
+
+.is-placed .typ-wasm-live-preview {
+    border: 0;
+    background: none;
+}
+
+/* The code of the block being edited floats under it, moving nothing. */
+.is-placed .typ-wasm-block-editor > .code-group-box,
+.is-placed .math-wrapper > .code-group-box {
+    position: absolute;
+    top: 100%;
+    left: 0;
+    right: 0;
+    margin-top: 6px;
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+
+.is-placed .wysiwyg-block:has(.code-group-box.focused) {
+    z-index: 5;
+}
+
+/* An error needs more room than the text it stands for. */
+.is-placed .wysiwyg-block:has(> .err-code-box) {
+    z-index: 4;
+}
+
+
+.is-placed .wysiwyg-block > [class*="heading-"] {
+    line-height: inherit;
+    font-weight: var(--heading-weight, 700);
+}
+
+.is-placed .wysiwyg-block > [class*="heading-"][data-number]::before {
+    content: attr(data-number);
+    display: inline-block;
+    width: var(--placed-indent, auto);
+    white-space: nowrap;
+}
+
+.is-placed .typ-heading-marker {
+    position: absolute;
+    right: 100%;
+    padding-right: 4px;
+    text-transform: none;
+}
+
+.is-placed .wysiwyg-block:not(.has-caret) .typ-heading-marker {
+    visibility: hidden;
+}
+
+.is-placed .wysiwyg-block > :is(.list-bullet, .list-enum) {
+    padding-left: var(--placed-indent, 1.35em);
+}
+
+.is-placed .wysiwyg-block > :is(.list-bullet, .list-enum) .list-marker-gutter {
+    left: 0;
+    width: calc(var(--placed-indent, 1.35em) - 0.5em);
+    text-align: right;
+}
+
+.typ-aside {
+    display: none !important;
+}
+
+.typst-page.is-placed .typ-fn-ref:not(:hover, .is-editing) {
+    background: none;
+    color: inherit;
+}
+
+.typst-page.is-placed .typ-fn-ref {
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    font-size: 0.6em;
+    font-weight: inherit;
+    line-height: 1;
+    vertical-align: 0.55em;
+}
+
+/* Code that prints nothing here: a mark in the margin, opened on demand. */
+.is-placed .wysiwyg-block.is-chip:not(.is-open) {
+    width: 20px !important;
+    height: 13px;
+    border-radius: 3px;
+    cursor: pointer;
+    overflow: hidden;
+}
+
+.is-placed .is-chip:not(.is-open) > *,
+.is-placed .is-chip.is-label:not(.is-open)::before {
+    display: none;
+}
+
+.is-placed .is-chip:not(.is-open)::before {
+    content: attr(data-chip);
+    display: block;
+    text-align: center;
+    font: 600 9px/13px var(--font-mono);
+    color: var(--text-muted);
+    opacity: 0.7;
+}
+
+.is-placed .is-chip:not(.is-open, .is-label):hover {
+    background: var(--pill-bg);
+}
+
+.is-placed .is-chip.is-open {
+    z-index: 6;
+    padding: 4px;
+    border-radius: 6px;
+    background: var(--bg-page);
+    box-shadow: 0 0 0 1px var(--pill-border), 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+
+.is-placed .is-hole {
+    visibility: hidden;
+}
+
+.is-placed .auto-page-break-divider {
+    position: absolute;
+    left: 0;
+    right: 0;
+    margin-top: 0;
+    margin-bottom: 0;
+    box-sizing: border-box;
+}
+
+.placed-pages {
+    position: absolute;
+    inset: 0;
+}
+
+.placed-page {
+    position: absolute;
+    left: 0;
+    width: var(--page-width);
+    height: var(--page-min-height);
+}
+
+.placed-page > svg {
+    display: block;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+}
+
 /* Non-Layout-Shifting Render Error Icon Badge Next to Functions/Equations */
 .typ-render-err-badge {
     display: inline-flex;
@@ -4865,6 +5117,43 @@ body.rulers-active .ruler-v {
 }
 
 .ruler-h .ruler-track {
+    transform: translateX(var(--track-from, 0));
+}
+
+.ruler-v .ruler-track {
+    transform: translateY(var(--track-from, 0));
+}
+
+/* The tracks move with the scroller on the compositor, so they never trail
+   behind the page. The variables come from positionRulers. */
+@supports (animation-timeline: scroll()) and (timeline-scope: --a) {
+    .workspace-wrap {
+        timeline-scope: --workspace-x, --workspace-y;
+    }
+    .workspace-wrap > .workspace {
+        scroll-timeline: --workspace-x inline, --workspace-y block;
+    }
+    .ruler-h .ruler-track {
+        animation: rulerFollowX 1ms linear both;
+        animation-timeline: --workspace-x;
+    }
+    .ruler-v .ruler-track {
+        animation: rulerFollowY 1ms linear both;
+        animation-timeline: --workspace-y;
+    }
+}
+
+@keyframes rulerFollowX {
+    from { transform: translateX(var(--track-from)); }
+    to { transform: translateX(var(--track-to)); }
+}
+
+@keyframes rulerFollowY {
+    from { transform: translateY(var(--track-from)); }
+    to { transform: translateY(var(--track-to)); }
+}
+
+.ruler-h .ruler-track {
     height: 20px;
     --tick: light-dark(rgba(31, 41, 55, 0.35), rgba(255, 255, 255, 0.402));
     background:
@@ -5010,6 +5299,76 @@ body.ruler-dragging-y * {
     font-size: 10.5px;
 }
 
+/* ---------- First layout ----------
+   The page keeps its size but not its content until line and page breaks are
+   final. The source editor needs no layout, so it is never covered. */
+
+.layout-loading {
+    display: none;
+}
+
+.workspace-wrap.is-laying-out > .workspace:not(.source-mode) :is(.page-content, .selection-layer, .caret-layer, .editor-caret) {
+    visibility: hidden !important;
+}
+
+.workspace-wrap.is-laying-out > .workspace:not(.source-mode) + .layout-loading {
+    grid-area: 2 / 2;
+    z-index: 5;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 12px;
+    color: var(--text-muted);
+    font-size: 13px;
+}
+
+.layout-loading-body {
+    display: grid;
+    gap: 6px;
+    width: 240px;
+}
+
+.layout-loading-bar {
+    height: 4px;
+    border-radius: 2px;
+    overflow: hidden;
+    background: light-dark(rgba(31, 41, 55, 0.12), rgba(255, 255, 255, 0.14));
+}
+
+.layout-loading-bar > span {
+    display: block;
+    height: 100%;
+    border-radius: inherit;
+    background: var(--accent);
+    transform: scaleX(0.02);
+    transform-origin: left;
+    transition: transform 3s cubic-bezier(0.1, 0.6, 0.3, 1);
+    will-change: transform;
+}
+
+.layout-loading-detail {
+    min-height: 1.4em;
+    color: var(--text-soft);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 768px) {
+    .workspace-wrap.is-laying-out > .workspace:not(.source-mode) + .layout-loading {
+        flex-direction: column;
+        gap: 16px;
+        padding: 24px;
+        font-size: 15px;
+        text-align: center;
+    }
+    .layout-loading-body {
+        width: min(280px, 100%);
+    }
+    .layout-loading-detail {
+        font-size: 13px;
+    }
+}
+
 /* ---------- Version history (src/history-view.js) ---------- */
 
 .btn-history {
@@ -5141,6 +5500,13 @@ body.ruler-dragging-y * {
     font-weight: 600;
 }
 
+.history-file {
+    min-width: 0;
+    max-width: 260px;
+    margin-left: 6px;
+    text-overflow: ellipsis;
+}
+
 .history-count {
     margin-left: auto;
     padding-right: 4px;
@@ -5186,9 +5552,10 @@ body.ruler-dragging-y * {
 
 /* Source changes */
 .hd-source {
-    --added-bg: light-dark(#e6f5f1, #16302b);
-    --added-mark: light-dark(#b9e3d9, #23594d);
-    --added-ink: light-dark(#0c7c66, #6fd0ba);
+    --added-bg: light-dark(#e6f5ec, #14301f);
+    --added-mark: light-dark(#b6e6c6, #1f5c37);
+    --removed-bg: light-dark(#fdecea, #381c1b);
+    --removed-mark: light-dark(#f8c9c4, #6b2b29);
     width: min(100%, 960px);
     margin: 0 auto;
     padding: 8px 0;
@@ -5223,12 +5590,10 @@ body.ruler-dragging-y * {
 
 .hd-line.hd-ins {
     background: var(--added-bg);
-    color: var(--added-ink);
 }
 
-.hd-line.hd-del code {
-    color: var(--added-ink);
-    text-decoration: line-through;
+.hd-line.hd-del {
+    background: var(--removed-bg);
 }
 
 .hd-line ins {
@@ -5239,20 +5604,8 @@ body.ruler-dragging-y * {
 
 .hd-line del {
     border-radius: 2px;
-    background: var(--bg-active);
-}
-
-.hd-fold > summary {
-    padding: 4px 14px 4px 98px;
-    background: var(--bg-canvas);
-    color: var(--text-muted);
-    font-family: var(--font-sans);
-    font-size: 12px;
-    cursor: pointer;
-}
-
-.hd-fold > summary:hover {
-    color: var(--text-main);
+    background: var(--removed-mark);
+    text-decoration-color: light-dark(#b3403a, #e08a84);
 }
 
 /* Versions panel. The marker stays put; the list scrolls past it. */

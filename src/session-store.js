@@ -73,7 +73,11 @@ function writeRecord(key, value) {
 
 function mirrorSnapshot(snapshot) {
   try {
-    localStorage.setItem(MIRROR_KEY, JSON.stringify(snapshot));
+    // The undo history can be a hundred copies of the document: too slow to
+    // write on the main thread and past the storage quota. IndexedDB has it.
+    localStorage.setItem(MIRROR_KEY, JSON.stringify(Object.assign({}, snapshot, {
+      editor: Object.assign({}, snapshot.editor, { undoStack: undefined, redoStack: undefined }),
+    })));
     return true;
   } catch (err) {
     console.warn('Workspace localStorage mirror failed:', err);
@@ -141,10 +145,15 @@ function captureSnapshot(editor) {
 }
 
 function saveSnapshot(snapshot) {
-  var stable = typeof structuredClone === 'function'
-    ? structuredClone(snapshot)
-    : JSON.parse(JSON.stringify(snapshot));
-  var mirrored = mirrorSnapshot(stable);
+  var mirrored = mirrorSnapshot(snapshot);
+  // IndexedDB copies later, once the database is open; the lists may change.
+  var stable = Object.assign({}, snapshot, {
+    editor: Object.assign({}, snapshot.editor, {
+      cursors: snapshot.editor.cursors.map(function(c) { return Object.assign({}, c); }),
+      undoStack: snapshot.editor.undoStack.slice(),
+      redoStack: snapshot.editor.redoStack.slice(),
+    }),
+  });
   return writeRecord('session', stable).then(function(idbSaved) {
     return Boolean(idbSaved || mirrored);
   }).catch(function(err) {
@@ -164,7 +173,14 @@ function mirrorSession(editor) {
 async function restoreSession(editor) {
   var snapshot = await readRecord('session').catch(function() { return null; });
   var mirror = readMirror();
-  if (mirror && mirror.version === 1 && (!snapshot || (mirror.persistedAt || 0) > (snapshot.persistedAt || 0))) snapshot = mirror;
+  if (mirror && mirror.version === 1 && (!snapshot || (mirror.persistedAt || 0) > (snapshot.persistedAt || 0))) {
+    var older = snapshot && snapshot.editor;
+    if (older && mirror.editor && !mirror.editor.undoStack && older.rawSource === mirror.editor.rawSource) {
+      mirror.editor.undoStack = older.undoStack;
+      mirror.editor.redoStack = older.redoStack;
+    }
+    snapshot = mirror;
+  }
   var localMode = Boolean(TypstVFS.localMode);
   if (!snapshot || snapshot.version !== 1 || (!localMode && !snapshot.files)) return false;
 
@@ -193,6 +209,8 @@ async function restoreSession(editor) {
   if (activeLabel) activeLabel.textContent = activeEntry.name;
 
   var state = snapshot.editor || {};
+  // Caret and scroll position belong to the file that was open.
+  if (snapshot.activeFile !== activeEntry.name) state = Object.assign({}, state, { cursors: null, workspaceScrollTop: 0, sourceScrollTop: 0, selectedTableCells: null });
   editor.rawSource = !localMode && typeof state.rawSource === 'string' ? state.rawSource : activeEntry.content;
   editor.cursors = Array.isArray(state.cursors) && state.cursors.length ? state.cursors : [{ anchor: 0, head: 0, preferredX: null }];
   editor.cursors = editor.cursors.map(function(cursor) {

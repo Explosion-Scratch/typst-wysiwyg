@@ -9,7 +9,9 @@ import { escapeHtml, showToast } from './config.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 import { capture, listVersions } from './history-store.js';
-import { diffHunks, wordStats } from './text-diff.js';
+import { mapLine, sourceDiffHtml } from './source-diff.js';
+import { wordStats } from './text-diff.js';
+import { semanticRanges } from './highlight.js';
 import { CHANGE_COLOR, renderDiff } from './typst-diff.js';
 import { themeSvgColors } from './theme.js';
 import { icon } from './icons.js';
@@ -17,7 +19,6 @@ import { icon } from './icons.js';
 var MINUTE = 60 * 1000;
 var HOUR = 60 * MINUTE;
 var DAY = 24 * HOUR;
-var CONTEXT_LINES = 3;
 var MAX_CACHED = 16;
 var STALE = {};
 
@@ -72,82 +73,12 @@ function groupVersions(versions) {
 }
 
 // ---------------------------------------------------------------------------
-// Source diff
-
-function markWords(oldLine, newLine) {
-  var split = function(s) { return s.match(/\s+|[\p{L}\p{N}_]+|[^]/gu) || []; };
-  var a = split(oldLine);
-  var b = split(newLine);
-  var hunks = diffHunks(a, b);
-  var changed = hunks.reduce(function(n, h) { return n + h.a1 - h.a0 + h.b1 - h.b0; }, 0);
-  // Mostly different lines read better unmarked.
-  if (changed > (a.length + b.length) * 0.6) return [escapeHtml(oldLine), escapeHtml(newLine)];
-  var mark = function(tokens, from, to, tag) {
-    var out = '';
-    var pos = 0;
-    hunks.forEach(function(h) {
-      out += escapeHtml(tokens.slice(pos, h[from]).join(''));
-      if (h[to] > h[from]) out += '<' + tag + '>' + escapeHtml(tokens.slice(h[from], h[to]).join('')) + '</' + tag + '>';
-      pos = h[to];
-    });
-    return out + escapeHtml(tokens.slice(pos).join(''));
-  };
-  return [mark(a, 'a0', 'a1', 'del'), mark(b, 'b0', 'b1', 'ins')];
-}
-
-function sourceDiffHtml(oldSource, newSource) {
-  var a = oldSource.split('\n');
-  var b = newSource.split('\n');
-  var line = function(kind, oldNo, newNo, html, startsEdit) {
-    return '<div class="hd-line' + (kind ? ' hd-' + kind : '') + '"' + (startsEdit ? ' data-edit' : '') + '>' +
-      '<span class="hd-no">' + (oldNo || '') + '</span><span class="hd-no">' + (newNo || '') + '</span>' +
-      '<code>' + (html || ' ') + '</code></div>';
-  };
-  var html = '';
-  var x = 0;
-  var y = 0;
-  var hunks = diffHunks(a, b);
-
-  // Unchanged lines up to a[end], folding all but those next to a change.
-  var unchanged = function(end, isLast) {
-    var total = end - x;
-    var head = x === 0 ? 0 : CONTEXT_LINES;
-    var tail = isLast ? 0 : CONTEXT_LINES;
-    var fold = hunks.length && total > head + tail + 2;
-    for (var i = 0; i < total; i++, x++, y++) {
-      if (fold && i === head) html += '<details class="hd-fold"><summary>' + (total - head - tail) + ' unchanged lines</summary>';
-      html += line('', x + 1, y + 1, escapeHtml(a[x]));
-      if (fold && i === total - tail - 1) html += '</details>';
-    }
-  };
-
-  hunks.forEach(function(h) {
-    unchanged(h.a0, false);
-    var removed = [];
-    var added = [];
-    var paired = Math.min(h.a1 - h.a0, h.b1 - h.b0);
-    for (var i = 0; i < paired; i++) {
-      var marked = markWords(a[h.a0 + i], b[h.b0 + i]);
-      removed.push(marked[0]);
-      added.push(marked[1]);
-    }
-    for (var r = h.a0 + paired; r < h.a1; r++) removed.push(escapeHtml(a[r]));
-    for (var s = h.b0 + paired; s < h.b1; s++) added.push(escapeHtml(b[s]));
-    removed.forEach(function(text, k) { html += line('del', h.a0 + k + 1, 0, text, k === 0); });
-    added.forEach(function(text, k) { html += line('ins', 0, h.b0 + k + 1, text, k === 0 && !removed.length); });
-    x = h.a1;
-    y = h.b1;
-  });
-  unchanged(a.length, true);
-  return '<div class="hd-source">' + html + '</div>';
-}
-
-// ---------------------------------------------------------------------------
 // View
 
 export function initHistoryView(editor) {
   var dlg = null;
   var el = {};
+  var file = '';            // whose versions are listed
   var versions = [];
   var groups = [];
   var expanded = new Set(); // positions in `groups`
@@ -158,6 +89,8 @@ export function initHistoryView(editor) {
   var edits = [];
   var editAt = -1;
   var shownKey = '';
+  var shown = null;         // { mode, source } of the version on screen
+  var places = {};          // scroll position of each mode
   var loadSeq = 0;
   var rendered = new Map();
   var stats = new Map();
@@ -186,6 +119,7 @@ export function initHistoryView(editor) {
             '<button type="button" data-history-mode="document">Document</button>' +
             '<button type="button" data-history-mode="source">Source</button>' +
           '</div>' +
+          '<select class="tb-select history-file" aria-label="File"></select>' +
           '<span class="history-count" role="status"></span>' +
           '<button type="button" class="tb-btn" data-history-step="-1" data-tooltip="Previous edit" aria-label="Previous edit">' + icon('caretUp') + '</button>' +
           '<button type="button" class="tb-btn" data-history-step="1" data-tooltip="Next edit" aria-label="Next edit">' + icon('caretDown') + '</button>' +
@@ -203,6 +137,7 @@ export function initHistoryView(editor) {
 
     el.title = dlg.querySelector('.history-title');
     el.restore = dlg.querySelector('.history-restore');
+    el.file = dlg.querySelector('.history-file');
     el.count = dlg.querySelector('.history-count');
     el.stage = dlg.querySelector('.history-stage');
     el.timeline = dlg.querySelector('.history-timeline');
@@ -218,6 +153,7 @@ export function initHistoryView(editor) {
       if (e.key === 'Escape' && dlg.querySelector('.dropdown-menu.open')) e.preventDefault();
     });
     el.restore.addEventListener('click', restore);
+    el.file.addEventListener('change', function() { showFile(el.file.value); });
     el.scroller.addEventListener('scroll', onScroll, { passive: true });
     el.scroller.addEventListener('keydown', onTimelineKey);
     if (typeof ResizeObserver !== 'undefined') {
@@ -233,19 +169,11 @@ export function initHistoryView(editor) {
     if (isOpen()) return;
     editor.syncToVFS();
     capture(TypstVFS.activeFile, editor.rawSource);
-    versions = listVersions(TypstVFS.activeFile);
-    if (!versions.length) {
+    if (!listVersions(TypstVFS.activeFile).length) {
       showToast('No version history for this file yet');
       return;
     }
     if (!dlg) build();
-    groups = groupVersions(versions);
-    expanded.clear();
-    rendered.clear();
-    stats.clear();
-    selected = -1;
-    shownKey = '';
-    el.stage.innerHTML = '';
     // Only what is inside the dialog is drawn above the page.
     ['uiTooltip', 'statusToast'].forEach(function(id) {
       var node = document.getElementById(id);
@@ -255,8 +183,41 @@ export function initHistoryView(editor) {
     window.addEventListener('keydown', guardShortcuts, true);
     window.addEventListener('paste', stopEvent, true);
     setMode(mode);
-    renderRows(0);
+    var active = TypstVFS.normalizePath(TypstVFS.activeFile);
+    el.file.innerHTML = Object.keys(TypstVFS.files).filter(function(name) {
+      var entry = TypstVFS.files[name];
+      return name === active || (/\.typ$/i.test(name) && entry.kind === 'text' && entry.content.trim());
+    }).sort().map(function(name) { return '<option>' + escapeHtml(name) + '</option>'; }).join('');
+    showFile(active);
     el.scroller.focus({ preventScroll: true });
+  }
+
+  function currentSource() {
+    if (file === TypstVFS.normalizePath(TypstVFS.activeFile)) return editor.rawSource;
+    var entry = TypstVFS.getFile(file, null, false);
+    return entry ? entry.content : '';
+  }
+
+  function showFile(path) {
+    loadSeq++;
+    file = path;
+    el.file.value = path;
+    capture(file, currentSource());
+    versions = listVersions(file);
+    groups = groupVersions(versions);
+    expanded.clear();
+    rendered.clear();
+    stats.clear();
+    rows = [];
+    edits = [];
+    selected = -1;
+    shownKey = '';
+    shown = null;
+    places = {};
+    clearTimeout(timers.spinner);
+    el.stage.classList.remove('is-loading');
+    el.stage.innerHTML = '';
+    if (versions.length) renderRows({ i: 0, isGroup: true });
   }
 
   function onClose() {
@@ -274,6 +235,7 @@ export function initHistoryView(editor) {
     versions = [];
     rows = [];
     edits = [];
+    shown = null;
     rendered.clear();
     if (editor.viewMode === 'wysiwyg') editor.hiddenInput.focus({ preventScroll: true });
   }
@@ -315,8 +277,8 @@ export function initHistoryView(editor) {
       ? '<button type="button" class="history-toggle" data-history-toggle="' + row.group + '" aria-expanded="' + isOpenGroup + '" aria-label="' +
         (isOpenGroup ? 'Hide' : 'Show') + ' detailed versions">' + icon('caretRight') + '</button>'
       : '';
-    var name = row.i === 0 ? 'Current version' : '';
-    var count = row.isGroup && group.length > 1 && !isOpenGroup ? group.length + ' versions' : '';
+    var name = row.i === 0 && row.isGroup ? 'Current version' : '';
+    var count = row.isGroup && group.length > 1 ? group.length + ' versions' : '';
     return '<div class="' + classes + '">' + toggle +
       '<button type="button" class="history-pick" data-history-row="' + position + '">' +
         '<span class="history-time">' + escapeHtml(formatTime(v.t)) + '</span>' +
@@ -325,15 +287,18 @@ export function initHistoryView(editor) {
       '</button></div>';
   }
 
-  // Rebuild the list, keeping version `keep` under the marker. If it was
-  // folded away, its group takes its place.
+  // Rebuild the list, keeping row `keep` under the marker. If it was folded
+  // away, its group takes its place.
   function renderRows(keep) {
     rows = [];
     groups.forEach(function(group, g) {
       var isOpenGroup = expanded.has(g);
-      // A folded group shows everything that changed during it.
-      rows.push({ i: group[0], base: isOpenGroup ? group[0] + 1 : group[group.length - 1] + 1, group: g, isGroup: true });
-      if (isOpenGroup) group.slice(1).forEach(function(i) { rows.push({ i: i, base: i + 1, group: g, isGroup: false }); });
+      // A group shows everything that changed during it, against the version
+      // before it; the first group ever has only its own oldest version for
+      // that. Unfolded, it also lists each version with its own changes.
+      var before = Math.min(group[group.length - 1] + 1, versions.length - 1);
+      rows.push({ i: group[0], base: before > group[0] ? before : versions.length, group: g, isGroup: true });
+      if (isOpenGroup) group.forEach(function(i) { rows.push({ i: i, base: i + 1, group: g, isGroup: false }); });
     });
     var html = '';
     var day = '';
@@ -348,8 +313,8 @@ export function initHistoryView(editor) {
     el.list.innerHTML = html;
     el.list.querySelectorAll('.history-row').forEach(function(node, position) { rows[position].el = node; });
 
-    var next = rows.findIndex(function(r) { return r.i === keep; });
-    if (next === -1) next = rows.findIndex(function(r) { return r.isGroup && groups[r.group].indexOf(keep) !== -1; });
+    var next = rows.findIndex(function(r) { return r.i === keep.i && r.isGroup === keep.isGroup; });
+    if (next === -1) next = rows.findIndex(function(r) { return r.isGroup && groups[r.group].indexOf(keep.i) !== -1; });
     selected = -1;
     select(Math.max(0, next));
     layout();
@@ -421,7 +386,7 @@ export function initHistoryView(editor) {
 
   function toggleGroup(g) {
     if (groups[g].length < 2) return;
-    var keep = rows[selected].i;
+    var keep = rows[selected];
     var refocus = document.activeElement && document.activeElement.classList.contains('history-toggle');
     if (expanded.has(g)) expanded.delete(g);
     else expanded.add(g);
@@ -440,7 +405,7 @@ export function initHistoryView(editor) {
     });
     var version = versions[rows[position].i];
     el.title.textContent = fullLabel(version.t);
-    el.restore.disabled = version.source === editor.rawSource;
+    el.restore.disabled = version.source === currentSource();
     // Wait for the scroll to settle before compiling anything.
     clearTimeout(timers.load);
     timers.load = setTimeout(load, shownKey ? 160 : 0);
@@ -488,7 +453,11 @@ export function initHistoryView(editor) {
     if (key === shownKey) return;
     var seq = ++loadSeq;
 
-    if (mode === 'source') return show(key, sourceDiffHtml(base.source, version.source));
+    if (mode === 'source') {
+      var colors = await Promise.all([sourceColors(base.source), sourceColors(version.source)]);
+      if (seq !== loadSeq) return;
+      return show(key, sourceDiffHtml(base.source, version.source, colors[0], colors[1]), version.source);
+    }
 
     if (!rendered.has(key)) {
       clearTimeout(timers.spinner);
@@ -500,7 +469,7 @@ export function initHistoryView(editor) {
       try {
         var result = await renderDiff(base.source, version.source, function(source) {
           if (seq !== loadSeq) throw STALE;
-          return TypstWasmBridge.renderStandalone(source);
+          return TypstWasmBridge.renderStandalone(source, file);
         });
         pages = result && result.pages;
       } catch (err) {
@@ -516,20 +485,60 @@ export function initHistoryView(editor) {
     }
     show(key, '<div class="history-pages">' + rendered.get(key).map(function(svg) {
       return '<div class="svg-page-card">' + themeSvgColors(svg) + '</div>';
-    }).join('') + '</div>');
+    }).join('') + '</div>', version.source);
   }
 
-  function show(key, html) {
+  // Coloured by Typst's own parser, like the source editor.
+  async function sourceColors(source) {
+    if (!TypstWasmBridge.ready) return [];
+    try {
+      return semanticRanges(source, await TypstWasmBridge.getSemanticTokens(source));
+    } catch (err) {
+      console.warn('Could not highlight this version:', err);
+      return [];
+    }
+  }
+
+  // The reader's place: the scroll position, and in the source also the line
+  // at the top, since lines above it come and go between versions.
+  function readPlace() {
+    var place = { top: el.stage.scrollTop, source: shown.source, line: 0, offset: 0 };
+    if (shown.mode === 'source' && place.top > 0) {
+      var top = el.stage.getBoundingClientRect().top;
+      var row = Array.from(el.stage.querySelectorAll('[data-line]')).find(function(node) {
+        return node.getBoundingClientRect().bottom > top;
+      });
+      if (row) {
+        place.line = Number(row.dataset.line);
+        place.offset = row.getBoundingClientRect().top - top;
+      }
+    }
+    return place;
+  }
+
+  function restorePlace(place, source) {
+    el.stage.scrollTop = place.top;
+    if (!place.line) return;
+    var row = el.stage.querySelector('[data-line="' + mapLine(place.line, place.source, source) + '"]');
+    if (row) el.stage.scrollTop += row.getBoundingClientRect().top - el.stage.getBoundingClientRect().top - place.offset;
+  }
+
+  // `source` is the version shown; without it, `html` is only a message.
+  function show(key, html, source) {
     clearTimeout(timers.spinner);
+    if (shown) places[shown.mode] = readPlace();
     el.stage.classList.remove('is-loading');
     el.stage.innerHTML = html;
-    el.stage.scrollTop = 0;
+    shown = source === undefined ? null : { mode: mode, source: source };
+    var place = shown && places[mode];
+    if (place) restorePlace(place, source);
+    else el.stage.scrollTop = 0;
     shownKey = key;
     edits = mode === 'source' ? Array.from(el.stage.querySelectorAll('[data-edit]')) : findRenderedEdits();
     editAt = -1;
     updateCount();
-    // Start at the first change, unless it is already in view.
-    if (edits.length && edits[0].getBoundingClientRect().top > el.stage.getBoundingClientRect().bottom - 80) revealEdit(0);
+    // Open at the first change; after that the reader's place is kept.
+    if (!place && edits.length && edits[0].getBoundingClientRect().top > el.stage.getBoundingClientRect().bottom - 80) revealEdit(0);
   }
 
   // Neighbouring runs of marked text count as one edit.
@@ -572,10 +581,10 @@ export function initHistoryView(editor) {
     var row = rows[selected];
     if (!row) return;
     var version = versions[row.i];
-    var target = { source: version.source, suffix: fileSuffix(version.t), svg: null, pages: [] };
+    var target = { file: file, source: version.source, suffix: fileSuffix(version.t), svg: null, pages: [] };
     if (action.indexOf('export-') === 0) {
       showToast('Preparing this version…');
-      var out = await TypstWasmBridge.renderStandalone(version.source);
+      var out = await TypstWasmBridge.renderStandalone(version.source, file);
       if (!out.svg) {
         showToast('This version has errors: ' + (out.errors[0] ? out.errors[0].message : 'it could not be compiled'));
         return;
@@ -586,12 +595,14 @@ export function initHistoryView(editor) {
     await editor.executeAction(action, target);
     // The PDF compile left this version's text in the compiler; make the next
     // sync put the current text back.
-    delete TypstVFS._syncedSignatures['/' + TypstVFS.normalizePath(TypstVFS.activeFile)];
+    delete TypstVFS._syncedSignatures['/' + file];
   }
 
   function restore() {
     var version = versions[rows[selected].i];
+    var path = file;
     dlg.close();
+    if (path !== TypstVFS.normalizePath(TypstVFS.activeFile)) editor.switchToFile(path);
     capture(TypstVFS.activeFile, editor.rawSource);
     editor.pushUndo();
     editor.destroyActiveInlineCm();

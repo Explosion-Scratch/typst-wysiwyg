@@ -200,6 +200,27 @@ const BUILTIN_DETAILS = {
   lorem: 'Placeholder text', place: 'Place content absolutely', stack: 'Stack content',
 };
 
+// Functions whose one essential argument is content: `#footnote[...]`.
+const CONTENT_FUNCTIONS = new Set([
+  'footnote', 'emph', 'strong', 'underline', 'overline', 'strike', 'highlight',
+  'smallcaps', 'super', 'sub', 'quote', 'heading', 'hide',
+]);
+
+// What accepting `label` over src[from..to) should insert when it completes
+// such a function in markup, or null to insert the suggestion as it is. Inside
+// code (`#set footnote`, arguments) the usual parentheses are right.
+export function contentCallInsert(label, src, from, to, insert) {
+  const name = String(label || '').replace(/^#/, '');
+  if (!CONTENT_FUNCTIONS.has(name)) return null;
+  // Suggestions such as `footnote.entry` or `quote(block: true)` stay as they are.
+  if (!new RegExp('^#?' + name + '(?:\\(\\)|\\[\\])?$').test(String(insert || name))) return null;
+  let hash = '';
+  if (src[from] === '#' || String(insert || '').startsWith('#')) hash = '#';
+  else if (src[from - 1] !== '#') return null;
+  if (src[to] === '[' || src[to] === '(') return { insert: hash + name, cursorBack: 0 };
+  return { insert: hash + name + '[]', cursorBack: 1 };
+}
+
 function parseSnippetText(rawInsert) {
   const str = String(rawInsert || '');
   let cursorBack = 0;
@@ -1208,10 +1229,11 @@ export function createTinymistCmCompletionSource({ getFileName, getBlockStart, g
         type: it.kind === 'fn' ? 'function' : it.kind === 'kw' ? 'keyword' : it.kind === 'cite' || it.kind === 'label' ? 'constant' : 'variable',
         boost: -i,
         apply: (view, _c, aFrom, aTo) => {
-          const ins = String(it.insert || it.label);
+          const call = contentCallInsert(it.label, view.state.doc.toString(), aFrom, aTo, it.insert);
+          const ins = call ? call.insert : String(it.insert || it.label);
           view.dispatch({
             changes: { from: aFrom, to: aTo, insert: ins },
-            selection: { anchor: aFrom + ins.length - (it.cursorBack || 0) },
+            selection: { anchor: aFrom + ins.length - ((call || it).cursorBack || 0) },
           });
         },
       })),
@@ -1322,7 +1344,13 @@ export function createTinymistCmCompletionSource({ getFileName, getBlockStart, g
           const deltaShift = mappedChanges.reduce((acc, c) => (c.to <= itemFrom ? acc + (c.insert.length - (c.to - c.from)) : acc), 0);
           const adjFrom = Math.max(0, itemFrom + deltaShift);
           const adjTo = Math.max(adjFrom, itemTo + deltaShift);
-          if (isSnippet) {
+          const call = contentCallInsert(rawCopy.label, view.state.doc.toString(), adjFrom, adjTo, isSnippet ? parseSnippetText(insertRaw).text : insertRaw);
+          if (call) {
+            view.dispatch({
+              changes: { from: adjFrom, to: adjTo, insert: call.insert },
+              selection: { anchor: adjFrom + call.insert.length - call.cursorBack },
+            });
+          } else if (isSnippet) {
             cmSnippet(lspSnippetToCmTemplate(insertRaw))(view, _completion, adjFrom, adjTo);
           } else {
             view.dispatch({

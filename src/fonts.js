@@ -65,7 +65,7 @@ export async function resolveSystemFontUrls(families) {
     if (!res.ok) return [];
     var body = await res.json();
     var list = Array.isArray(body && body.fonts) ? body.fonts : [];
-    return list.map(function(f) { return '/api/fonts/file?id=' + encodeURIComponent(f.id); });
+    return list.map(function(f) { return '/api/fonts/file?id=' + encodeURIComponent(f.id) + '&family=' + encodeURIComponent(f.family); });
   } catch (_) {
     return [];
   }

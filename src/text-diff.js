@@ -5,7 +5,7 @@
 // the differing middle is reported as one replacement.
 var MAX_EDITS = 1000;
 
-export function diffHunks(a, b) {
+export function diffHunks(a, b, maxEdits) {
   var start = 0;
   var endA = a.length;
   var endB = b.length;
@@ -13,7 +13,7 @@ export function diffHunks(a, b) {
   while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
   if (start === endA && start === endB) return [];
 
-  var matches = start === endA || start === endB ? [] : matchMiddle(a, b, start, endA, endB);
+  var matches = start === endA || start === endB ? [] : matchMiddle(a, b, start, endA, endB, maxEdits || MAX_EDITS);
   var hunks = [];
   var x = start;
   var y = start;
@@ -26,27 +26,28 @@ export function diffHunks(a, b) {
 }
 
 // Matching index pairs inside a[start..endA) and b[start..endB).
-function matchMiddle(a, b, start, endA, endB) {
+function matchMiddle(a, b, start, endA, endB, maxEdits) {
   var n = endA - start;
   var m = endB - start;
-  var max = Math.min(MAX_EDITS, n + m);
+  var max = Math.min(maxEdits, n + m);
   var off = max + 1;
   var v = new Int32Array(2 * max + 3);
   var trace = [];
   for (var d = 0; d <= max; d++) {
-    trace.push(v.slice());
+    // Only the diagonals this round can read.
+    trace.push(v.slice(off - d - 1, off + d + 2));
     for (var k = -d; k <= d; k += 2) {
       var x = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? v[off + k + 1] : v[off + k - 1] + 1;
       var y = x - k;
       while (x < n && y < m && a[start + x] === b[start + y]) { x++; y++; }
       v[off + k] = x;
-      if (x >= n && y >= m) return backtrack(trace, d, n, m, off, start);
+      if (x >= n && y >= m) return backtrack(trace, d, n, m, start);
     }
   }
   return [];
 }
 
-function backtrack(trace, d, x, y, off, start) {
+function backtrack(trace, d, x, y, start) {
   var pairs = [];
   for (; d >= 0; d--) {
     var prevX = 0;
@@ -54,6 +55,7 @@ function backtrack(trace, d, x, y, off, start) {
     if (d > 0) {
       var v = trace[d];
       var k = x - y;
+      var off = d + 1;
       var prevK = k === -d || (k !== d && v[off + k - 1] < v[off + k + 1]) ? k + 1 : k - 1;
       prevX = v[off + prevK];
       prevY = prevX - prevK;

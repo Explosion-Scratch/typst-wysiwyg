@@ -47,7 +47,8 @@ export class LocalWorkspaceAPI {
 
   async readFile(path) {
     var response = await this.request('/api/file?path=' + encodeURIComponent(path));
-    var data = await response.arrayBuffer();
+    // A typed array: the compiler reads `.length`, which a bare buffer lacks.
+    var data = new Uint8Array(await response.arrayBuffer());
     return {
       data,
       meta: {

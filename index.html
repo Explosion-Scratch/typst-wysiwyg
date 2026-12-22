@@ -384,7 +384,7 @@
             <div class="sidebar-resizer" id="sidebarResizer" role="separator" aria-orientation="vertical" aria-label="Resize sidebar" tabindex="0"></div>
 
             <!-- Main Workspace (WYSIWYG / Source / Preview) -->
-            <div class="workspace-wrap" id="workspaceWrap">
+            <div class="workspace-wrap is-laying-out" id="workspaceWrap">
                 <div class="ruler-corner" aria-hidden="true"></div>
                 <div class="ruler-h" id="rulerH" aria-hidden="true"></div>
                 <div class="ruler-v" id="rulerV" aria-hidden="true"></div>
@@ -398,6 +398,7 @@
                     </div>
                     <div class="source-mode-container" id="sourceModeContainer"></div>
                 </main>
+                <div class="layout-loading" role="status"><span class="thumb-spinner" aria-hidden="true"></span><div class="layout-loading-body"><span id="loadingStep">Loading document…</span><div class="layout-loading-bar" id="loadingBar" role="progressbar" aria-label="Loading document" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><span></span></div><span class="layout-loading-detail" id="loadingDetail"></span></div></div>
             </div>
 
             <!-- Debug Drawer (More → Developer tools) -->

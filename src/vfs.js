@@ -3,6 +3,25 @@ import { EditorConfig, EditorDefaults, showToast } from './config.js';
 /*************************************************************************
  * 3. VIRTUAL FILE SYSTEM (Recursive Directories & MIME-Aware Detection)
  *************************************************************************/
+// Larger images are shown from a blob, and only compiled when a file names them.
+var LARGE_ASSET_BYTES = 4 << 20;
+var byteSignatures = new WeakMap();
+
+function byteSignature(bytes) {
+  var known = byteSignatures.get(bytes);
+  if (known) return known;
+  var view = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
+  // ponytail: FNV-1a is sufficient for cache invalidation; use SHA-256 if collisions matter.
+  var hash = 2166136261;
+  for (var i = 0; i < view.length; i++) {
+    hash ^= view[i];
+    hash = Math.imul(hash, 16777619);
+  }
+  var signature = 'b:' + view.length + ':' + (hash >>> 0);
+  byteSignatures.set(bytes, signature);
+  return signature;
+}
+
 var TypstVFS = {
   activeFile: EditorConfig.files.defaultMain,
   directoryHandle: null,
@@ -70,6 +89,22 @@ var TypstVFS = {
     });
   },
 
+  // What an <img> can show for an image's bytes.
+  imageContent: async function(bytes, mime) {
+    if (bytes.byteLength > LARGE_ASSET_BYTES) return URL.createObjectURL(new Blob([bytes], { type: mime || 'image/png' }));
+    return await this.bytesToDataUrl(bytes, mime);
+  },
+
+  // Large files that no source mentions would only cost memory in the compiler.
+  isUnusedAsset: function(entry) {
+    if (this.syncAllAssets || !entry.bytes || entry.bytes.byteLength <= LARGE_ASSET_BYTES) return false;
+    var base = entry.name.split('/').pop();
+    var files = this.files;
+    return !Object.keys(files).some(function(name) {
+      return /\.typ$/i.test(name) && String(files[name].content).indexOf(base) !== -1;
+    });
+  },
+
   loadLocalWorkspace: async function(snapshot, api) {
     this.localMode = true;
     this.localApi = api || this.localApi;
@@ -77,9 +112,19 @@ var TypstVFS = {
     var files = {};
     var etags = {};
     var baseSources = {};
+    var api = this.localApi;
+    var results = new Array(snapshot.files.length);
+    var next = 0;
+    var readNext = async function() {
+      while (next < results.length) {
+        var at = next++;
+        results[at] = await api.readFile(snapshot.files[at].path);
+      }
+    };
+    await Promise.all([1, 2, 3, 4, 5, 6].map(readNext));
     for (var i = 0; i < snapshot.files.length; i++) {
       var meta = snapshot.files[i];
-      var result = await this.localApi.readFile(meta.path);
+      var result = results[i];
       var kind = meta.kind || this.detectFileKind(meta.path, meta.mime);
       var content = '';
       var bytes = result.data;
@@ -87,7 +132,7 @@ var TypstVFS = {
         content = new TextDecoder().decode(bytes);
         if (content.indexOf(String.fromCharCode(0)) !== -1) kind = 'binary';
       } else if (kind === 'image') {
-        content = await this.bytesToDataUrl(bytes, meta.mime);
+        content = await this.imageContent(bytes, meta.mime);
       }
       files[meta.path] = {
         name: meta.path,
@@ -234,22 +279,14 @@ var TypstVFS = {
     if (!bytes && entry.kind !== 'image') {
       return 't:' + (typeof entry.content === 'string' ? entry.content.length + ':' + entry.content : '');
     }
-    var length = bytes ? bytes.byteLength : String(entry.content || '').length;
-    // ponytail: FNV-1a is sufficient for cache invalidation; use SHA-256 if collisions matter.
+    if (bytes) return byteSignature(bytes);
+    var content = String(entry.content || '');
     var hash = 2166136261;
-    if (bytes) {
-      for (var i = 0; i < bytes.length; i++) {
-        hash ^= bytes[i];
-        hash = Math.imul(hash, 16777619);
-      }
-    } else {
-      var content = String(entry.content || '');
-      for (var c = 0; c < content.length; c++) {
-        hash ^= content.charCodeAt(c);
-        hash = Math.imul(hash, 16777619);
-      }
+    for (var c = 0; c < content.length; c++) {
+      hash ^= content.charCodeAt(c);
+      hash = Math.imul(hash, 16777619);
     }
-    return 'b:' + length + ':' + (hash >>> 0);
+    return 'b:' + content.length + ':' + (hash >>> 0);
   },
 
   createTempFilePath: function(activeFile, label) {
@@ -366,6 +403,7 @@ var TypstVFS = {
     for (var i = 0; i < names.length; i++) {
       var fn = names[i];
       var entry = this.files[fn];
+      if (this.isUnusedAsset(entry)) continue;
       var vfsPath = '/' + this.normalizePath(fn);
       var sig = this.getFileSignature(entry);
       if (this._syncedSignatures[vfsPath] === sig) continue;

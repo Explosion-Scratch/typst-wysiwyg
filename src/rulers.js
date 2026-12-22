@@ -48,7 +48,11 @@ TypstWYSIWYGEditor.prototype.scheduleRulerUpdate = function() {
   this._rulerFrame = requestAnimationFrame(function() { self.updateRulers(); });
 };
 
-// Cheap per-scroll update: slide the tracks to follow the page.
+// Where scroll timelines exist, CSS slides the tracks in step with the page
+// (see .ruler-track) and only needs to know where they start and how far the
+// workspace scrolls. Elsewhere every scroll event positions them.
+var followsScroll = typeof CSS !== 'undefined' && CSS.supports && CSS.supports('(animation-timeline: scroll()) and (timeline-scope: --a)');
+
 TypstWYSIWYGEditor.prototype.positionRulers = function() {
   var hTrack = this._rulerHTrack;
   var vTrack = this._rulerVTrack;
@@ -56,8 +60,19 @@ TypstWYSIWYGEditor.prototype.positionRulers = function() {
   var pageRect = this.pageEl.getBoundingClientRect();
   var hRect = hTrack.parentNode.getBoundingClientRect();
   var vRect = vTrack.parentNode.getBoundingClientRect();
-  hTrack.style.transform = 'translateX(' + (pageRect.left - hRect.left).toFixed(1) + 'px)';
-  vTrack.style.transform = 'translateY(' + (pageRect.top - vRect.top).toFixed(1) + 'px)';
+  var ws = this.workspaceEl;
+  var set = function(ruler, at, scrolled, range) {
+    ruler.style.setProperty('--track-from', (at + (followsScroll ? scrolled : 0)).toFixed(1) + 'px');
+    ruler.style.setProperty('--track-to', (at + scrolled - range).toFixed(1) + 'px');
+  };
+  var rangeX = ws.scrollWidth - ws.clientWidth;
+  var rangeY = ws.scrollHeight - ws.clientHeight;
+  var x = pageRect.left - hRect.left;
+  var y = pageRect.top - vRect.top;
+  var left = ws.scrollLeft;
+  var top = ws.scrollTop;
+  set(hTrack.parentNode, x, left, rangeX);
+  set(vTrack.parentNode, y, top, rangeY);
 };
 
 // The vertical ruler in pieces: ruler positions `from`..`to` (px down the
@@ -232,7 +247,7 @@ export function initRulers(editor) {
   try { stored = localStorage.getItem(STORAGE_KEY); } catch (_) {}
   editor.setRulersVisible(stored !== '0');
   window.addEventListener('resize', function() { editor.scheduleRulerUpdate(); });
-  if (editor.workspaceEl) {
+  if (editor.workspaceEl && !followsScroll) {
     editor.workspaceEl.addEventListener('scroll', function() {
       if (document.body.classList.contains('rulers-active')) editor.positionRulers();
     }, { passive: true });

@@ -6,6 +6,7 @@
 // the O(document) statement scan is memoized on the last source seen.
 var _scanCacheSource = null;
 var _scanCacheStatements = null;
+var _preambleCache = { scanned: null, byCount: [] };
 
 export function topLevelStatements(rawSource) {
   if (_scanCacheSource !== rawSource) {
@@ -43,6 +44,14 @@ export function extractPreambleLines(rawSource, snippetCode, mode, beforeOffset)
   var limit = typeof beforeOffset === 'number' && beforeOffset >= 0 ? beforeOffset : Infinity;
   var statements = [];
   var scanned = topLevelStatements(rawSource);
+  // Typst snippets take every statement before them, whatever they contain.
+  var shared = mode === 'block-typst' || mode === 'inline-typst';
+  var before = 0;
+  if (shared) {
+    while (before < scanned.length && scanned[before].start < limit) before++;
+    if (_preambleCache.scanned !== scanned) _preambleCache = { scanned: scanned, byCount: [] };
+    if (_preambleCache.byCount[before] !== undefined) return _preambleCache.byCount[before];
+  }
   for (var si = 0; si < scanned.length; si++) {
     var entry = scanned[si];
     if (entry.start >= limit) break;
@@ -51,7 +60,9 @@ export function extractPreambleLines(rawSource, snippetCode, mode, beforeOffset)
     if (/^#show\s*:/.test(stmt)) continue;
     if (!/^#set\s+page\b/.test(stmt) || (mode === 'block-math' && /\bwidth\s*:\s*auto\b/.test(stmt))) statements.push(stmt);
   }
-  return finishPreamble(statements, snippetCode, mode);
+  var preamble = finishPreamble(statements, snippetCode, mode);
+  if (shared) _preambleCache.byCount[before] = preamble;
+  return preamble;
 }
 
 // Collect statements that sit at the document's top level. Lines nested in a

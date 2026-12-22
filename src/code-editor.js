@@ -38,7 +38,7 @@ import { tags } from '@lezer/highlight';
 
 import { TypstScopeEvaluator } from './scope.js';
 import { parsePastedLinkUrl, createTypstLink } from './config.js';
-import { TypstSyntaxHighlighter, renderTypstMarkdownHtml } from './highlight.js';
+import { TypstSyntaxHighlighter, semanticRanges, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
@@ -367,7 +367,15 @@ export const themedChrome = {
   },
 };
 
+// Made once each: a new theme adds a style sheet, and restyles the whole page,
+// every time an editor opens.
+const typstThemes = new Map();
 function createTypstTheme(isFullSource) {
+  if (!typstThemes.has(isFullSource)) typstThemes.set(isFullSource, buildTypstTheme(isFullSource));
+  return typstThemes.get(isFullSource);
+}
+
+function buildTypstTheme(isFullSource) {
   return EditorView.theme({
     '&': {
       backgroundColor: isFullSource ? 'var(--bg-page)' : 'transparent',
@@ -395,7 +403,6 @@ function createTypstTheme(isFullSource) {
     '.cm-cursor, .cm-dropCursor': {
       borderLeftColor: 'var(--accent)',
       borderLeftWidth: '1.8px',
-      transition: 'left 65ms cubic-bezier(0.22, 1, 0.36, 1), top 65ms cubic-bezier(0.22, 1, 0.36, 1)',
     },
     '.cm-gutters': {
       backgroundColor: 'light-dark(#f7f7f5, #1e2022)',
@@ -757,7 +764,8 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
           this._timer = null;
           this._seq = 0;
           this._destroyed = false;
-          this.scheduleFetch(view, 0);
+          // Show the editor first; provisional colours are already there.
+          this.scheduleFetch(view, 60);
         }
 
         update(update) {
@@ -785,7 +793,7 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
           try {
             // Typst's own parser, from the bundled compiler. Tinymist keeps
             // answering with tokens of an older revision after an edit.
-            const { legend, data } = await TypstWasmBridge.getSemanticTokens(fullText);
+            const tokens = await TypstWasmBridge.getSemanticTokens(fullText);
             if (this._destroyed || seq !== this._seq) return;
 
             const currentFull = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
@@ -793,55 +801,13 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
             if (currentFull !== fullText || currentBlockStart !== blockStart) return;
 
             const docLen = view.state.doc.length;
-            // Line starts computed once: converting each token with
-            // positionToOffset re-split the whole document per token.
-            const lineStarts = [0];
-            for (let k = 0; k < fullText.length; k++) {
-              if (fullText.charCodeAt(k) === 10) lineStarts.push(k + 1);
-            }
-            const lineOffset = (ln, ch) => {
-              const base = lineStarts[Math.min(ln, lineStarts.length - 1)];
-              const next = ln + 1 < lineStarts.length ? lineStarts[ln + 1] - 1 : fullText.length;
-              return Math.min(base + ch, next);
-            };
             const marks = [];
-            let line = 0;
-            let char = 0;
-
-            for (let i = 0; i + 4 < data.length; i += 5) {
-              const dLine = data[i];
-              const dStart = data[i + 1];
-              const len = data[i + 2];
-              const typeIdx = data[i + 3];
-              const modMask = data[i + 4];
-              if (dLine > 0) {
-                line += dLine;
-                char = dStart;
-              } else {
-                char += dStart;
-              }
-
-              const gFrom = lineOffset(line, char);
-              const lFrom = gFrom - blockStart;
-              const lTo = lFrom + len;
-              if (lFrom < 0 || lTo > docLen || lTo <= lFrom) continue;
-
-              const tName = legend.tokenTypes[typeIdx] || '';
-              if (tName === 'text' && !modMask) continue;
-              const safeType = tName.replace(/[^a-zA-Z0-9_-]/g, '-');
-              const modClasses = [];
-              if (Array.isArray(legend.tokenModifiers)) {
-                for (let m = 0; m < legend.tokenModifiers.length; m++) {
-                  if (modMask & (1 << m)) {
-                    modClasses.push('cm-sem-mod-' + legend.tokenModifiers[m].replace(/[^a-zA-Z0-9_-]/g, '-'));
-                  }
-                }
-              }
-              const cls = ('cm-sem-' + safeType + ' ' + modClasses.join(' ')).trim();
-              if (cls) {
-                marks.push(Decoration.mark({ class: cls }).range(lFrom, lTo));
-              }
-            }
+            semanticRanges(fullText, tokens).forEach((t) => {
+              const from = t.from - blockStart;
+              const to = t.to - blockStart;
+              if (from < 0 || to > docLen || to <= from) return;
+              marks.push(Decoration.mark({ class: t.cls }).range(from, to));
+            });
 
             if (!this._destroyed && seq === this._seq) {
               const effects = [setSemanticDecosEffect.of(Decoration.set(marks, true))];
@@ -875,6 +841,19 @@ function createReferenceHover({ isFullSource, getBlockStart, getRawSource }) {
       },
     };
   }, { hoverTime: 200 });
+}
+
+// The first editor to open takes several times longer than the next ones, so
+// open one out of sight before the user does.
+export function warmTypstCodeEditor() {
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-9999px;top:0;width:400px;visibility:hidden';
+  document.body.appendChild(host);
+  const editor = createTypstCodeEditor({ parentEl: host, initialText: '#set text(size: 11pt)\n#let a = rgb("#123456")' });
+  setTimeout(() => {
+    editor.destroy();
+    host.remove();
+  }, 200);
 }
 
 export function createTypstCodeEditor(opts) {
@@ -1175,6 +1154,8 @@ export function createTypstCodeEditor(opts) {
       const box = view.scrollDOM.getBoundingClientRect();
       return view.posAtCoords({ x: view.contentDOM.getBoundingClientRect().left + 30, y: box.top + 4 }, false);
     },
+    // Source offset of the line at a viewport height.
+    offsetAtClientY: (clientY) => view.lineBlockAtHeight(clientY - view.documentTop).from,
     scrollToOffset: (offset) => {
       const pos = Math.max(0, Math.min(view.state.doc.length, offset));
       view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: pos ? 0 : 20 }) });

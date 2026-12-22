@@ -6,7 +6,7 @@ import { topLevelStatements } from './preamble.js';
 // citation numbers depend on the whole document. This module collects that
 // context from the project so it can be added, invisibly, to a snippet.
 
-var CITE_OR_INCLUDE = /#include\s*\(?\s*"([^"\n]+)"|(?:^|[^A-Za-z0-9_@.])@([A-Za-z0-9_](?:[A-Za-z0-9_:.-]*[A-Za-z0-9_])?)|\bcite\(\s*(?:<([^>\s]+)>|label\("([^"\n]+)"\))/g;
+var CITE_OR_INCLUDE = /#include\s*\(?\s*"([^"\n]+)"|(?<!\\)@([A-Za-z0-9_](?:[A-Za-z0-9_:.-]*[A-Za-z0-9_])?)|\bcite\(\s*(?:<([^>\s]+)>|label\("([^"\n]+)"\))/g;
 var NO_CONTEXT = { before: '', after: '' };
 
 // Same-length copy with comments and raw text blanked out, so offsets match.
@@ -27,21 +27,43 @@ function absolutizePaths(code, fromFile) {
   });
 }
 
-// The outermost file that includes `file`, directly or through other files.
-function findRoot(sources, file) {
+// The files `source` includes, in order: [{ path, at }]. Kept per source, as
+// every edit asks about every file of the project.
+var includeCache = new Map();
+function includesOf(source, file) {
+  var key = file + '\n' + source;
+  var list = includeCache.get(key);
+  if (list) return list;
+  list = [];
+  if (source.indexOf('include') !== -1) {
+    var blank = blankInert(source);
+    var re = /(?:^|[^\w.-])include\s*\(?\s*"([^"\n]+)"/g;
+    var m;
+    while ((m = re.exec(blank))) list.push({ path: resolvePath(m[1], file), at: m.index + m[0].indexOf('include') });
+  }
+  if (includeCache.size > 500) includeCache.clear();
+  includeCache.set(key, list);
+  return list;
+}
+
+// How `file` gets into the document: the files from the outermost one down to
+// its parent, each with where it includes the next. Empty when nothing does.
+function includeChain(sources, file) {
   var seen = new Set([file]);
   var names = Object.keys(sources);
+  var chain = [];
   var current = file;
   for (;;) {
+    var at = -1;
     var parent = names.find(function(name) {
       if (seen.has(name)) return false;
-      var re = /#include\s*\(?\s*"([^"\n]+)"/g;
-      var m;
-      while ((m = re.exec(sources[name]))) if (resolvePath(m[1], name) === current) return true;
-      return false;
+      var hit = includesOf(sources[name], name).find(function(inc) { return inc.path === current; });
+      if (hit) at = hit.at;
+      return Boolean(hit);
     });
-    if (!parent) return current;
+    if (!parent) return chain;
     seen.add(parent);
+    chain.unshift({ file: parent, at: at });
     current = parent;
   }
 }
@@ -49,8 +71,9 @@ function findRoot(sources, file) {
 function findBibliography(sources, order) {
   for (var i = 0; i < order.length; i++) {
     var path = order[i];
-    var m = String(sources[path] || '').match(/^[^\/\n]*\bbibliography\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/m);
-    if (!m || !/\.(?:bib|ya?ml)"/i.test(m[1])) continue;
+    var calls = String(sources[path] || '').matchAll(/^[^\/\n]*?(?<![\w-])bibliography\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/gm);
+    var m = Array.from(calls).find(function(call) { return /\.(?:bib|ya?ml)"/i.test(call[1]); });
+    if (!m) continue;
     var args = absolutizePaths(m[1], path);
     var keys = new Set();
     var pathRe = /"\/([^"\n]+\.(?:bib|ya?ml))"/gi;
@@ -112,11 +135,51 @@ function getProject(rawSource) {
     return projectCache;
   }
   sources[activeFile] = rawSource;
-  var root = findRoot(sources, activeFile);
-  var bib = findBibliography(sources, [activeFile, root].concat(Object.keys(sources)));
+  var chain = includeChain(sources, activeFile);
+  var root = chain.length ? chain[0].file : activeFile;
+  // A bibliography of this document, wherever its files put it, comes before
+  // those of other documents in the folder.
+  var own = [activeFile, root].concat(chain.map(function(link) { return link.file; }));
+  own.forEach(function(file) {
+    var re = /#import\s+"([^"@\n]+)"/g;
+    var m;
+    while ((m = re.exec(sources[file] || ''))) own.push(resolvePath(m[1], file));
+    if (own.length > 200) own.length = 200;
+  });
+  var bib = findBibliography(sources, Array.from(new Set(own.concat(Object.keys(sources)))));
   var cited = bib ? scanCitations(sources, bib, root, sources[root], newScan(), [root]).keys : new Set();
-  projectCache = { stamp: stamp, activeFile: activeFile, sources: sources, root: root, bib: bib, cited: Array.from(cited) };
+  projectCache = { stamp: stamp, activeFile: activeFile, sources: sources, root: root, chain: chain, bib: bib, cited: Array.from(cited) };
+  projectCache.citeSig = bib ? [activeFile, bib.call, Array.from(bib.keys).join(' '), projectCache.cited.join(' ')].join('\n') : '';
   return projectCache;
+}
+
+// The document the active file belongs to: itself, or the file that includes it.
+export function projectRoot(rawSource) {
+  return getProject(rawSource).root;
+}
+
+// All code in effect at `offset` of the active file, from the top of the
+// document down through the files that include it, when a template styles the
+// document. Null without one. Page settings are left out.
+var templateCache = { chain: null, text: '' };
+export function templatePreamble(rawSource, offset) {
+  var project = getProject(rawSource);
+  var usable = function(entry) { return !/^#set\s+page\b/.test(entry.text); };
+  if (templateCache.chain !== project.chain) {
+    templateCache = {
+      chain: project.chain,
+      text: project.chain.map(function(link) {
+        return topLevelStatements(project.sources[link.file])
+          .filter(function(entry) { return entry.start < link.at && usable(entry); })
+          .map(function(entry) { return absolutizePaths(entry.text, link.file); }).join('\n');
+      }).join('\n'),
+    };
+  }
+  var own = topLevelStatements(rawSource)
+    .filter(function(entry) { return entry.start < offset && usable(entry); })
+    .map(function(entry) { return entry.text; }).join('\n');
+  var text = templateCache.text + '\n' + own;
+  return /^#show\s*:/m.test(text) ? text : null;
 }
 
 export function isBibliographyKey(key, rawSource) {
@@ -127,10 +190,22 @@ export function isBibliographyKey(key, rawSource) {
 // Hidden markup to put around a snippet that cites sources or prints the
 // bibliography. Typst lists only cited works and numbers them by first use,
 // so the document's other citations have to be present too.
+var contextCache = { sig: null, byCode: new Map() };
 export function citationContext(code, rawSource, inline) {
   if (!/@|\bcite\s*\(|\bbibliography\s*\(|#include\b/.test(code)) return NO_CONTEXT;
   var project = getProject(rawSource);
   if (!project.bib) return NO_CONTEXT;
+  // What follows depends on the bibliography and the order of citations, which
+  // most edits leave alone, and on nothing else unless files are included.
+  if (/#include\b/.test(code)) return buildCitationContext(code, project, inline);
+  if (contextCache.sig !== project.citeSig) contextCache = { sig: project.citeSig, byCode: new Map() };
+  var key = (inline ? 'i' : 'b') + code;
+  var context = contextCache.byCode.get(key);
+  if (!context) contextCache.byCode.set(key, (context = buildCitationContext(code, project, inline)));
+  return context;
+}
+
+function buildCitationContext(code, project, inline) {
   var used = scanCitations(project.sources, project.bib, project.activeFile, code, newScan(), [project.activeFile]);
   if (!used.hasBibliography && !used.keys.size) return NO_CONTEXT;
 
@@ -197,7 +272,7 @@ export function outlineContext(code, rawSource, blockStart, blockEnd, pageStarts
     var statements = topLevelStatements(src);
     var si = 0;
     // Statements, includes, counter updates, heading lines and function calls.
-    var re = /^[ \t]*=+[ \t][^\n]*|#(?:let|import|set|show)(?=[\s(])|#include\s*\(?\s*"([^"\n]+)"|#counter\((heading|page)\)\.(?:update|step)\([^()\n]*\)|#(?:heading|figure)(?=[(\[])/gm;
+    var re = /^[ \t]*=+[ \t][^\n]*|#(?:let|import|set|show)(?=[\s(])|#include\s*\(?\s*"([^"\n]+)"|#counter\((heading|page)\)\.(?:update|step)\([^()\n]*\)|#(?:heading|figure|bibliography)(?=[(\[])/gm;
     var m;
     while ((m = re.exec(blank))) {
       var at = m.index;
@@ -236,6 +311,13 @@ export function outlineContext(code, rawSource, blockStart, blockEnd, pageStarts
       } else if (token.charAt(0) === '#') {
         var call = TypstBidirectionalTranspiler.matchFunctionCallAt(src, at, src.length, false);
         if (!call || call.healed) continue;
+        if (token === '#bibliography') {
+          // Its title is a heading too.
+          var title = /\btitle\s*:\s*("(?:\\.|[^"\\])*"|\[[^\]]*\]|none\b)/.exec(src.slice(at, call.callEnd));
+          if (!title || title[1] !== 'none') pushEntry('#heading(level: 1, numbering: none, ' + (title ? title[1] : '[Bibliography]') + ')');
+          re.lastIndex = call.callEnd;
+          continue;
+        }
         if (token === '#heading' || withFigures) {
           var callText = src.slice(at, call.callEnd);
           pushEntry(isActive ? callText : absolutizePaths(callText, file));

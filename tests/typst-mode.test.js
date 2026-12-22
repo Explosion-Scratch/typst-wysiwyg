@@ -42,7 +42,7 @@ test('code statements separated by several blank lines stay in one group', () =>
 });
 
 test('citations parse as grouped tokens with supplements', () => {
-  const src = 'See @a[p. 2] @b and me@x.com.\n';
+  const src = 'See @a[p. 2] @b and me\\@x.com.\n';
   const par = TypstBidirectionalTranspiler.compile(src, []).astNodes[0];
   const cites = par.inlines.filter((t) => t.type === 'cite');
   assert.equal(cites.length, 1);

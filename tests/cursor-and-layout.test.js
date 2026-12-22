@@ -4,6 +4,11 @@ import { TypstBidirectionalCursor } from '../src/cursor.js';
 import { TypstBidirectionalTranspiler } from '../src/transpiler.js';
 import { normalizeSnippetSvg, stripSvgFileUris } from '../src/wasm-svg-utils.js';
 import { TypstWYSIWYGEditor } from '../src/editor.js';
+import '../src/editor-sidebar.js';
+import { contentCallInsert } from '../src/completion.js';
+import { mergeSources } from '../src/source-diff.js';
+import { nearlyEqual, proseWords } from '../src/spell.js';
+import { parseTransform, transformPath } from '../src/svg-light.js';
 
 function withMockDocument(fn) {
   const prevDoc = globalThis.document;
@@ -386,4 +391,85 @@ test('scrollCursorIntoView scrolls workspace horizontally and vertically when zo
   editor.scrollCursorIntoView();
   assert.ok(editor.workspaceEl.scrollLeft > 0, `expected scrollLeft > 0, got ${editor.workspaceEl.scrollLeft}`);
   assert.ok(editor.workspaceEl.scrollTop > 0, `expected scrollTop > 0, got ${editor.workspaceEl.scrollTop}`);
+});
+
+function editorWith(source, selected) {
+  const editor = Object.create(TypstWYSIWYGEditor.prototype);
+  editor.rawSource = source;
+  const at = source.indexOf(selected);
+  editor.cursors = [{ anchor: at, head: at + selected.length }];
+  editor.pushUndo = () => {};
+  editor.render = () => {};
+  editor.selection = () => editor.rawSource.slice(editor.cursors[0].anchor, editor.cursors[0].head);
+  return editor;
+}
+
+test('line spacing applies to the selected paragraphs only and can be changed and undone', () => {
+  const source = '#set par(leading: 0.8em)\n\nOne here.\n\nTwo #emph[here].\n\nThree here.';
+  const editor = editorWith(source, 'Two #emph[here].');
+  editor._applyLeadingSpacing('1.35em');
+  assert.equal(editor.rawSource, '#set par(leading: 0.8em)\n\nOne here.\n\n#set par(leading: 1.35em)\nTwo #emph[here].\n#set par(leading: 0.8em)\n\nThree here.');
+  assert.equal(editor.selection(), 'Two #emph[here].');
+  editor._applyLeadingSpacing('1.05em');
+  assert.equal(editor.rawSource, '#set par(leading: 0.8em)\n\nOne here.\n\n#set par(leading: 1.05em)\nTwo #emph[here].\n#set par(leading: 0.8em)\n\nThree here.');
+  editor._applyLeadingSpacing('0.8em');
+  assert.equal(editor.rawSource, source);
+});
+
+test('the equation buttons unwrap or convert an equation instead of nesting dollars', () => {
+  const editor = editorWith('He said "a $x + y$ b', 'x + y');
+  editor._toggleEquation(editor.cursors[0].anchor, editor.cursors[0].head, true);
+  assert.equal(editor.rawSource, 'He said "a $ x + y $ b');
+  editor._toggleEquation(editor.cursors[0].anchor, editor.cursors[0].head, true);
+  assert.equal(editor.rawSource, 'He said "a x + y b');
+  assert.equal(editor.selection(), 'x + y');
+  assert.equal(editor._toggleEquation(editor.cursors[0].anchor, editor.cursors[0].head, false), false);
+});
+
+test('content functions complete with brackets in markup only', () => {
+  assert.deepEqual(contentCallInsert('footnote', 'a #footno', 3, 9, 'footnote()'), { insert: 'footnote[]', cursorBack: 1 });
+  assert.deepEqual(contentCallInsert('footnote', 'a #footno[x]', 3, 9, 'footnote()'), { insert: 'footnote', cursorBack: 0 });
+  assert.equal(contentCallInsert('footnote', '#set footno', 5, 11, 'footnote()'), null);
+  assert.equal(contentCallInsert('table', '#tab', 1, 4, 'table()'), null);
+});
+
+test('source diff keeps an edited paragraph on one row next to an inserted one', () => {
+  const rows = mergeSources('The quick brown fox jumps.\n\nEnd', 'New intro.\n\nThe quick red fox jumps.\n\nEnd');
+  assert.deepEqual(rows.map((r) => r.kind), ['ins', 'ins', 'mod', '', '']);
+  assert.deepEqual(rows[2].parts.map((p) => p.op), ['', 'del', 'ins', '']);
+});
+
+test('an escaping backslash is not part of the text', () => {
+  const src = 'It costs \\$5 and \\#3, \\u{1f600} too';
+  const texts = (cursors) => TypstBidirectionalTranspiler.compile(src, cursors).astNodes[0].inlines;
+  const runs = texts([]);
+  expect(runs.map((t) => t.type)).toEqual(['text', 'text', 'text']);
+  expect(runs.map((t) => t.text).join('')).toBe('It costs $5 and #3, \\u{1f600} too');
+  for (const run of runs) expect(src.slice(run.start, run.end)).toBe(run.text);
+
+  // Right after it has been typed, the backslash still shows.
+  const at = src.indexOf('\\') + 1;
+  expect(texts([at]).map((t) => t.text).join('')).toContain('\\$5');
+});
+
+test('spell check leaves out addresses, codes and names in capitals', () => {
+  const words = (text) => proseWords(text).map((w) => w.word);
+  assert.deepEqual(words("They don’t recieve it."), ['They', 'don’t', 'recieve', 'it']);
+  assert.deepEqual(words('See example.com/teh or me@site.org, NASA, iPhone and H2O'), ['See', 'or', 'and']);
+  assert.deepEqual(words('well-knwon'), ['well', 'knwon']);
+});
+
+test('similar words are one letter or one swap apart', () => {
+  for (const [a, b] of [['Zibblat', 'Ziblat'], ['Gramci', 'Gramsci'], ['teh', 'the'], ['cat', 'cut']]) assert.ok(nearlyEqual(a, b), a + ' ' + b);
+  for (const [a, b] of [['same', 'same'], ['Weber', 'Mosca'], ['form', 'forums']]) assert.ok(!nearlyEqual(a, b), a + ' ' + b);
+});
+
+test('letter outlines keep their place when drawings are simplified', () => {
+  const m = parseTransform('translate(10, 20) scale(2,-2)');
+  assert.deepEqual(m, [2, 0, 0, -2, 10, 20]);
+  assert.equal(transformPath('M 1 2 L 3 -4 Q 5 6 7 8 Z ', m), 'M12 16l4 12q4 -20 8 -24z');
+  // A second contour starts from where the first one began.
+  assert.equal(transformPath('M 0 0 L 1 0 L 1 1 Z M 3 3 L 4 3 Z ', [1, 0, 0, 1, 5, 5]), 'M5 5l1 0l0 1zm3 3l1 0z');
+  assert.equal(transformPath('m 1 2', m), null);
+  assert.equal(parseTransform('rotate(3)'), null);
 });

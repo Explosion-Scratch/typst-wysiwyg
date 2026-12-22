@@ -6,49 +6,36 @@ import { TypstVFS } from './vfs.js';
 import { positionToOffset } from './tinymist/client.js';
 import { typstFontUrls, collectFontFamilies, resolveSystemFontUrls } from './fonts.js';
 import { TypstPackageCache } from './package-cache.js';
-import { extractPreambleLines } from './preamble.js';
+import { extractPreambleLines, leadingStatements } from './preamble.js';
+import { citationContext, projectBibliographyCall } from './doc-context.js';
 import { normalizeSnippetSvg, stripSvgFileUris } from './wasm-svg-utils.js';
 
 if (typeof window !== 'undefined') {
   window.$typst = $typst;
 }
 
-// Snippets compile in isolation, so citations and references (including ones
-// inside #include'd files) cannot see the rest of the document. These find the
+// Snippets compile in isolation, so references (including ones inside
+// #include'd files) cannot see the rest of the document. This finds the
 // missing context to append, hidden, before retrying.
-function projectBibliographyCall() {
-  var paths = Object.keys(TypstVFS.files);
-  for (var i = 0; i < paths.length; i++) {
-    var path = paths[i];
-    var content = TypstVFS.files[path].content;
-    if (!/\.typ$/i.test(path) || typeof content !== 'string') continue;
-    var m = content.match(/^[^\/\n]*\bbibliography\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/m);
-    if (!m || !/\.(?:bib|ya?ml)"/i.test(m[1])) continue;
-    var dir = path.slice(0, path.lastIndexOf('/') + 1);
-    var args = m[1].replace(/"([^"\n]+\.(?:bib|ya?ml|csl))"/gi, function(_all, rel) {
-      return '"/' + TypstVFS.normalizePath(rel.charAt(0) === '/' ? rel : dir + rel) + '"';
-    });
-    return '#bibliography(' + args + ')';
-  }
-  return null;
-}
-
-function missingContextFor(message, snippetSource) {
-  var label = /label\s+`?<([^>`\s]+)>`?\s+does not exist/.exec(message);
-  if (!label && !/does not contain a bibliography|does not exist in the bibliography/.test(message)) return null;
-  if (snippetSource.indexOf('bibliography(') === -1) {
+function missingContextFor(message, source) {
+  var labels = Array.from(message.matchAll(/label\s+`?<([^>`\s]+)>`?\s+does not exist/g), function(m) { return m[1]; });
+  if (!labels.length && !/does not contain a bibliography|does not exist in the bibliography/.test(message)) return null;
+  if (source.indexOf('bibliography(') === -1) {
     var bib = projectBibliographyCall();
-    if (bib) return '\n#place(hide[' + bib + '])';
+    if (bib) return '\n#place(hide[\n#show bibliography: none\n' + bib + '\n])';
   }
-  // Stand in for a label defined elsewhere in the project. A label that exists
+  // Stand in for labels defined elsewhere in the project. A label that exists
   // nowhere stays an error.
-  if (!label) return null;
-  var tag = '<' + label[1] + '>';
-  var defined = Object.keys(TypstVFS.files).some(function(p) {
-    var content = TypstVFS.files[p].content;
-    return /\.typ$/i.test(p) && typeof content === 'string' && content.indexOf(tag) !== -1;
+  var stubs = Array.from(new Set(labels)).filter(function(label) {
+    var tag = '<' + label + '>';
+    return source.indexOf('[])' + tag + '])') === -1 && Object.keys(TypstVFS.files).some(function(p) {
+      var content = TypstVFS.files[p].content;
+      return /\.typ$/i.test(p) && typeof content === 'string' && content.indexOf(tag) !== -1;
+    });
   });
-  return defined ? '\n#place(hide[#figure(kind: "stub", supplement: [Ref], [])' + tag + '])' : null;
+  return stubs.map(function(label) {
+    return '\n#place(hide[#figure(kind: "stub", supplement: [Ref], [])<' + label + '>])';
+  }).join('') || null;
 }
 
 function pxToPt(px) {
@@ -287,6 +274,40 @@ function formatCompileErrorMessage(err, rawSource, activeFile) {
   return String(err);
 }
 
+// The text and paragraph settings in effect where a paragraph starts.
+var STYLE_PROBE = ', s: (size: text.size.to-absolute().pt(), font: text.font, lang: text.lang, hyphenate: repr(text.hyphenate), ' +
+  'lead: par.leading.to-absolute().pt(), space: par.spacing.to-absolute().pt(), justify: par.justify, ' +
+  'indent: repr(par.first-line-indent), align: repr(align.alignment), cap: measure([H]).height.pt())';
+
+// The words Typst prints for each `@label` that points at a numbered element.
+var REF_PROBE = `
+#context {
+  let plain(c) = if type(c) == str { c } else if type(c) == content and c.has("text") { c.text } else { "" }
+  for r in query(ref) {
+    let found = query(r.target)
+    if found.len() != 1 { continue }
+    let el = found.first()
+    let f = el.func()
+    if f not in (heading, figure, math.equation) or el.numbering == none { continue }
+    let count = if f == figure { el.counter } else { counter(f) }
+    let number = plain(numbering(el.numbering, ..count.at(el.location())))
+    [#metadata((ref: str(r.target), supplement: plain(el.supplement), number: number)) <__pb>]
+  }
+}`;
+
+// Where `offset` of `a` lies in `b`, a later or earlier version of the text.
+function mapOffset(offset, a, b) {
+  if (a === b) return offset;
+  var max = Math.min(a.length, b.length);
+  var pre = 0;
+  while (pre < max && a.charCodeAt(pre) === b.charCodeAt(pre)) pre++;
+  if (offset <= pre) return offset;
+  var suf = 0;
+  while (suf < max - pre && a.charCodeAt(a.length - 1 - suf) === b.charCodeAt(b.length - 1 - suf)) suf++;
+  if (offset >= a.length - suf) return offset + b.length - a.length;
+  return Math.min(offset, b.length - suf);
+}
+
 var TypstWasmBridge = {
   ready: false,
   initializing: false,
@@ -313,6 +334,11 @@ var TypstWasmBridge = {
   pageHeightPt: pxToPt(EditorConfig.page.heightPx),
   fullSvg: '',
   naturalPageBreakOffsets: [],
+  naturalPageBreakPages: [],
+  blockStyles: [],
+  labelRefs: {},
+  _probeSource: null,
+  _probeKey: '',
   pageStartOffsets: [0],
   svgAnchorPoints: [],
   _probeCacheKey: null,
@@ -361,6 +387,55 @@ var TypstWasmBridge = {
   _docPending: {},
   _workerSigs: {},
   _workerPkgKeys: null,
+
+  // Semantic tokens of a whole source, straight from Typst's parser.
+  getSemanticTokens: async function(source) {
+    if (!this.ready) await new Promise(this.init.bind(this));
+    var driver = await $typst.getCompiler();
+    var tokenize = function() {
+      var compiler = driver.compiler;
+      var path = '/__highlight.typ';
+      compiler.add_source(path, source);
+      return {
+        legend: compiler.get_semantic_token_legend(),
+        data: compiler.get_semantic_tokens('utf-16', path, undefined).data,
+      };
+    };
+    // Parsing takes a few ms, so skip the snippet queue unless a compile is
+    // holding the compiler, in which case the call is refused.
+    try {
+      return tokenize();
+    } catch (_) {
+      return await this._enqueueWasm(tokenize);
+    }
+  },
+
+  // A file that other files include can cite sources and labels it does not
+  // define itself. `run(source)` compiles it; when only such context is
+  // missing, it is appended, hidden, and the compile repeated.
+  _docContext: { file: null, suffix: '' },
+  _withDocContext: async function(rawSource, activeFile, run) {
+    var suffix = this._docContext.file === activeFile ? this._docContext.suffix : '';
+    if (suffix && /\bbibliography\s*\(/.test(rawSource)) suffix = '';
+    for (var attempt = 0; ; attempt++) {
+      var out = null;
+      var failure = null;
+      try {
+        out = await run(rawSource + suffix);
+      } catch (err) {
+        failure = err;
+      }
+      var errors = normalizeDiagnosticError(failure || (out && out.diagnostics) || [], rawSource, activeFile)
+        .filter(function(d) { return d.severity === 'error'; });
+      var context = errors.length && attempt < 4
+        ? missingContextFor(errors.map(function(d) { return d.message; }).join('\n'), rawSource + suffix)
+        : null;
+      if (context) { suffix += context; continue; }
+      this._docContext = { file: activeFile, suffix: errors.length ? '' : suffix };
+      if (failure) throw failure;
+      return out;
+    }
+  },
 
   _enqueueWasm: function(fn) {
     var next = this._wasmOpChain.then(fn, fn);
@@ -671,11 +746,10 @@ var TypstWasmBridge = {
     this.pageSvgs = [];
     this.pageCount = 1;
     this.fullSvg = '';
-    this.naturalPageBreakOffsets = [];
-    this.pageStartOffsets = [0];
-    this.svgAnchorPoints = [];
+    this._applyProbe({ naturalBreaks: [], breakPages: [], pageStarts: [0], anchors: [], styles: [] }, null);
     this.diagnostics = [];
     this.lspDiagnostics = [];
+    this._docContext = { file: null, suffix: '' };
     this._lastCleanCompiledSource = null;
     this._lastCleanCompiledFile = null;
     // A parked pending compile belongs to the previous file; drop it so an
@@ -836,9 +910,10 @@ var TypstWasmBridge = {
   getSnippetRenderState: function(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset) {
     var mode = kind || 'inline-math';
     var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
-    var preamble = this.extractPreambleLines(rawSource, snippetCode, mode, blockStartOffset);
+    var preamble = this.extractPreambleLines(rawSource, snippetCode, mode, blockStartOffset) + this._textStyleRule(blockStartOffset, rawSource);
     var epoch = this._snippetEpoch;
-    var cacheKey = epoch + ':' + activeFile + ':' + mode + ':' + preamble + '\n---\n' + snippetCode;
+    var cites = citationContext(snippetCode, rawSource, mode === 'inline-typst' || mode === 'inline-math');
+    var cacheKey = epoch + ':' + activeFile + ':' + mode + ':' + preamble + '\n---\n' + cites.before + snippetCode + cites.after;
     var sKey = epoch + ':' + activeFile + ':' + (slotKey || (mode + ':' + (fnName || 'snippet')));
     var fKey = epoch + ':' + activeFile + ':' + mode + ':' + (fnName || '');
     if (this._activeSlotKeysInPass) {
@@ -883,6 +958,7 @@ var TypstWasmBridge = {
       mode: mode,
       preamble: preamble,
       snippetCode: snippetCode,
+      cites: cites,
       activeFile: activeFile,
       blockStartOffset: typeof blockStartOffset === 'number' ? blockStartOffset : 0,
     });
@@ -930,8 +1006,8 @@ var TypstWasmBridge = {
           var baselineMarker = (item.mode === 'inline-math' || item.mode === 'inline-typst') && item.snippetCode.trim()
             ? '#box(width: 0pt, height: 0pt, stroke: 0.01pt + rgb(0, 0, 0, 0))[]'
             : '';
-          var headerPrefix = pageSetup + item.preamble + '\n' + baselineMarker;
-          var fullSnippet = headerPrefix + item.snippetCode;
+          var headerPrefix = pageSetup + item.preamble + '\n' + baselineMarker + item.cites.before;
+          var fullSnippet = headerPrefix + item.snippetCode + item.cites.after;
           var snippetPath = TypstVFS.createTempFilePath(item.activeFile, 'typst_snippet');
           try {
             var svgStr;
@@ -1006,6 +1082,73 @@ var TypstWasmBridge = {
 
   getSnippetSvg: function(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset) {
     return this.getSnippetRenderState(snippetCode, rawSource, kind, slotKey, fnName, blockStartOffset).svg;
+  },
+
+  // Render samples of the paragraph styles as this document would typeset them.
+  // They compile together after the document's opening code, each on a page of
+  // its own so that a `#show: template` rule styles them without its page size,
+  // columns or header. Returns the SVGs, null when they cannot be rendered, or
+  // undefined while compiling (`onReady` is then called once it finishes).
+  getStylePreviews: function(codes, rawSource, onReady) {
+    var self = this;
+    var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
+    var statements = leadingStatements(rawSource);
+    var key = [this._snippetEpoch, activeFile].concat(statements, codes).join('\n');
+    if (this._stylePreviews && this._stylePreviews.key === key) return this._stylePreviews.svgs;
+    var entry = this._stylePreviews = { key: key, svgs: undefined };
+
+    // Templates can add pages, so each sample is found by its page width
+    // (whole points: the renderer reports page sizes rounded).
+    var widthOf = function(i) { return 195 + i; };
+    // Defined ahead of the document's code, which may redefine `page`.
+    var helper = '#let _style-preview(w, body) = context page(width: w, height: auto, margin: (x: 0pt, y: 2pt), ' +
+      'flipped: false, columns: 1, fill: if page.fill == auto { none } else { page.fill }, numbering: none, ' +
+      'header: none, footer: none, background: none, foreground: none, body)\n';
+    var samples = codes.map(function(code, i) {
+      return '\n#_style-preview(' + widthOf(i) + 'pt)[' + code + ']';
+    }).join('');
+
+    var compile = async function(preamble) {
+      var path = TypstVFS.createTempFilePath(activeFile, 'typst_styles');
+      await $typst.mapShadow(path, new TextEncoder().encode(helper + preamble.join('\n') + samples));
+      var svg;
+      try {
+        svg = await $typst.svg({ mainFilePath: path });
+      } finally {
+        await $typst.unmapShadow(path);
+      }
+      // Carving records the page size on its receiver; keep the document's.
+      var pages = self._carvePagesFromString.call({}, svg) || [];
+      return codes.map(function(_code, i) {
+        var page = pages.filter(function(p) {
+          var m = /viewBox="0 0 ([\d.]+) /.exec(p);
+          return m && Math.abs(parseFloat(m[1]) - widthOf(i)) < 0.1;
+        }).pop();
+        if (!page) throw new Error('No page for style preview ' + i);
+        return normalizeSnippetSvg(page, 'block-typst');
+      });
+    };
+
+    this._enqueueWasm(async function() {
+      if (self._stylePreviews !== entry) return;
+      var svgs = null;
+      try {
+        await TypstVFS.syncToTypstWasm($typst);
+        try {
+          svgs = await compile(statements);
+        } catch (err) {
+          // A template that puts the body in a container allows no pages in it.
+          var plain = statements.filter(function(s) { return !/^#show\s*:/.test(s); });
+          if (plain.length === statements.length) throw err;
+          svgs = await compile(plain);
+        }
+      } catch (e) {
+        console.warn('Style previews could not be rendered:', e);
+      }
+      entry.svgs = svgs;
+      if (self._stylePreviews === entry) onReady();
+    });
+    return undefined;
   },
 
   // Split a full-document SVG into per-page SVGs by string scanning instead of
@@ -1241,9 +1384,60 @@ var TypstWasmBridge = {
     }
   },
 
+  // Keep what a probe of `source` found. True when it differs from before.
+  _applyProbe: function(info, source) {
+    if (!info) return false;
+    var key = JSON.stringify([info.naturalBreaks, info.breakPages, info.pageStarts, info.styles, info.refs]);
+    var changed = key !== this._probeKey;
+    this._probeKey = key;
+    this._probeSource = source;
+    this.naturalPageBreakOffsets = info.naturalBreaks;
+    this.naturalPageBreakPages = info.breakPages;
+    this.pageStartOffsets = info.pageStarts;
+    this.svgAnchorPoints = info.anchors;
+    this.blockStyles = info.styles;
+    this.labelRefs = info.refs || {};
+    return changed;
+  },
+
+  // Probe results lag behind typing; these carry offsets across the edits.
+  fromProbe: function(offset, source) {
+    return this._probeSource === null ? offset : mapOffset(offset, this._probeSource, source);
+  },
+  toProbe: function(offset, source) {
+    return this._probeSource === null ? offset : mapOffset(offset, source, this._probeSource);
+  },
+
+  // Settings Typst uses at `offset`: those of the text it starts, or of the
+  // closest text before it. A heading only ever has its own.
+  styleAt: function(offset, source, kind) {
+    var at = this.toProbe(offset, source);
+    var found = null;
+    for (var i = 0; i < this.blockStyles.length; i++) {
+      var style = this.blockStyles[i];
+      if (style.kind !== kind) continue;
+      if (style.o > at) {
+        if (!found && kind === 'text') found = style;
+        break;
+      }
+      found = style;
+    }
+    return kind === 'heading' && found && found.o !== at ? null : found;
+  },
+
+  // The font and size a snippet at `offset` inherits, which can come from a
+  // template the snippet does not run.
+  _textStyleRule: function(offset, source) {
+    if (typeof offset !== 'number') return '';
+    var style = this.styleAt(offset, source, 'text');
+    if (!style) return '';
+    var fonts = [].concat(style.font).map(function(f) { return JSON.stringify(String(f && f.name ? f.name : f)); });
+    return '\n#set text(font: (' + fonts.join(', ') + ',), size: ' + style.size + 'pt)';
+  },
+
   detectNaturalPageBreaks: async function(rawSource, astNodes) {
     if (!astNodes || astNodes.length === 0) {
-      return { naturalBreaks: [], pageStarts: [0], anchors: [] };
+      return { naturalBreaks: [], breakPages: [], pageStarts: [0], anchors: [], styles: [] };
     }
     // Without this, `self` below resolved to `window.self`, so probes never
     // reached the document worker and compiled the whole document
@@ -1263,19 +1457,26 @@ var TypstWasmBridge = {
     // Phase 1 probes only their boundaries; word-level probes are added in
     // phase 2 for the few ranges that actually straddle a page.
     var paraRanges = [];
-    var addParagraphProbes = function(pStart, pEnd) {
+    var styleKinds = new Map(); // probe offset -> kind of text it starts
+    var nodeStarts = [];
+    var nodeStartOf = new Map(); // first probe of a node -> where the node begins
+    var addParagraphProbes = function(pStart, pEnd, nodeStart) {
+      nodeStarts.push(nodeStart);
+      nodeStartOf.set(pStart, nodeStart);
       probeOffsets.push(pStart);
       if (pEnd > pStart) probeOffsets.push(pEnd);
       if (pEnd - pStart > 48) paraRanges.push({ start: pStart, end: pEnd });
     };
+    // Every word start, so a break lands on the word Typst moved to the next
+    // page rather than somewhere after it.
     var wordProbesFor = function(pStart, pEnd) {
       var out = [];
-      var step = 32;
-      var cursor = pStart + step;
-      while (cursor < pEnd - 12) {
-        var sp = rawSource.indexOf(' ', cursor);
-        if (sp === -1 || sp >= pEnd - 6) break;
-        var nextPos = sp + 1;
+      var gap = /\s+/g;
+      gap.lastIndex = pStart;
+      var found;
+      while ((found = gap.exec(rawSource)) !== null) {
+        var nextPos = found.index + found[0].length;
+        if (nextPos >= pEnd) break;
         var prefixSlice = rawSource.slice(pStart, nextPos);
         var dollarCount = (prefixSlice.match(/\$/g) || []).length;
         var tickCount = (prefixSlice.match(/`/g) || []).length;
@@ -1286,7 +1487,6 @@ var TypstWasmBridge = {
         if (dollarCount % 2 === 0 && tickCount % 2 === 0 && !inComment && openBrk <= 0 && openPar <= 0 && /[a-zA-Z0-9]/.test(rawSource[nextPos] || '')) {
           out.push(nextPos);
         }
-        cursor = sp + step;
       }
       return out;
     };
@@ -1330,7 +1530,8 @@ var TypstWasmBridge = {
         }
         if (n.type === 'heading' || n.type === 'list-item') {
           if (n.markerEnd !== undefined && n.markerEnd <= n.end) {
-            addParagraphProbes(n.markerEnd, n.end);
+            styleKinds.set(n.markerEnd, n.type === 'heading' ? 'heading' : 'text');
+            addParagraphProbes(n.markerEnd, n.end, n.start);
           }
           continue;
         }
@@ -1339,9 +1540,11 @@ var TypstWasmBridge = {
           continue;
         }
         if (n.type === 'paragraph') {
-          addParagraphProbes(n.start, n.end);
+          styleKinds.set(n.start, 'text');
+          addParagraphProbes(n.start, n.end, n.start);
           continue;
         }
+        nodeStarts.push(n.start);
         probeOffsets.push(n.callStart !== undefined ? n.callStart : n.start);
       }
     };
@@ -1356,10 +1559,12 @@ var TypstWasmBridge = {
         var off = offsets[pIdx];
         if (off < lastPos || off > rawSource.length) continue;
         probeParts.push(rawSource.slice(lastPos, off));
-        probeParts.push('#context [#metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt())) <__pb>]');
+        probeParts.push('#context [#metadata((o: ' + off + ', p: here().page(), x: here().position().x.pt(), y: here().position().y.pt()' + (styleKinds.has(off) ? STYLE_PROBE : '') + ')) <__pb>]');
         lastPos = off;
       }
       probeParts.push(rawSource.slice(lastPos));
+      if (self._docContext.file === activeFile) probeParts.push(self._docContext.suffix);
+      probeParts.push(REF_PROBE);
       var probeDoc = probeParts.join('');
       var probePath = TypstVFS.createTempFilePath(activeFile, 'pagebreak_probe');
       if (self._docWorker) {
@@ -1411,31 +1616,58 @@ var TypstWasmBridge = {
       if (extraProbes.length) {
         results = await runProbes(probeOffsets.concat(extraProbes));
       }
+      // A marker in front of the first word of a line is laid out at the end of
+      // the previous line. Inside a paragraph, the last marker still on the old
+      // page is therefore the one before the first word of the new page.
+      var breakAt = function(prevOffset, offset) {
+        var rng = paraRanges.find(function(r) { return offset > r.start && offset <= r.end; });
+        if (!rng) return nodeStartOf.has(offset) ? nodeStartOf.get(offset) : offset;
+        var inside = prevOffset !== null && prevOffset >= rng.start;
+        var at = inside ? prevOffset : offset;
+        // Typst never leaves one word alone on a page: only the marker behind
+        // the paragraph moved, so the page starts at whatever comes next.
+        if (offset === rng.end && !/\s/.test(rawSource.slice(at, offset).trim())) {
+          var following = nodeStarts.filter(function(s) { return s >= rng.end; });
+          return following.length ? Math.min.apply(null, following) : null;
+        }
+        return at === rng.start ? nodeStartOf.get(at) : at;
+      };
       var naturalBreaks = [];
+      var breakPages = [];
       var pageStarts = [0];
       var anchors = [];
+      var styles = [];
+      var refs = {};
       var lastPage = 1;
+      var prevOffset = null;
 
       for (var r = 0; r < results.length; r++) {
         var entry = results[r];
         var val = entry && entry.value !== undefined ? entry.value : entry;
         var p = Number(val?.p || val?.page);
         var o = Number(val?.o ?? val?.offset);
-        var xPt = Number(val?.x ?? 0);
-        var yPt = Number(val?.y ?? 0);
+        // Typst drops the punctuation around a referenced number.
+        if (val && val.ref) refs[val.ref] = { supplement: val.supplement, number: val.number.replace(/^[^\w]+|[^\w]+$/g, '') };
         if (!p || isNaN(o)) continue;
-        anchors.push({ o: o, p: p, x: xPt, y: yPt });
+        if (val.s) styles.push(Object.assign({ o: nodeStartOf.get(o), kind: styleKinds.get(o) }, val.s));
+        anchors.push({ o: o, p: p, x: Number(val?.x ?? 0), y: Number(val?.y ?? 0) });
         if (p > lastPage) {
-          var prevPageStart = pageStarts[pageStarts.length - 1] || 0;
-          var isExplicit = explicitBreaks.some(function(eb) { return eb <= o && eb >= prevPageStart; });
-          if (!isExplicit) {
-            naturalBreaks.push(o);
+          var at = breakAt(prevOffset, o);
+          if (at !== null) {
+            var prevPageStart = pageStarts[pageStarts.length - 1] || 0;
+            var isExplicit = explicitBreaks.some(function(eb) { return eb <= at && eb >= prevPageStart; });
+            if (!isExplicit) {
+              naturalBreaks.push(at);
+              breakPages.push(p);
+            }
+            // One block can span several pages; keep pageStarts indexed by page.
+            while (pageStarts.length < p) pageStarts.push(at);
+            lastPage = p;
           }
-          pageStarts.push(o);
-          lastPage = p;
         }
+        prevOffset = o;
       }
-      var resVal = { naturalBreaks: naturalBreaks, pageStarts: pageStarts, anchors: anchors };
+      var resVal = { naturalBreaks: naturalBreaks, breakPages: breakPages, pageStarts: pageStarts, anchors: anchors, styles: styles, refs: refs };
       var isCurrent = this._workspaceEpoch === workspaceEpoch &&
         activeFile === (TypstVFS.activeFile || EditorConfig.files.defaultMain);
       if (isCurrent) {
@@ -1674,13 +1906,17 @@ var TypstWasmBridge = {
             // Off-main-thread path: the worker compiles, renders and returns
             // the full SVG; typing and inline snippets stay responsive.
             var delta = self._collectWorkerDelta();
-            var out = await self._docCall('compile', {
-              mainPath: mainPath,
-              source: rawSource,
-              files: delta.files,
-              removed: delta.removed,
-              packages: delta.packages,
-              seq: ++self._compileCount,
+            var out = await self._withDocContext(rawSource, activeFile, function(source) {
+              var files = delta;
+              delta = { files: [], removed: [], packages: [] };
+              return self._docCall('compile', {
+                mainPath: mainPath,
+                source: source,
+                files: files.files,
+                removed: files.removed,
+                packages: files.packages,
+                seq: ++self._compileCount,
+              });
             });
             self.lastCompileMs = +out.compileMs.toFixed(1);
             rawDiags = out.diagnostics || [];
@@ -1688,16 +1924,15 @@ var TypstWasmBridge = {
           } else {
             await TypstVFS.syncToTypstWasm($typst);
             var compiler = await $typst.getCompiler();
-            if (compiler && typeof compiler.addSource === 'function') {
-              await compiler.addSource(mainPath, rawSource);
-            }
-
             // Collect diagnostics from the incremental compile itself. A second
             // diagnostics-only compile doubles the per-edit cost, which is
             // seconds on heavy documents (e.g. per-word regex show rules).
             var tCompile0 = performance.now();
             var compiled = compiler && typeof compiler.compile === 'function'
-              ? await self._compileVector(compiler, mainPath, 'full')
+              ? await self._withDocContext(rawSource, activeFile, async function(source) {
+                  await compiler.addSource(mainPath, source);
+                  return await self._compileVector(compiler, mainPath, 'full');
+                })
               : null;
             self.lastCompileMs = +(performance.now() - tCompile0).toFixed(1);
             self._compileCount++;
@@ -1755,18 +1990,7 @@ var TypstWasmBridge = {
             }
 
             if (!self.fastCompileMode && astNodes) {
-              if (self.pageCount > 1 || rawSource.indexOf('#pagebreak') !== -1) {
-                var breakInfo = await self.detectNaturalPageBreaks(rawSource, astNodes);
-                if (breakInfo) {
-                  self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
-                  self.pageStartOffsets = breakInfo.pageStarts;
-                  self.svgAnchorPoints = breakInfo.anchors || [];
-                }
-              } else {
-                self.naturalPageBreakOffsets = [];
-                self.pageStartOffsets = [0];
-                self.svgAnchorPoints = [];
-              }
+              self._applyProbe(await self.detectNaturalPageBreaks(rawSource, astNodes), rawSource);
             }
           }
 
@@ -1822,22 +2046,7 @@ var TypstWasmBridge = {
 
           var breaksChanged = false;
           if (astNodes && !nextDiags.some(function(d) { return d.severity === 'error'; })) {
-            var prevBreaksKey = (self.naturalPageBreakOffsets || []).join(',') + '|' + (self.pageStartOffsets || []).join(',');
-            if (self.pageCount > 1 || rawSource.indexOf('#pagebreak') !== -1) {
-              var breakInfo = await self.detectNaturalPageBreaks(rawSource, astNodes);
-              if (breakInfo) {
-                self.naturalPageBreakOffsets = breakInfo.naturalBreaks;
-                self.pageStartOffsets = breakInfo.pageStarts;
-                self.svgAnchorPoints = breakInfo.anchors || [];
-                var nextBreaksKey = breakInfo.naturalBreaks.join(',') + '|' + breakInfo.pageStarts.join(',');
-                breaksChanged = nextBreaksKey !== prevBreaksKey;
-              }
-            } else if (prevBreaksKey !== '|0') {
-              self.naturalPageBreakOffsets = [];
-              self.pageStartOffsets = [0];
-              self.svgAnchorPoints = [];
-              breaksChanged = true;
-            }
+            breaksChanged = self._applyProbe(await self.detectNaturalPageBreaks(rawSource, astNodes), rawSource);
           }
 
           self.updateBadgeStatus(false);
@@ -1850,13 +2059,77 @@ var TypstWasmBridge = {
           if (cb) cb(err, null);
         }
       });
-    }, Math.max(EditorConfig.timing.fastDiagDebounceMs, Math.min(4000, Math.round((self.lastCompileMs || 0) * 1.5))));
+    }, Math.max(EditorConfig.timing.fastDiagDebounceMs, Math.min(4000, Math.round((self.lastCompileMs || 0) * 0.5))));
+  },
+
+  // Compile a source that is not the open document (an earlier version, a
+  // diff), as if it sat next to the active file. Leaves the open document's
+  // compile state alone. Resolves to { svg, pages, errors }.
+  renderStandalone: async function(rawSource) {
+    if (!this.ready) await new Promise(this.init.bind(this));
+    var self = this;
+    return await this._enqueueDoc(async function() {
+      var mainPath = TypstVFS.createTempFilePath(TypstVFS.activeFile, 'history');
+      var fileName = TypstVFS.normalizePath(mainPath);
+      var savedContext = self._docContext;
+      self._docContext = { file: null, suffix: '' };
+      var svg = null;
+      var diagnostics;
+      try {
+        var delta = self._docWorker ? self._collectWorkerDelta() : null;
+        var out = await self._withDocContext(rawSource, fileName, async function(source) {
+          if (self._docWorker) {
+            var files = delta || { files: [], removed: [], packages: [] };
+            delta = null;
+            return await self._docCall('render', Object.assign({ mainPath: mainPath, source: source }, files));
+          }
+          await TypstVFS.syncToTypstWasm($typst);
+          var compiler = await $typst.getCompiler();
+          await compiler.addSource(mainPath, source);
+          try {
+            var compiled = await compiler.compile({ mainFilePath: mainPath, format: 'vector', diagnostics: 'full' });
+            return {
+              svg: compiled && compiled.result ? await $typst.svg({ vectorData: compiled.result }) : null,
+              diagnostics: (compiled && compiled.diagnostics) || [],
+            };
+          } finally {
+            try { await $typst.unmapShadow(mainPath); } catch (_) {}
+          }
+        });
+        svg = out.svg;
+        diagnostics = normalizeDiagnosticError(out.diagnostics, rawSource, fileName);
+      } catch (err) {
+        diagnostics = normalizeDiagnosticError(err, rawSource, fileName);
+      } finally {
+        self._docContext = savedContext;
+      }
+
+      var pages = [];
+      if (svg && svg.indexOf('<svg') !== -1) {
+        // Splitting pages records their size, which belongs to the open document.
+        var width = self.pageWidthPt;
+        var height = self.pageHeightPt;
+        pages = self.extractPagesFromFullSvg(svg);
+        self.pageWidthPt = width;
+        self.pageHeightPt = height;
+      } else {
+        svg = null;
+      }
+      return {
+        svg: svg,
+        pages: pages,
+        errors: diagnostics
+          .filter(function(d) { return d.severity === 'error'; })
+          .map(function(d) { return { message: d.message, offset: d.file === fileName && d.endOffset > 0 ? d.offset : -1 }; }),
+      };
+    });
   },
 
   compilePdf: async function(rawSource) {
     if (!this.ready) {
       throw new Error('Typst WASM compiler is still initializing.');
     }
+    var self = this;
     var activeFile = TypstVFS.activeFile || EditorConfig.files.defaultMain;
     return await this._enqueueWasm(async function() {
       await TypstVFS.syncToTypstWasm($typst);
@@ -1864,8 +2137,10 @@ var TypstWasmBridge = {
       try {
         var compiler = await $typst.getCompiler();
         if (compiler && typeof compiler.addSource === 'function') {
-          await compiler.addSource(mainPath, rawSource);
-          return await $typst.pdf({ mainFilePath: mainPath });
+          return await self._withDocContext(rawSource, activeFile, async function(source) {
+            await compiler.addSource(mainPath, source);
+            return await $typst.pdf({ mainFilePath: mainPath });
+          });
         }
         return await $typst.pdf({ mainContent: rawSource });
       } catch (err) {

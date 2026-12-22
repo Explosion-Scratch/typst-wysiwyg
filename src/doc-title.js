@@ -3,6 +3,7 @@
 // sits beside it as a subtitle and opens a switcher for the project's .typ
 // files. With no title yet, the file name takes the title's place until it
 // is clicked.
+import { topLevelStatements } from './preamble.js';
 import { TypstVFS } from './vfs.js';
 import { icon } from './icons.js';
 
@@ -55,7 +56,8 @@ export function initDocTitle(editor) {
     var next = input.value.trim();
     var current = readDocumentTitle(editor.rawSource);
     if (commit && next !== current) {
-      editor._setSetRuleArgs('document', { title: next ? typstString(next) : null });
+      var rule = topLevelStatements(editor.rawSource).find(function(st) { return /^#set\s+document\s*\(/.test(st.text); });
+      editor._setSetRuleArgs('document', { title: next ? typstString(next) : null }, rule || null);
     }
     lastTitle = null;
     sync();

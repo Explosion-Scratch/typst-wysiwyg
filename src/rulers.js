@@ -60,6 +60,52 @@ TypstWYSIWYGEditor.prototype.positionRulers = function() {
   vTrack.style.transform = 'translateY(' + (pageRect.top - vRect.top).toFixed(1) + 'px)';
 };
 
+// The vertical ruler in pieces: ruler positions `from`..`to` (px down the
+// nominal page) drawn at `y` on the canvas. A sheet that is taller than the
+// real page, because the editor shows code boxes the document does not have,
+// gets a gap at those boxes, so both ends of its ruler meet the sheet's edges.
+TypstWYSIWYGEditor.prototype._rulerSlices = function(scale, m) {
+  var pageRect = this.pageEl.getBoundingClientRect();
+  var nominal = EditorConfig.page.heightPx;
+  var toPage = function(clientY) { return (clientY - pageRect.top) / scale; };
+  var round = function(n) { return Math.round(n * 10) / 10; };
+  var boxes = Array.prototype.map.call(this.contentEl.querySelectorAll('.code-group-box'), function(el) {
+    var r = el.getBoundingClientRect();
+    return { top: toPage(r.top), height: r.height / scale };
+  });
+  var slices = [];
+  var addPage = function(top, bottom) {
+    var extra = bottom - top - nominal;
+    if (extra < 2) { slices.push({ y: round(top), from: 0, to: Math.min(nominal, Math.max(0, bottom - top)) }); return; }
+    var inside = boxes.filter(function(b) { return b.height > 0 && b.top >= top && b.top < bottom; });
+    if (!inside.length && extra > nominal / 2) {
+      // One block that runs over several pages, such as a long bibliography.
+      slices.push({ y: round(top), from: 0, to: nominal });
+      addPage(top + nominal, bottom);
+      return;
+    }
+    if (!inside.length) inside = [{ top: top + nominal / 2, height: 1 }];
+    var total = inside.reduce(function(sum, b) { return sum + b.height; }, 0);
+    var from = 0;
+    var shift = 0;
+    inside.forEach(function(b) {
+      var to = Math.max(from, m.top, Math.min(nominal - m.bottom, b.top - top - shift));
+      if (to > from) slices.push({ y: round(top + from + shift), from: round(from), to: round(to) });
+      from = to;
+      shift += extra * b.height / total;
+    });
+    slices.push({ y: round(top + from + shift), from: round(from), to: nominal });
+  };
+  var top = 0;
+  this.contentEl.querySelectorAll('.auto-page-break-divider, .page-break-divider').forEach(function(el) {
+    var r = el.getBoundingClientRect();
+    addPage(top, toPage(r.top));
+    top = toPage(r.bottom);
+  });
+  addPage(top, toPage(pageRect.bottom));
+  return slices;
+};
+
 TypstWYSIWYGEditor.prototype.updateRulers = function() {
   var hRuler = document.getElementById('rulerH');
   var vRuler = document.getElementById('rulerV');
@@ -79,16 +125,9 @@ TypstWYSIWYGEditor.prototype.updateRulers = function() {
   var m = marginsPx();
   var scale = (this.cursorEngine && this.cursorEngine.scale) || 1;
 
-  // Page tops in page px: page 1 starts at 0; each page-break divider ends
-  // a page and the next begins right after it.
-  var pageRect = this.pageEl.getBoundingClientRect();
-  var tops = [0];
-  var dividers = this.contentEl.querySelectorAll('.auto-page-break-divider, .page-break-divider');
-  for (var i = 0; i < dividers.length; i++) {
-    tops.push((dividers[i].getBoundingClientRect().bottom - pageRect.top) / scale);
-  }
+  var slices = this._rulerSlices(scale, m);
 
-  var key = [pg.widthPx, pg.heightPx, m.left, m.right, m.top, m.bottom, scale, tops.map(Math.round).join(',')].join('|');
+  var key = [pg.widthPx, pg.heightPx, m.left, m.right, m.top, m.bottom, scale, JSON.stringify(slices)].join('|');
   if (key !== this._rulerKey) {
     this._rulerKey = key;
     var w = pg.widthPx * scale;
@@ -100,11 +139,15 @@ TypstWYSIWYGEditor.prototype.updateRulers = function() {
       '</div>';
     var h = pg.heightPx * scale;
     var vHtml = '<div class="ruler-track">';
-    for (var p = 0; p < tops.length; p++) {
-      vHtml += '<div class="ruler-page" style="top:' + (tops[p] * scale).toFixed(1) + 'px;height:' + h.toFixed(1) + 'px;--in:' + (PX_PER_IN * scale).toFixed(2) + 'px;--m-start:' + (m.top * scale).toFixed(1) + 'px;--m-end:' + (m.bottom * scale).toFixed(1) + 'px">' +
-        numbers(pg.heightPx, scale, true) +
-        '<span class="ruler-handle" data-margin="top" style="top:' + (m.top * scale).toFixed(1) + 'px"></span>' +
-        '<span class="ruler-handle" data-margin="bottom" style="top:' + (h - m.bottom * scale).toFixed(1) + 'px"></span>' +
+    var pageHtml = numbers(pg.heightPx, scale, true) +
+      '<span class="ruler-handle" data-margin="top" style="top:' + (m.top * scale).toFixed(1) + 'px"></span>' +
+      '<span class="ruler-handle" data-margin="bottom" style="top:' + (h - m.bottom * scale).toFixed(1) + 'px"></span>';
+    for (var i = 0; i < slices.length; i++) {
+      var slice = slices[i];
+      vHtml += '<div class="ruler-slice" style="top:' + (slice.y * scale).toFixed(1) + 'px;height:' + ((slice.to - slice.from) * scale).toFixed(1) + 'px">' +
+        '<div class="ruler-page" style="top:' + (-slice.from * scale).toFixed(1) + 'px;height:' + h.toFixed(1) + 'px;--in:' + (PX_PER_IN * scale).toFixed(2) + 'px;--m-start:' + (m.top * scale).toFixed(1) + 'px;--m-end:' + (m.bottom * scale).toFixed(1) + 'px">' +
+          pageHtml +
+        '</div>' +
       '</div>';
     }
     vRuler.innerHTML = vHtml + '</div>';

@@ -17,8 +17,11 @@ import { initTooltips } from './tooltips.js';
 import { hydrateIcons } from './icons.js';
 import { initMenuSearch } from './menu-search.js';
 import { initHeaderLayout } from './header-layout.js';
+import { resetParagraphLayout } from './paragraph-layout.js';
 import { initRulers } from './rulers.js';
 import { initDocTitle } from './doc-title.js';
+import { initHistoryView } from './history-view.js';
+import { capture as captureVersion } from './history-store.js';
 import { makeScrubbable } from './scrub-input.js';
 import { initTheme } from './theme.js';
 import './styles.css';
@@ -65,6 +68,7 @@ editor.bindEditorEvents();
 editor.render();
 editor.updateResponsiveScale();
 editor._restoring = false;
+captureVersion(TypstVFS.activeFile, editor.rawSource);
 if (TypstVFS.hasDirtyFiles()) {
   editor.scheduleAutosave();
 } else if (!editor.refreshLastSavedStatus()) {
@@ -96,6 +100,7 @@ var menuSearch = initMenuSearch(editor);
 var docTitle = initDocTitle(editor);
 editor._ui = { toggleMenus: headerLayout.toggleMenus, openMenuSearch: menuSearch.open, syncDocTitle: docTitle.sync };
 initRulers(editor);
+editor._history = initHistoryView(editor);
 
 var workspaceSync = null;
 if (TypstVFS.localMode && localApi) {
@@ -134,6 +139,7 @@ TypstWasmBridge.onUpdateCallback = function() {
   editor.render(true);
   var sm = document.getElementById('menuBlockStyle');
   if (sm && sm.classList.contains('open')) refreshStylePreviews();
+  else scheduleStylePreviews();
 };
 TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.syncSourceDiagnostics();
@@ -162,6 +168,8 @@ TypstUniverseRegistry.fetchRegistry(function() {
 if (document.fonts && document.fonts.ready) {
   document.fonts.ready.then(function() {
     if (editor.viewMode === 'wysiwyg') {
+      resetParagraphLayout(editor);
+      editor.injectRealTypstPageBreakMarkers();
       editor.cursorEngine.rebuildIndex();
       editor.cursorEngine.renderSelections(editor._activeInlineCm ? [] : editor.cursors);
       editor.cursorEngine.renderCarets(editor._activeInlineCm ? [] : editor.cursors);
@@ -207,6 +215,7 @@ if (editor.workspaceEl) editor.workspaceEl.addEventListener('scroll', queueScrol
 document.addEventListener('pointerup', function() { editor.scheduleSessionSave(); }, { passive: true });
 document.addEventListener('keyup', function() { editor.scheduleSessionSave(); }, { passive: true });
 window.addEventListener('pagehide', function() {
+  captureVersion(TypstVFS.activeFile, editor.rawSource);
   if (TypstVFS.localMode && localApi) {
     editor.syncToVFS();
     var entry = TypstVFS.getFile(TypstVFS.activeFile, null, false);
@@ -533,22 +542,30 @@ document.addEventListener('click', function(e) {
 var styleMenuEl = document.getElementById('menuBlockStyle');
 function refreshStylePreviews() {
   if (!styleMenuEl || !TypstWasmBridge.ready) return;
-  var src = editor.rawSource || '';
-  var items = styleMenuEl.querySelectorAll('[data-style-preview]');
-  for (var i = 0; i < items.length; i++) {
-    var code = items[i].getAttribute('data-style-preview');
-    var slot = items[i].querySelector('.style-preview');
-    var svg = null;
-    try {
-      svg = TypstWasmBridge.getSnippetSvg(code, src, 'inline-typst', 'style-preview:' + i, null, src.length);
-    } catch (e) { svg = null; }
-    if (svg && slot.getAttribute('data-svg') !== svg) {
-      slot.setAttribute('data-svg', svg);
-      slot.innerHTML = svg;
-      slot.classList.add('rendered');
-    }
-  }
+  var items = Array.from(styleMenuEl.querySelectorAll('[data-style-preview]'));
+  var codes = items.map(function(item) { return item.getAttribute('data-style-preview'); });
+  var svgs = TypstWasmBridge.getStylePreviews(codes, editor.rawSource || '', refreshStylePreviews);
+  if (svgs === undefined || styleMenuEl._previews === svgs) return;
+  styleMenuEl._previews = svgs;
+  items.forEach(function(item, i) {
+    var slot = item.querySelector('.style-preview');
+    slot.classList.toggle('rendered', Boolean(svgs));
+    if (svgs) slot.innerHTML = svgs[i];
+    else slot.textContent = item.getAttribute('data-label');
+  });
 }
+// Keep the previews ready for the next time the menu opens: refresh them once
+// typing and rendering have paused. Nothing is compiled when the document's
+// styles have not changed.
+var stylePreviewTimer = 0;
+function scheduleStylePreviews() {
+  clearTimeout(stylePreviewTimer);
+  stylePreviewTimer = setTimeout(function() {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(refreshStylePreviews, { timeout: 4000 });
+    else refreshStylePreviews();
+  }, 1200);
+}
+editor.onDocumentRendered = scheduleStylePreviews;
 var styleTrigger = document.getElementById('blockStyleTrigger');
 if (styleTrigger) {
   styleTrigger.addEventListener('pointerdown', refreshStylePreviews);

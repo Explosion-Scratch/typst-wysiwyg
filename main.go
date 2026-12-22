@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"hash/fnv"
 	"log"
 	"net"
 	"net/http"
@@ -36,7 +37,7 @@ func run(args []string) error {
 	flags.SetOutput(os.Stderr)
 	flags.Usage = func() { printUsage(os.Stderr, flags) }
 	host := flags.String("host", "127.0.0.1", "address to bind")
-	port := flags.Int("port", 0, "port to bind (0 chooses a free port)")
+	port := flags.Int("port", 0, "port to bind (0 picks one per project)")
 	noOpen := flags.Bool("no-open", false, "do not open the system browser")
 	packageCacheDir := flags.String("package-cache-dir", "", "directory for cached Typst packages and metadata")
 	showVersion := flags.Bool("version", false, "print version and exit")
@@ -94,7 +95,7 @@ func run(args []string) error {
 	}
 	token := base64.RawURLEncoding.EncodeToString(tokenBytes)
 
-	listener, err := net.Listen("tcp", net.JoinHostPort(*host, fmt.Sprintf("%d", *port)))
+	listener, err := listen(*host, *port, workspace.Root())
 	if err != nil {
 		return fmt.Errorf("could not start server: %w", err)
 	}
@@ -168,6 +169,22 @@ func run(args []string) error {
 	}
 	fmt.Fprintln(os.Stderr, style(cliFaint, "Stopped."))
 	return nil
+}
+
+// listen binds the requested port. With none given it prefers a port derived
+// from the workspace path: browsers keep local storage (version history,
+// cursor positions) per port, so a project has to come back to the same one.
+// If that port is taken, any free port will do.
+func listen(host string, port int, root string) (net.Listener, error) {
+	if port == 0 {
+		hash := fnv.New32a()
+		_, _ = hash.Write([]byte(root))
+		preferred := 20000 + int(hash.Sum32()%20000)
+		if listener, err := net.Listen("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", preferred))); err == nil {
+			return listener, nil
+		}
+	}
+	return net.Listen("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", port)))
 }
 
 func prepareRoot(raw string) (string, error) {

@@ -9,6 +9,8 @@ import { TypstScopeEvaluator } from './scope.js';
 import { closeFileViewer, isActionAllowed, isViewerFile, openFileViewer } from './file-viewer.js';
 import { rememberCursor, saveDirectoryHandle } from './session-store.js';
 import { icon } from './icons.js';
+import { capture as captureVersion, renameHistory } from './history-store.js';
+import { leadingEntries, topLevelStatements } from './preamble.js';
 import { setTheme, themeSvgColors } from './theme.js';
 
 TypstWYSIWYGEditor.prototype.promptImagePasteUpload = function(fileOrBlob) {
@@ -143,6 +145,7 @@ TypstWYSIWYGEditor.prototype.renameWorkspaceFile = async function(oldName) {
   if (clean.split('/').pop().indexOf('.') === -1) clean += extension;
   try {
     var renamed = await TypstVFS.renameWorkspaceFile(oldName, clean);
+    renameHistory(oldName, renamed);
     var oldPattern = oldName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     var pathPattern = new RegExp('(["\\\'])' + oldPattern + '(["\\\'])', 'g');
     Object.keys(TypstVFS.files).forEach(function(name) {
@@ -194,6 +197,7 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   rememberCursor(TypstVFS.activeFile, this.cursors[0]?.head);
   if (!opts || !opts.skipSync) {
     this.syncToVFS();
+    captureVersion(TypstVFS.activeFile, this.rawSource);
     this.flushAutosave();
   }
   this.scheduleSessionSave();
@@ -206,6 +210,7 @@ TypstWYSIWYGEditor.prototype.switchToFile = function(fileName, opts) {
   var labelEl = document.getElementById('activeFileNameLabel');
   if (labelEl) labelEl.textContent = fObj.name;
   this.rawSource = fObj.content;
+  captureVersion(fObj.name, fObj.content);
   this.restoreCursor();
   this.undoStack = [];
   this.redoStack = [];
@@ -811,8 +816,6 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
   var scope = (this.lastCompile && this.lastCompile.scope) || null;
   var parRules = (scope && scope.setRules && scope.setRules.par) || {};
   var textRules = (scope && scope.setRules && scope.setRules.text) || {};
-  var isJustifyRule = Boolean(parRules.justify && (parRules.justify.value === true || parRules.justify.value === 'true'));
-  var isDoubleSpace = Boolean(scope && scope.vars && scope.vars['double-space'] && scope.vars['double-space'].value === true);
   var pageRules = (scope && scope.setRules && scope.setRules.page) || {};
   var paperVal = pageRules.paper && pageRules.paper.value ? String(pageRules.paper.value).toLowerCase() : (pageRules.width ? 'custom' : 'a4');
   var marginVal = pageRules.margin ? String(pageRules.margin.css || pageRules.margin.value || '').trim() : '';
@@ -849,6 +852,11 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
     }
   }
 
+  var here = TypstWasmBridge.styleAt(head, this.rawSource, 'text');
+  // Leading in em, as the compiled document has it at the caret.
+  var leadEm = here ? here.lead / here.size : (/em$/.test(leadingVal) ? parseFloat(leadingVal) : 0);
+  var leadIs = function(em) { return Math.abs(leadEm - em) < 0.02; };
+
   var textCall = this.findEnclosingFuncCall('text', head);
   var textFillActive = false;
   var activeFontSize = '';
@@ -864,6 +872,7 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
       if (lenPos) activeFontSize = lenPos.css;
     }
   }
+  if (!activeFontSize && here) activeFontSize = +here.size.toFixed(1) + 'pt';
   if (!activeFontSize && textRules.size && textRules.size.css) {
     activeFontSize = textRules.size.css;
   }
@@ -875,12 +884,7 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
     fontSizeInput.setAttribute('data-value', fsVal);
   }
 
-  var enclAlign = this.findEnclosingAlignAt(head);
-  var alignDir = enclAlign ? enclAlign.dir : null;
-  var isCenter = alignDir === 'center';
-  var isRight = alignDir === 'right';
-  var isExplicitLeft = alignDir === 'left';
-  var isJustify = isJustifyRule && !isCenter && !isRight && !isExplicitLeft;
+  var alignMode = this.alignmentAt(head);
 
   var activeMap = {
     'bullet-list': /^\s*-\s+/.test(lineStr),
@@ -892,11 +896,11 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
     'quote': Boolean(quoteCall),
     'rect': Boolean(rectCall),
     'codeblock': inCodeBlock,
-    'justify': isJustify,
-    'double-space': isDoubleSpace || leadingVal === '1.35em',
-    'spacing-single': !isDoubleSpace && leadingVal === '0.65em',
-    'spacing-115': leadingVal === '0.8em',
-    'spacing-15': leadingVal === '1.05em',
+    'justify': alignMode === 'justify',
+    'double-space': leadEm >= 1.3,
+    'spacing-single': leadIs(0.65),
+    'spacing-115': leadIs(0.8),
+    'spacing-15': leadIs(1.05),
     'page-a4': paperVal === 'a4',
     'page-letter': paperVal === 'us-letter',
     'page-a5': paperVal === 'a5',
@@ -915,9 +919,9 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
     'superscript': Boolean(this.findEnclosingFuncCall('super', head)),
     'subscript': Boolean(this.findEnclosingFuncCall('sub', head)),
     'smallcaps': Boolean(this.findEnclosingFuncCall('smallcaps', head)),
-    'align-left': !isCenter && !isRight && !isJustify,
-    'center': isCenter,
-    'align-right': isRight,
+    'align-left': alignMode === 'left',
+    'center': alignMode === 'center',
+    'align-right': alignMode === 'right',
     'mode-wysiwyg': this.viewMode === 'wysiwyg',
     'mode-source': this.viewMode === 'source',
     'mode-svg': this.viewMode === 'svg',
@@ -1091,62 +1095,58 @@ TypstWYSIWYGEditor.prototype.getEffectiveBlockBounds = function(from, to) {
   return { start: startLine, end: endLine };
 };
 
-TypstWYSIWYGEditor.prototype.toggleLinePrefix = function(targetPrefix, alternatePrefixes) {
+// Turn the selected lines into headings, list items or (with an empty prefix)
+// plain text. Applying the prefix every line already has removes it.
+TypstWYSIWYGEditor.prototype.toggleLinePrefix = function(targetPrefix) {
   var c = this.cursors[0];
   var from = Math.min(c.anchor, c.head);
   var to = Math.max(c.anchor, c.head);
   var startLine = this.rawSource.lastIndexOf('\n', Math.max(0, from - 1)) + 1;
+  if (from === 0) startLine = 0;
   var endLine = this.rawSource.indexOf('\n', to);
   if (endLine === -1) endLine = this.rawSource.length;
 
-  var blockSlice = this.rawSource.slice(startLine, endLine);
-  var lines = blockSlice.split('\n');
-  var allHaveTarget = true;
-  for (var i = 0; i < lines.length; i++) {
-    var trimmed = lines[i].replace(/^\s*/, '');
-    if (trimmed.length > 0 && trimmed.indexOf(targetPrefix) !== 0) {
-      allHaveTarget = false;
-      break;
-    }
-  }
+  var lines = this.rawSource.slice(startLine, endLine).split('\n').map(function(line) {
+    var m = /^(\s*)(={1,6} +|[-+] +|\d+\. +)?/.exec(line);
+    return { indent: m[1], prefix: m[2] || '', rest: line.slice(m[0].length) };
+  });
+  var filled = lines.filter(function(l) { return l.prefix || l.rest.trim(); });
+  // A lone blank line starts a new heading or list item.
+  if (!filled.length) filled = [lines[0]];
+  var remove = targetPrefix && filled.every(function(l) { return l.prefix.trim() === targetPrefix.trim(); });
+  var prefix = remove ? '' : targetPrefix;
 
-  var newLines = [];
-  for (var j = 0; j < lines.length; j++) {
-    var ln = lines[j];
-    var indentMatch = ln.match(/^(\s*)/);
-    var indent = indentMatch ? indentMatch[1] : '';
-    var rest = ln.slice(indent.length);
-    if (allHaveTarget) {
-      if (rest.indexOf(targetPrefix) === 0) {
-        rest = rest.slice(targetPrefix.length);
-      }
-      newLines.push(indent + rest);
-    } else {
-      for (var a = 0; a < alternatePrefixes.length; a++) {
-        if (rest.indexOf(alternatePrefixes[a]) === 0) {
-          rest = rest.slice(alternatePrefixes[a].length);
-          break;
-        }
-      }
-      newLines.push(indent + targetPrefix + rest);
-    }
-  }
+  // Keep the caret and selection on the same characters.
+  var position = startLine;
+  var nextStart = startLine;
+  var moved = [from, to];
+  var out = lines.map(function(l) {
+    var next = filled.indexOf(l) !== -1 ? prefix : l.prefix;
+    var before = l.indent.length + l.prefix.length;
+    var length = before + l.rest.length;
+    [from, to].forEach(function(offset, i) {
+      if (offset < position || offset > position + length) return;
+      moved[i] = nextStart + l.indent.length + next.length + Math.max(0, offset - position - before);
+    });
+    position += length + 1;
+    var text = l.indent + next + l.rest;
+    nextStart += text.length + 1;
+    return text;
+  }).join('\n');
+  if (out === this.rawSource.slice(startLine, endLine)) return;
 
-  var replacement = newLines.join('\n');
-  var delta = replacement.length - blockSlice.length;
   this.pushUndo();
-  this.rawSource = this.rawSource.slice(0, startLine) + replacement + this.rawSource.slice(endLine);
-  var newHead = Math.max(startLine, to + delta);
-  var newAnchor = from === to ? newHead : Math.max(startLine, from + (lines.length === 1 ? delta : 0));
-  this.cursors = [{ anchor: newAnchor, head: newHead, preferredX: null }];
+  this.rawSource = this.rawSource.slice(0, startLine) + out + this.rawSource.slice(endLine);
+  this.cursors = [{ anchor: moved[0], head: moved[1], preferredX: null }];
   this.render();
 };
+
 TypstWYSIWYGEditor.prototype.applyHeadingLevel = function(level) {
   var lvl = Math.max(0, Math.min(6, parseInt(level, 10) || 0));
   if (lvl === 0) {
-    this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
+    this.toggleLinePrefix('');
   } else {
-    this.toggleLinePrefix('='.repeat(lvl) + ' ', EditorConfig.formatting.headingPrefixes);
+    this.toggleLinePrefix('='.repeat(lvl) + ' ');
   }
   if (this.viewMode === 'source' && this._sourceCm) {
     var cur = this.cursors[0] || { anchor: 0, head: 0 };
@@ -1163,47 +1163,225 @@ TypstWYSIWYGEditor.prototype.applyHeadingLevel = function(level) {
   }
 };
 
+// The `#set <fn>(...)` that decides what the text at `offset` looks like, or
+// where to put a new one. A rule ahead of a `#show: template` is overridden by
+// the template, so then a new rule goes right behind the opening code.
+TypstWYSIWYGEditor.prototype._effectiveSetRule = function(fnName, offset) {
+  var src = this.rawSource;
+  var leading = leadingEntries(src);
+  var last = leading[leading.length - 1];
+  var leadingEnd = last ? last.start + last.text.length : 0;
+  var template = leading.filter(function(s) { return /^#show\s*:/.test(s.text); }).pop();
+  var isRule = new RegExp('^#set\\s+' + fnName + '\\s*\\(');
+  var rules = topLevelStatements(src).filter(function(s) {
+    return isRule.test(s.text) && s.start < Math.max(offset, leadingEnd) && (!template || s.start > template.start);
+  });
+  return { rules: rules, insertAt: leadingEnd };
+};
+
 TypstWYSIWYGEditor.prototype._applyLeadingSpacing = function(emVal) {
-  this.pushUndo();
-  if (/#set\s+par\([^)]*leading\s*:/.test(this.rawSource)) {
-    this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*leading\s*:\s*)[^,)]+/, '$1' + emVal);
-  } else if (/#set\s+par\(/.test(this.rawSource)) {
-    this.rawSource = this.rawSource.replace(/#set\s+par\(/, '#set par(leading: ' + emVal + ', ');
-  } else {
-    this.rawSource = '#set par(leading: ' + emVal + ')\n' + this.rawSource;
-  }
-  this.render();
+  var found = this._effectiveSetRule('par', this.cursors[0].head);
+  var argOf = function(rule, name) {
+    var m = new RegExp('\\b' + name + '\\s*:\\s*((?:[^,(){}]|\\([^()]*\\)|\\{[^{}]*\\})+)').exec(rule.text);
+    return m ? m[1].trim() : null;
+  };
+  var rule = found.rules.filter(function(r) { return argOf(r, 'leading') !== null; }).pop() || found.rules[found.rules.length - 1];
+  var updates = { leading: emVal };
+  // Paragraphs spaced exactly like lines stay that way.
+  if (rule && argOf(rule, 'spacing') !== null && argOf(rule, 'spacing') === argOf(rule, 'leading')) updates.spacing = emVal;
+  this._setSetRuleArgs('par', updates, rule || null);
+};
+
+// The text an action without a selection applies to: the word at the caret.
+TypstWYSIWYGEditor.prototype._wordRangeAt = function(offset) {
+  var word = this.getWordBoundsAt(offset);
+  return word.end > word.start && this.rawSource[word.start] !== '#' ? word : null;
 };
 
 TypstWYSIWYGEditor.prototype._toggleSimpleInlineFunc = function(fnName, defaultText) {
   var c = this.cursors[0];
   var from = Math.min(c.anchor, c.head);
   var to = Math.max(c.anchor, c.head);
-  var selText = this.rawSource.slice(from, to);
   var existing = this.isCursorInsideFuncCall(fnName, from);
   this.pushUndo();
-  if (existing) {
+  if (existing && existing.hasBody) {
     var body = this.rawSource.slice(existing.bodyStart, existing.bodyEnd);
     this.rawSource = this.rawSource.slice(0, existing.start) + body + this.rawSource.slice(existing.end);
-    this.cursors = [{ anchor: existing.start, head: existing.start + body.length, preferredX: null }];
-  } else {
-    var text = selText || defaultText;
-    var prefix = '#' + fnName + '[';
-    this.rawSource = this.rawSource.slice(0, from) + prefix + text + ']' + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + prefix.length, head: from + prefix.length + text.length, preferredX: null }];
+    var shift = existing.start - existing.bodyStart;
+    var within = function(o) { return Math.max(existing.start, Math.min(existing.start + body.length, o + shift)); };
+    this.cursors = [{ anchor: within(from), head: within(to), preferredX: null }];
+    this.render();
+    return;
   }
+  var prefix = '#' + fnName + '[';
+  var word = from === to && fnName !== 'footnote' ? this._wordRangeAt(from) : null;
+  var start = word ? word.start : from;
+  var end = word ? word.end : to;
+  var text = this.rawSource.slice(start, end) || defaultText;
+  this.rawSource = this.rawSource.slice(0, start) + prefix + text + ']' + this.rawSource.slice(end);
+  this.cursors = word
+    ? [{ anchor: from + prefix.length, head: from + prefix.length, preferredX: null }]
+    : [{ anchor: start + prefix.length, head: start + prefix.length + text.length, preferredX: null }];
+  this.render();
+};
+
+// How the paragraph at `offset` is aligned: left, center, right or justify.
+TypstWYSIWYGEditor.prototype.alignmentAt = function(offset) {
+  var call = this.findEnclosingAlignAt(offset);
+  if (call && !call.isSetRule) {
+    if (call.dir !== 'left') return call.dir;
+    var own = /#set\s+par\([^)]*\bjustify\s*:\s*(true|false)/.exec(this.rawSource.slice(call.bodyStart, call.bodyEnd));
+    return (own ? own[1] === 'true' : this._documentAlignment(call.start) === 'justify') ? 'justify' : 'left';
+  }
+  return this._documentAlignment(offset);
+};
+
+// The alignment text at `offset` has without an `#align` of its own.
+TypstWYSIWYGEditor.prototype._documentAlignment = function(offset) {
+  var style = TypstWasmBridge.styleAt(offset, this.rawSource, 'text');
+  if (style) {
+    var dir = /center|right|end/.exec(style.align);
+    return dir ? (dir[0] === 'center' ? 'center' : 'right') : (style.justify ? 'justify' : 'left');
+  }
+  var rule = this.findEnclosingAlignAt(offset);
+  if (rule && rule.isSetRule) return rule.dir;
+  var par = this.lastCompile && this.lastCompile.scope.setRules.par;
+  return par && par.justify && String(par.justify.value) === 'true' ? 'justify' : 'left';
+};
+
+// Align the paragraphs the selection touches, or the one at the caret. Text
+// that ends up as the document sets it anyway loses its `#align` wrapper.
+TypstWYSIWYGEditor.prototype.applyAlignment = function(mode) {
+  var src = this.rawSource;
+  var c = this.cursors[0];
+  var from = Math.min(c.anchor, c.head);
+  var to = Math.max(c.anchor, c.head);
+
+  // Everything selected: change the document's own setting instead.
+  if (from === 0 && to === src.length && src.length && (mode === 'justify' || mode === 'left')) {
+    this._setSetRuleArgs('par', { justify: mode === 'justify' ? 'true' : 'false' }, this._effectiveSetRule('par', src.length).rules.pop() || null);
+    return;
+  }
+
+  // Regions as { start, end, body, bodyStart }, one per run of prose blocks.
+  var regions = [];
+  var call = this.findEnclosingAlignAt(from);
+  if (call && !call.isSetRule && to <= call.end) {
+    regions.push({ start: call.start, end: call.end, bodyStart: call.bodyStart, body: src.slice(call.bodyStart, call.bodyEnd), wrapped: true });
+  } else {
+    var open = null;
+    TypstBidirectionalTranspiler.compile(src, []).astNodes.forEach(function(node) {
+      var start = node.start;
+      var end = node.end;
+      if (node.type === 'empty-line') return;
+      var touched = from === to ? from >= start && from <= end : from < end && to > start;
+      var isProse = node.type === 'paragraph' || node.type === 'heading' || node.type === 'list-item';
+      var isBlock = node.type === 'typst-wasm-block' || node.type === 'table-block';
+      if (!touched || (!isProse && !isBlock)) { open = null; return; }
+      while (end > start && src[end - 1] === '\n') end--;
+      var wrapped = isBlock && node.fnName === 'align';
+      if (wrapped) {
+        var inner = this.findEnclosingAlignAt(node.callStart);
+        if (inner && !inner.isSetRule) {
+          regions.push({ start: inner.start, end: inner.end, bodyStart: inner.bodyStart, body: src.slice(inner.bodyStart, inner.bodyEnd), wrapped: true });
+        }
+        open = null;
+      } else if (open && isProse) {
+        open.end = end;
+        open.body = src.slice(open.start, end);
+      } else {
+        var region = { start: start, end: end, bodyStart: start, body: src.slice(start, end), wrapped: false };
+        // A caret on the line right after a block touches both; keep one.
+        if (from === to && regions.length) regions.pop();
+        regions.push(region);
+        open = isProse ? region : null;
+      }
+    }, this);
+  }
+  if (!regions.length) {
+    showToast('Place the cursor in a paragraph to align it');
+    return;
+  }
+
+  var self = this;
+  var out = src;
+  var anchor = from;
+  var head = to;
+  // Pressing the active alignment again removes it.
+  if (regions.every(function(r) { return r.wrapped && self.alignmentAt(r.bodyStart) === mode; })) mode = null;
+  // Last region first, so earlier offsets stay valid.
+  regions.reverse().forEach(function(region) {
+    var natural = self._documentAlignment(region.start);
+    var lines = [];
+    var at = region.bodyStart;
+    region.body.split('\n').forEach(function(text) {
+      lines.push({ at: at, text: text });
+      at += text.length + 1;
+    });
+    if (region.wrapped) {
+      lines = lines.filter(function(l) { return !/^\s*#set\s+par\(\s*justify\s*:\s*(?:true|false)\s*\)\s*$/.test(l.text); });
+      while (lines.length > 1 && !lines[0].text.trim()) lines.shift();
+      while (lines.length > 1 && !lines[lines.length - 1].text.trim()) lines.pop();
+      var indent = Math.min.apply(null, lines.filter(function(l) { return l.text.trim(); }).map(function(l) { return /^\s*/.exec(l.text)[0].length; }).concat(99));
+      lines = lines.map(function(l) { var cut = Math.min(indent, l.text.length); return { at: l.at + cut, text: l.text.slice(cut) }; });
+    }
+    var prefix = '';
+    var suffix = '';
+    var pad = '';
+    if (mode !== null && mode !== natural) {
+      prefix = '#align(' + (mode === 'justify' ? 'left' : mode) + ')[\n';
+      if (mode === 'justify' || natural === 'justify') prefix += '  #set par(justify: ' + (mode === 'justify') + ')\n';
+      suffix = '\n]';
+      pad = '  ';
+    }
+    var text = prefix;
+    var move = function(offset) {
+      var best = region.start + prefix.length + pad.length;
+      var length = prefix.length;
+      lines.forEach(function(l) {
+        var lead = l.text.trim() ? pad.length : 0;
+        if (offset >= l.at) best = region.start + length + lead + Math.min(l.text.length, offset - l.at);
+        length += lead + l.text.length + 1;
+      });
+      return best;
+    };
+    text += lines.map(function(l) { return (l.text.trim() ? pad : '') + l.text; }).join('\n') + suffix;
+    var delta = text.length - (region.end - region.start);
+    var shift = function(offset) {
+      if (offset < region.start) return offset;
+      return offset > region.end ? offset + delta : move(offset);
+    };
+    anchor = shift(anchor);
+    head = shift(head);
+    out = out.slice(0, region.start) + text + out.slice(region.end);
+  });
+  if (out === src) return;
+  this.pushUndo();
+  this.rawSource = out;
+  this.cursors = [{ anchor: anchor, head: head, preferredX: null }];
   this.render();
 };
 
 TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   // A source or asset file is open: document actions would edit a hidden page.
   if (!isActionAllowed(action)) return;
+  if (action === 'version-history') {
+    if (this._history) this._history.open();
+    return;
+  }
+  var isExport = /^(?:save-pdf-tab|save-zip|print|export-(?:svg|png|html))$/.test(action);
+  // The history view exports the version on screen.
+  if (isExport && !extraVal && this._history && this._history.isOpen()) return this._history.exportVersion(action);
   var self = this;
   var c = this.cursors[0];
   var from = Math.min(c.anchor, c.head);
   var to = Math.max(c.anchor, c.head);
   var selText = this.rawSource.slice(from, to);
-  var exportBase = EditorConfig.files.defaultExportBasename;
+  // What export actions write: the open document, or a version passed in.
+  var version = isExport && extraVal ? extraVal : null;
+  var exportSource = version ? version.source : this.rawSource;
+  var exportSvg = version ? version.svg : TypstWasmBridge.fullSvg;
+  var exportBase = EditorConfig.files.defaultExportBasename + (version ? version.suffix : '');
 
   if (action === 'undo') {
     if (this.viewMode === 'source' && this._sourceCm && typeof this._sourceCm.undo === 'function') {
@@ -1522,6 +1700,12 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'link') {
+    var linkWord = from === to ? this._wordRangeAt(from) : null;
+    if (linkWord) {
+      from = linkWord.start;
+      to = linkWord.end;
+      selText = this.rawSource.slice(from, to);
+    }
     this.pushUndo();
     var linkCode = '#link("https://")[' + (selText || 'link text') + ']';
     this.rawSource = this.rawSource.slice(0, from) + linkCode + this.rawSource.slice(to);
@@ -1536,15 +1720,29 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
       return;
     }
     if (from === to) {
-      this.toggleLinePrefix('', EditorConfig.formatting.headingPrefixes.concat(EditorConfig.formatting.listPrefixes));
-      return;
+      // Without a selection, clear the paragraph at the caret.
+      var clearBounds = this.getEffectiveBlockBounds(from, to);
+      from = clearBounds.start;
+      to = clearBounds.end;
+      selText = this.rawSource.slice(from, to);
+      if (/^\s*#(?:set|show|let|import|include)\b/.test(selText)) return;
     }
     this.pushUndo();
     var stripPlainFormatting = function(txt) {
+      var callRe = /#(?:underline|strike|highlight|super|sub|smallcaps|text|align)(?=[(\[])/g;
+      var m;
+      while ((m = callRe.exec(txt))) {
+        var call = TypstBidirectionalTranspiler.matchFunctionCallAt(txt, m.index, txt.length);
+        if (!call || call.healed || !call.hasBody) continue;
+        var body = txt.slice(call.bodyStart, call.bodyEnd);
+        if (/^\s*\n/.test(body)) body = body.trim().replace(/\n {1,2}/g, '\n');
+        txt = txt.slice(0, m.index) + body + txt.slice(call.callEnd);
+        callRe.lastIndex = m.index;
+      }
       return txt
         .replace(/^(\s*)(?:={1,6}\s+|[-+]\s+)/gm, '$1')
-        .replace(/#(?:underline|strike|highlight|super|sub|smallcaps|text|align)(?:\([^)]*\))?\[([\s\S]*?)\]/g, '$1')
-        .replace(/[*_`]/g, '');
+        // Markers only: `snake_case` and `@some_key` keep their underscores.
+        .replace(/(?<![\w\\])[*_`]|(?<!\\)[*_`](?!\w)/g, '');
     };
     var preserved = [];
     var scanIdx = 0;
@@ -1622,11 +1820,11 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'bullet-list') {
-    this.toggleLinePrefix('- ', EditorConfig.formatting.listPrefixes);
+    this.toggleLinePrefix('- ');
     return;
   }
   if (action === 'enum-list') {
-    this.toggleLinePrefix('+ ', EditorConfig.formatting.listPrefixes);
+    this.toggleLinePrefix('+ ');
     return;
   }
   if (action === 'indent' || action === 'outdent') {
@@ -1643,18 +1841,8 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     this.render();
     return;
   }
-  if (action === 'justify') {
-    this.pushUndo();
-    if (/#set\s+par\([^)]*justify\s*:\s*true/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*justify\s*:\s*)true/, '$1false');
-    } else if (/#set\s+par\([^)]*justify\s*:\s*false/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/(#set\s+par\([^)]*justify\s*:\s*)false/, '$1true');
-    } else if (/#set\s+par\(/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/#set\s+par\(/, '#set par(justify: true, ');
-    } else {
-      this.rawSource = '#set par(justify: true)\n' + this.rawSource;
-    }
-    this.render();
+  if (action === 'justify' || action === 'center' || action === 'align-right' || action === 'align-left') {
+    this.applyAlignment(action.replace('align-', ''));
     return;
   }
   if (action === 'spacing-single') {
@@ -1670,87 +1858,48 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'double-space') {
-    this.pushUndo();
-    if (/#let\s+double-space\s*=\s*false/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/(#let\s+double-space\s*=\s*)false/, '$1true');
-    } else if (/#let\s+double-space\s*=\s*true/.test(this.rawSource)) {
-      this.rawSource = this.rawSource.replace(/(#let\s+double-space\s*=\s*)true/, '$1false');
-    } else {
-      this._applyLeadingSpacing('1.35em');
-      return;
-    }
-    this.render();
-    return;
-  }
-  if (action === 'center' || action === 'align-right' || action === 'align-left') {
-    var alignMode = action === 'center' ? 'center' : (action === 'align-right' ? 'right' : 'left');
-    var enclAlign = this.findEnclosingAlignAt(from);
-    this.pushUndo();
-    if (enclAlign && !enclAlign.isSetRule) {
-      if (action === 'align-left' || enclAlign.dir === alignMode) {
-        var rawInnerAlign = this.rawSource.slice(enclAlign.bodyStart, enclAlign.bodyEnd);
-        var cleanInnerAlign = rawInnerAlign
-          .replace(/^\n? {1,2}/, '')
-          .replace(/\n {1,2}/g, '\n')
-          .replace(/\n$/, '')
-          .trim();
-        this.rawSource = this.rawSource.slice(0, enclAlign.start) + cleanInnerAlign + this.rawSource.slice(enclAlign.end);
-        var relCur = Math.max(0, Math.min(cleanInnerAlign.length, from - enclAlign.bodyStart));
-        this.cursors = [{ anchor: enclAlign.start, head: enclAlign.start + (from === to ? relCur : cleanInnerAlign.length), preferredX: null }];
-        if (from === to) {
-          this.cursors = [{ anchor: enclAlign.start + relCur, head: enclAlign.start + relCur, preferredX: null }];
-        }
-      } else {
-        var innerArgSpan = this.rawSource.slice(enclAlign.argsStart + 1, enclAlign.argsEnd - 1);
-        var updatedArg = innerArgSpan.replace(/\b(?:left|center|right|start|end)\b/, alignMode);
-        if (updatedArg === innerArgSpan) updatedArg = alignMode;
-        this.rawSource = this.rawSource.slice(0, enclAlign.argsStart + 1) + updatedArg + this.rawSource.slice(enclAlign.argsEnd - 1);
-        var argDelta = updatedArg.length - innerArgSpan.length;
-        this.cursors = [{ anchor: Math.max(0, from + argDelta), head: Math.max(0, to + argDelta), preferredX: null }];
-      }
+    var dsRe = /(#let\s+double-space\s*=\s*)(true|false)/g;
+    var dsBefore = Array.from(this.rawSource.matchAll(dsRe));
+    if (dsBefore.length && (this.rawSource.match(/\bdouble-space\b/g) || []).length > dsBefore.length) {
+      // The document has a switch for this; flip every copy of it together.
+      var dsAt = dsBefore.filter(function(m) { return m.index < from; }).pop() || dsBefore[0];
+      var dsNext = dsAt[2] === 'true' ? 'false' : 'true';
+      var dsMove = function(o) {
+        return dsBefore.reduce(function(sum, m) { return m.index < o ? sum + dsNext.length - m[2].length : sum; }, o);
+      };
+      this.pushUndo();
+      this.rawSource = this.rawSource.replace(dsRe, '$1' + dsNext);
+      this.cursors = [{ anchor: dsMove(from), head: dsMove(to), preferredX: null }];
       this.render();
       return;
     }
-
-    if (action === 'align-left') {
-      if (enclAlign && enclAlign.isSetRule) {
-        this.rawSource = this.rawSource.slice(0, enclAlign.start) + '#set align(left)' + this.rawSource.slice(enclAlign.end);
-        this.cursors = [{ anchor: from, head: to, preferredX: null }];
-        this.render();
-      } else {
-        this.undoStack.pop();
-      }
-      return;
-    }
-
-    var blkBounds = this.getEffectiveBlockBounds(from, to);
-    var blkBody = this.rawSource.slice(blkBounds.start, blkBounds.end);
-    var indentedBody = blkBody.trim()
-      ? blkBody.split('\n').map(function(l) { return '  ' + l; }).join('\n')
-      : '  ';
-    var cBlock = '#align(' + alignMode + ')[\n' + indentedBody + '\n]';
-    this.rawSource = this.rawSource.slice(0, blkBounds.start) + cBlock + this.rawSource.slice(blkBounds.end);
-    var cBodyStart = blkBounds.start + ('#align(' + alignMode + ')[\n  ').length;
-    if (blkBody.trim()) {
-      this.cursors = [{ anchor: cBodyStart, head: cBodyStart + blkBody.length, preferredX: null }];
-    } else {
-      this.cursors = [{ anchor: cBodyStart, head: cBodyStart, preferredX: null }];
-    }
-    this.render();
+    var dsStyle = TypstWasmBridge.styleAt(from, this.rawSource, 'text');
+    this._applyLeadingSpacing(dsStyle && dsStyle.lead / dsStyle.size >= 1.3 ? '0.65em' : '1.35em');
     return;
+  }
+  if ((action === 'rect' || action === 'quote' || action === 'columns') && from === to) {
+    // Without a selection these apply to the paragraph at the caret.
+    var paraBounds = this.getEffectiveBlockBounds(from, to);
+    var paraText = this.rawSource.slice(paraBounds.start, paraBounds.end);
+    if (paraText.trim() && !/^\s*#/.test(paraText)) {
+      from = paraBounds.start;
+      to = paraBounds.end;
+      selText = paraText;
+    }
   }
   if (action === 'rect') {
     var rExisting = this.isCursorInsideFuncCall('rect', from);
     this.pushUndo();
-    if (rExisting) {
+    if (rExisting && rExisting.hasBody) {
       var rInner = this.rawSource.slice(rExisting.bodyStart, rExisting.bodyEnd).trim();
       this.rawSource = this.rawSource.slice(0, rExisting.start) + rInner + this.rawSource.slice(rExisting.end);
       this.cursors = [{ anchor: rExisting.start, head: rExisting.start + rInner.length, preferredX: null }];
     } else {
       var rDef = EditorDefaults.snippets.rectBlock;
-      var rBlock = '#rect(inset: 10pt, radius: 4pt)[\n  ' + (selText || rDef) + '\n]';
+      var rHead = '#rect(inset: 10pt, radius: 4pt)[\n  ';
+      var rBlock = rHead + (selText || rDef) + '\n]';
       this.rawSource = this.rawSource.slice(0, from) + rBlock + this.rawSource.slice(to);
-      this.cursors = [{ anchor: from + 35, head: from + 35 + (selText || rDef).length, preferredX: null }];
+      this.cursors = [{ anchor: from + rHead.length, head: from + rHead.length + (selText || rDef).length, preferredX: null }];
     }
     this.render();
     return;
@@ -1871,7 +2020,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'save-zip') {
-    await this.saveDocumentZip();
+    await this.saveDocumentZip(version);
     return;
   }
   if (action === 'save-typ') {
@@ -1883,31 +2032,31 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   if (action === 'save-pdf-tab') {
     try {
       showToast('Compiling PDF…');
-      var pdfBytes = await TypstWasmBridge.compilePdf(this.rawSource);
+      var pdfBytes = await TypstWasmBridge.compilePdf(exportSource);
       var pdfBlob = new Blob([pdfBytes], { type: 'application/pdf' });
       var pdfUrl = URL.createObjectURL(pdfBlob);
       window.open(pdfUrl, '_blank');
     } catch (err) {
-      showToast('PDF compile error: ' + formatCompileErrorMessage(err, this.rawSource, TypstVFS.activeFile));
+      showToast('PDF compile error: ' + formatCompileErrorMessage(err, exportSource, TypstVFS.activeFile));
     }
     return;
   }
 
   if (action === 'export-svg') {
-    if (!TypstWasmBridge.fullSvg) {
+    if (!exportSvg) {
       showToast('Preparing SVG…');
       return;
     }
-    this.downloadBlob(new Blob([TypstWasmBridge.fullSvg], { type: 'image/svg+xml;charset=utf-8' }), exportBase + '.svg');
+    this.downloadBlob(new Blob([exportSvg], { type: 'image/svg+xml;charset=utf-8' }), exportBase + '.svg');
     return;
   }
 
   if (action === 'export-png') {
-    if (!TypstWasmBridge.fullSvg) {
+    if (!exportSvg) {
       showToast('Preparing PNG…');
       return;
     }
-    var svgData = TypstWasmBridge.fullSvg;
+    var svgData = exportSvg;
     var img = new Image();
     var svgBlob = new Blob([svgData], { type: 'image/svg+xml;charset=utf-8' });
     var svgUrl = URL.createObjectURL(svgBlob);
@@ -1937,7 +2086,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   }
 
   if (action === 'export-html') {
-    var pages = TypstWasmBridge.getPageSvgs();
+    var pages = version ? version.pages : TypstWasmBridge.getPageSvgs();
     if (pages.length === 0) {
       showToast('Preparing HTML…');
       return;
@@ -1957,7 +2106,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   if (action === 'print') {
     try {
       showToast('Preparing PDF for print…');
-      var printPdfBytes = await TypstWasmBridge.compilePdf(this.rawSource);
+      var printPdfBytes = await TypstWasmBridge.compilePdf(exportSource);
       var printBlob = new Blob([printPdfBytes], { type: 'application/pdf' });
       var printUrl = URL.createObjectURL(printBlob);
 
@@ -1987,7 +2136,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
       document.body.appendChild(iframe);
     } catch (printErr) {
       console.error('PDF print error:', printErr);
-      showToast('Print error: ' + formatCompileErrorMessage(printErr, this.rawSource, TypstVFS.activeFile));
+      showToast('Print error: ' + formatCompileErrorMessage(printErr, exportSource, TypstVFS.activeFile));
     }
     return;
   }
@@ -2061,14 +2210,19 @@ TypstWYSIWYGEditor.prototype.updateDebugInspector = function() {
 // Upserts named arguments of the first `#set page(...)` rule (creating one at
 // the top of the file if needed). A value of null removes that argument.
 TypstWYSIWYGEditor.prototype._setPageArgs = function(updates) {
-  return this._setSetRuleArgs('page', updates);
+  return this._setSetRuleArgs('page', updates, this._effectiveSetRule('page', 0).rules.pop() || null);
 };
 
-// Update (or add) named arguments of the first top-level `#set <fn>(...)`.
-// A null value removes that argument.
-TypstWYSIWYGEditor.prototype._setSetRuleArgs = function(fnName, updates) {
+// Update named arguments of `rule`, a top-level `#set <fn>(...)` statement, or
+// add a new rule behind the document's opening code when it is null. A null
+// value removes that argument.
+TypstWYSIWYGEditor.prototype._setSetRuleArgs = function(fnName, updates, rule) {
   var src = this.rawSource;
-  var m = new RegExp('#set\\s+' + fnName + '\\s*\\(').exec(src);
+  var m = null;
+  if (rule) {
+    m = new RegExp('#set\\s+' + fnName + '\\s*\\(').exec(rule.text);
+    m.index += rule.start;
+  }
   this.pushUndo();
   if (!m) {
     var parts = [];
@@ -2076,10 +2230,13 @@ TypstWYSIWYGEditor.prototype._setSetRuleArgs = function(fnName, updates) {
       if (updates[k] !== null && updates[k] !== undefined) parts.push(k + ': ' + updates[k]);
     });
     if (!parts.length) return;
-    this.rawSource = '#set ' + fnName + '(' + parts.join(', ') + ')\n' + src;
-    var shift = this.rawSource.length - src.length;
+    var insertAt = this._effectiveSetRule(fnName, 0).insertAt;
+    var line = '#set ' + fnName + '(' + parts.join(', ') + ')';
+    line = insertAt ? '\n' + line : line + '\n';
+    this.rawSource = src.slice(0, insertAt) + line + src.slice(insertAt);
     this.cursors = this.cursors.map(function(c) {
-      return { anchor: c.anchor + shift, head: c.head + shift, preferredX: null };
+      function moved(o) { return o >= insertAt ? o + line.length : o; }
+      return { anchor: moved(c.anchor), head: moved(c.head), preferredX: null };
     });
     this.render();
     return;

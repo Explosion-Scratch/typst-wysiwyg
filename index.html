@@ -38,6 +38,7 @@
                                 <button class="menu-item" data-action="open-folder"><i data-icon="folderOpen" class="mi"></i><span class="menu-label">Open folder…</span><span class="menu-kbd">⌘O</span></button>
                                 <div class="menu-divider"></div>
                                 <button class="menu-item" data-action="save-typ"><i data-icon="save" class="mi"></i><span class="menu-label">Save</span><span class="menu-kbd">⌘S</span></button>
+                                <button class="menu-item" data-action="version-history"><i data-icon="history" class="mi"></i><span class="menu-label">Version history</span></button>
                                 <div class="menu-divider"></div>
                                 <div class="menu-item has-submenu"><i data-icon="paper" class="mi"></i><span class="menu-label">Page size</span><i data-icon="caretRight" class="submenu-caret"></i>
                                     <div class="dropdown-submenu" data-group="Page size">
@@ -210,6 +211,7 @@
                 </div>
                 <div class="titlebar-right">
                     <button type="button" id="compilerBadge" class="compiler-badge wasm-idle" data-tooltip="Show problems" aria-label="Diagnostics"></button>
+                    <button type="button" class="tb-btn btn-history" data-action="version-history" data-tooltip="Version history" aria-label="Version history"><i data-icon="history"></i></button>
                     <div class="menu-wrap">
                         <button class="btn btn-export" data-menu-toggle="menuExport" aria-haspopup="menu"><i data-icon="export"></i><span>Export</span></button>
                         <div class="dropdown-menu align-right" id="menuExport" role="menu" data-group="Export">

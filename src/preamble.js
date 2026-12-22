@@ -7,20 +7,48 @@
 var _scanCacheSource = null;
 var _scanCacheStatements = null;
 
-// `beforeOffset` (the snippet's start in `rawSource`) limits the preamble to
-// statements that precede the snippet, matching Typst's scoping: a later
-// `#set par(...)` or `#let x = ...` does not affect earlier content.
-export function extractPreambleLines(rawSource, snippetCode, mode, beforeOffset) {
+export function topLevelStatements(rawSource) {
   if (_scanCacheSource !== rawSource) {
     _scanCacheStatements = scanPreambleStatements(rawSource);
     _scanCacheSource = rawSource;
   }
+  return _scanCacheStatements;
+}
+
+// The document's opening code: every #let, #import, #set and #show statement
+// ahead of the first piece of content (comments and blank lines are skipped).
+export function leadingStatements(rawSource) {
+  return leadingEntries(rawSource).map(function(entry) { return entry.text; });
+}
+
+export function leadingEntries(rawSource) {
+  var statements = topLevelStatements(rawSource);
+  var gap = /(?:\s+|\/\/[^\n]*|\/\*[\s\S]*?\*\/)*/y;
+  var out = [];
+  var pos = 0;
+  for (var i = 0; i < statements.length; i++) {
+    gap.lastIndex = pos;
+    gap.exec(rawSource);
+    if (gap.lastIndex < statements[i].start) break;
+    out.push(statements[i]);
+    pos = statements[i].start + statements[i].text.length;
+  }
+  return out;
+}
+
+// `beforeOffset` (the snippet's start in `rawSource`) limits the preamble to
+// statements that precede the snippet, matching Typst's scoping: a later
+// `#set par(...)` or `#let x = ...` does not affect earlier content.
+export function extractPreambleLines(rawSource, snippetCode, mode, beforeOffset) {
   var limit = typeof beforeOffset === 'number' && beforeOffset >= 0 ? beforeOffset : Infinity;
   var statements = [];
-  for (var si = 0; si < _scanCacheStatements.length; si++) {
-    var entry = _scanCacheStatements[si];
+  var scanned = topLevelStatements(rawSource);
+  for (var si = 0; si < scanned.length; si++) {
+    var entry = scanned[si];
     if (entry.start >= limit) break;
     var stmt = entry.text;
+    // A `#show: template` would add its own pages and title to a snippet.
+    if (/^#show\s*:/.test(stmt)) continue;
     if (!/^#set\s+page\b/.test(stmt) || (mode === 'block-math' && /\bwidth\s*:\s*auto\b/.test(stmt))) statements.push(stmt);
   }
   return finishPreamble(statements, snippetCode, mode);
@@ -52,7 +80,7 @@ function scanPreambleStatements(rawSource) {
       var lineEnd = lineEndIdx === -1 ? len : lineEndIdx;
       var ws = i;
       while (ws < lineEnd && (rawSource[ws] === ' ' || rawSource[ws] === '\t')) ws++;
-      if (/^#(?:let|import|set|show)(?=\s|\()/.test(rawSource.slice(ws, Math.min(lineEnd, ws + 8)))) {
+      if (/^#(?:let|import|set|show)(?=[\s(:])/.test(rawSource.slice(ws, Math.min(lineEnd, ws + 8)))) {
         var stmtEnd = scanStatementEnd(rawSource, ws);
         statements.push({ text: rawSource.slice(ws, stmtEnd).trim(), start: ws });
         i = stmtEnd + 1;

@@ -167,6 +167,28 @@ async function compileDoc(msg) {
   return { svg, diagnostics, compileMs };
 }
 
+// Compile and render a one-off document without touching the incremental state
+// of the open one.
+async function renderOnce(msg) {
+  await syncFiles(msg);
+  const compiler = await $typst.getCompiler();
+  await compiler.addSource(msg.mainPath, msg.source);
+  try {
+    const compiled = await compiler.compile({ mainFilePath: msg.mainPath, format: 'vector', diagnostics: 'full' });
+    let svg = null;
+    if (compiled && compiled.result) {
+      const renderer = await $typst.getRenderer();
+      svg = await renderer.runWithSession(async (session) => {
+        await session.manipulateData({ action: 'reset', data: compiled.result });
+        return await session.renderSvg({ format: 'vector', renderSession: session });
+      });
+    }
+    return { svg, diagnostics: (compiled && compiled.diagnostics) || [] };
+  } finally {
+    try { await $typst.unmapShadow(msg.mainPath); } catch (_) {}
+  }
+}
+
 async function probe(msg) {
   const compiler = await $typst.getCompiler();
   await $typst.mapShadow(msg.probePath, new TextEncoder().encode(msg.probeDoc));
@@ -187,7 +209,7 @@ async function reset() {
   rebaseIncremental();
 }
 
-const handlers = { init, sync: syncFiles, compile: compileDoc, probe, reset };
+const handlers = { init, sync: syncFiles, compile: compileDoc, render: renderOnce, probe, reset };
 
 // Serialize: the compiler is single-threaded and the incremental state must
 // advance in order.

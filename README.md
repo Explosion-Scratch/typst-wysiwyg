@@ -37,7 +37,7 @@ Flags can go before or after the path:
 
 ```text
 --host 127.0.0.1       Bind address; loopback by default
---port 0               Port; 0 chooses a free port
+--port 0               Port; 0 picks one per project
 --no-open              Do not launch the browser
 --package-cache-dir    Override the package/metadata cache directory
 --version              Print the version

@@ -10,6 +10,7 @@ import {
   ViewPlugin,
   WidgetType,
   tooltips,
+  hoverTooltip,
 } from '@codemirror/view';
 import {
   defaultKeymap,
@@ -40,6 +41,8 @@ import { parsePastedLinkUrl, createTypstLink } from './config.js';
 import { TypstSyntaxHighlighter, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
+import { TypstWasmBridge } from './wasm-bridge.js';
+import { referenceAt, referenceCardHtml } from './references.js';
 import { initTinymistLsp, getTinymistLsp } from './tinymist/lsp-transport.js';
 import { TypstCompletionEngine, createTinymistCmCompletionSource } from './completion.js';
 
@@ -714,6 +717,9 @@ function ensureTooltipHighlighter(getScope) {
   activeTooltipObserver.observe(document.body, { childList: true, subtree: true });
 }
 const setSemanticDecosEffect = StateEffect.define();
+// Colours from the simple built-in tokenizer. It guesses, so it only stands in
+// until the compiler's own tokens arrive.
+const provisionalColors = new Compartment();
 
 const semanticDecosField = StateField.define({
   create() {
@@ -751,20 +757,13 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
           this._timer = null;
           this._seq = 0;
           this._destroyed = false;
-          const lsp = getTinymistLsp();
-          if (lsp && lsp.isReady()) {
-            this.scheduleFetch(view, 0);
-          } else if (lsp && lsp.ready) {
-            lsp.ready.then(() => {
-              if (!this._destroyed) this.scheduleFetch(view, 0);
-            }).catch(() => {});
-          }
+          this.scheduleFetch(view, 0);
         }
 
         update(update) {
           if (update.docChanged) {
             this._seq++;
-            this.scheduleFetch(update.view, 70);
+            this.scheduleFetch(update.view, 0);
           }
         }
 
@@ -780,34 +779,19 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
 
         async fetchTokens(view) {
           if (this._destroyed) return;
-          const lsp = getTinymistLsp();
-          if (!lsp || !lsp.isReady()) return;
-          const legend = lsp.getSemanticLegend && lsp.getSemanticLegend();
-          if (!legend || !Array.isArray(legend.tokenTypes)) return;
-
           const seq = ++this._seq;
           const fullText = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
           const blockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
-          const uri = fileUriFor(TypstVFS.activeFile);
           try {
-            const syncedVersion = await lsp.syncDocument(uri, fullText);
-            const res = await lsp.requestInternal('textDocument/semanticTokens/full', {
-              textDocument: { uri },
-            });
-            if (this._destroyed || seq !== this._seq || !res || !Array.isArray(res.data)) return;
-            // Another part of the app may have synced a different (often stale)
-            // copy of this file while the request was in flight; tokens for
-            // that text would land on the wrong characters. Ask again.
-            if (lsp.getVersion && lsp.getVersion(uri) !== syncedVersion) {
-              this.scheduleFetch(view, 120);
-              return;
-            }
+            // Typst's own parser, from the bundled compiler. Tinymist keeps
+            // answering with tokens of an older revision after an edit.
+            const { legend, data } = await TypstWasmBridge.getSemanticTokens(fullText);
+            if (this._destroyed || seq !== this._seq) return;
 
             const currentFull = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
             const currentBlockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
             if (currentFull !== fullText || currentBlockStart !== blockStart) return;
 
-            const data = res.data;
             const docLen = view.state.doc.length;
             // Line starts computed once: converting each token with
             // positionToOffset re-split the whole document per token.
@@ -860,7 +844,10 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
             }
 
             if (!this._destroyed && seq === this._seq) {
-              view.dispatch({ effects: setSemanticDecosEffect.of(Decoration.set(marks, true)) });
+              const effects = [setSemanticDecosEffect.of(Decoration.set(marks, true))];
+              if (!this._hasTokens) effects.push(provisionalColors.reconfigure([]));
+              this._hasTokens = true;
+              view.dispatch({ effects });
             }
           } catch (_) {}
         }
@@ -869,6 +856,26 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
   ];
 }
 
+
+// Bibliography entry or label target of the reference under the pointer.
+function createReferenceHover({ isFullSource, getBlockStart, getRawSource }) {
+  return hoverTooltip((view, pos) => {
+    const src = isFullSource ? view.state.doc.toString() : getRawSource();
+    const base = isFullSource ? 0 : getBlockStart();
+    const hit = referenceAt(src, base + pos);
+    if (!hit) return null;
+    return {
+      pos: Math.max(0, hit.start - base),
+      end: Math.min(view.state.doc.length, hit.end - base),
+      create: () => {
+        const dom = document.createElement('div');
+        dom.className = 'cm-hover-card cm-ref-hover';
+        dom.innerHTML = referenceCardHtml(hit.ref);
+        return { dom };
+      },
+    };
+  }, { hoverTime: 200 });
+}
 
 export function createTypstCodeEditor(opts) {
   const {
@@ -1014,7 +1021,7 @@ export function createTypstCodeEditor(opts) {
 
   const extensions = [
     typstStreamLanguage,
-    syntaxHighlighting(typstHighlightStyle),
+    provisionalColors.of(syntaxHighlighting(typstHighlightStyle)),
     createTypstTheme(isFullSource),
     history(),
     drawSelection(),
@@ -1056,6 +1063,7 @@ export function createTypstCodeEditor(opts) {
     }),
     ...(isFullSource ? [] : [tooltips({ parent: document.body, position: 'fixed' })]),
     createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource }),
+    createReferenceHover({ isFullSource, getBlockStart, getRawSource }),
     keymap.of([
       ...extraKeymaps,
       ...completionKeymap,
@@ -1159,6 +1167,17 @@ export function createTypstCodeEditor(opts) {
       } finally {
         suppressEvents = false;
       }
+    },
+    // Source offset of the first visible line; null at the top of the file.
+    getTopOffset: () => {
+      const { scrollTop } = view.scrollDOM;
+      if (scrollTop < 4) return null;
+      const box = view.scrollDOM.getBoundingClientRect();
+      return view.posAtCoords({ x: view.contentDOM.getBoundingClientRect().left + 30, y: box.top + 4 }, false);
+    },
+    scrollToOffset: (offset) => {
+      const pos = Math.max(0, Math.min(view.state.doc.length, offset));
+      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: pos ? 0 : 20 }) });
     },
     setDiagnostics: (items) => {
       if (!isFullSource) return;

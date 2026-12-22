@@ -1,4 +1,5 @@
-import { lookupReference, describeReference } from './references.js';
+import { referenceAt, referenceCardHtml } from './references.js';
+import { isBibliographyKey, outlineContext } from './doc-context.js';
 import { EditorConfig, escapeHtml, showToast } from './config.js';
 import { TypstBidirectionalCursor } from './cursor.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
@@ -11,7 +12,9 @@ import { TypstWasmBridge, formatCompileErrorMessage } from './wasm-bridge.js';
 import { fileUriFor, offsetToPosition } from './tinymist/client.js';
 import { getTinymistLsp } from './tinymist/lsp-transport.js';
 import { createTypstCodeEditor } from './code-editor.js';
+import { layoutParagraphs, splitParagraphAt, unjustifyLine } from './paragraph-layout.js';
 import { createZip } from './zip.js';
+import { noteEdit } from './history-store.js';
 import { mirrorSession, recallCursor, saveSession } from './session-store.js';
 import { isDarkColor, themeCssColors, themeSvgColors } from './theme.js';
 
@@ -255,6 +258,7 @@ TypstWYSIWYGEditor.prototype.autosaveToFileSystem = function() {
   this._autosaveRunning = true;
   this._autosaveRunningPromise = (async function() {
     self.syncToVFS();
+    noteEdit(TypstVFS.activeFile, self.rawSource);
     self._lastAutosaveSource = self.rawSource;
     var hasDirty = TypstVFS.hasDirtyFiles();
     if (hasDirty) {
@@ -319,7 +323,8 @@ TypstWYSIWYGEditor.prototype.flushAutosave = async function() {
   return await this.autosaveToFileSystem();
 };
 
-TypstWYSIWYGEditor.prototype.saveDocumentZip = async function() {
+// `version` ({ source, suffix }) saves an earlier version instead.
+TypstWYSIWYGEditor.prototype.saveDocumentZip = async function(version) {
   this.syncToVFS();
   var sourceName = TypstVFS.normalizePath(TypstVFS.activeFile || EditorConfig.files.defaultMain);
   if (!/\.typ$/i.test(sourceName)) {
@@ -327,10 +332,10 @@ TypstWYSIWYGEditor.prototype.saveDocumentZip = async function() {
     showToast('Open a .typ file before saving a ZIP.');
     return;
   }
-  var zipName = sourceName.replace(/\.typ$/i, '') + '.zip';
+  var zipName = sourceName.replace(/\.typ$/i, '') + (version ? version.suffix : '') + '.zip';
   this.setSaveStatus('Saving ZIP…', 'saving');
   try {
-    var bytes = await createZip([{ name: sourceName, data: this.rawSource }]);
+    var bytes = await createZip([{ name: sourceName, data: version ? version.source : this.rawSource }]);
     var savedNative = false;
     try {
       savedNative = await TypstVFS.saveZipToNative(zipName, bytes);
@@ -482,6 +487,9 @@ TypstWYSIWYGEditor.prototype.destroyActiveInlineCm = function() {
 TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
   var nextMode = (mode === 'source' || mode === 'svg') ? mode : 'wysiwyg';
   if (this.viewMode === nextMode) return;
+  // Switching back and forth without scrolling returns to the same place.
+  var seen = this.captureScrollPlace();
+  var place = this._scrollPlace && this._scrollPlace.seen === seen ? this._scrollPlace.offset : seen;
 
   if (this.viewMode === 'wysiwyg' && nextMode !== 'wysiwyg') {
     this.destroyActiveInlineCm();
@@ -528,6 +536,80 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
   if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
   if (nextMode === 'wysiwyg' && this.hiddenInput) this.hiddenInput.focus({ preventScroll: true });
   this.scheduleSessionSave();
+  // Again after the browser has laid the new view out (CodeMirror measures
+  // its lines in a frame of its own).
+  var self = this;
+  this.restoreScrollPlace(place);
+  var passes = 3;
+  var again = function() {
+    if (self.viewMode !== nextMode) return;
+    self.restoreScrollPlace(place);
+    if (--passes > 0) requestAnimationFrame(again);
+    else self._scrollPlace = { offset: place, seen: self.captureScrollPlace() };
+  };
+  requestAnimationFrame(again);
+};
+
+// The source offset at the top edge of whichever view is showing; null at the
+// very top of the document.
+TypstWYSIWYGEditor.prototype.captureScrollPlace = function() {
+  if (this.viewMode === 'source') return this._sourceCm ? this._sourceCm.getTopOffset() : null;
+  if (!this.workspaceEl || this.workspaceEl.scrollTop < 4) return null;
+  var top = this.workspaceEl.getBoundingClientRect().top;
+  if (this.viewMode === 'svg') {
+    var cards = this.contentEl.querySelectorAll('.svg-page-card');
+    for (var i = 0; i < cards.length; i++) {
+      var r = cards[i].getBoundingClientRect();
+      if (r.bottom <= top) continue;
+      var y = Math.max(0, top - r.top) / r.height * TypstWasmBridge.pageHeightPt;
+      var found = null;
+      TypstWasmBridge.svgAnchorPoints.forEach(function(a) {
+        if (a.p < i + 1 || (a.p === i + 1 && (a.y <= y || found === null))) found = a.o;
+      });
+      return found === null ? null : TypstWasmBridge.fromProbe(found, this.rawSource);
+    }
+    return null;
+  }
+  var lines = this.contentEl.querySelectorAll('.vline[data-line-start]');
+  for (var j = 0; j < lines.length; j++) {
+    var rect = lines[j].getBoundingClientRect();
+    if (rect.height < 2 || rect.bottom <= top + 4) continue;
+    var start = Number(lines[j].getAttribute('data-line-start'));
+    var end = Number(lines[j].getAttribute('data-line-end'));
+    return Math.round(start + (end - start) * Math.max(0, Math.min(1, (top - rect.top) / rect.height)));
+  }
+  return null;
+};
+
+TypstWYSIWYGEditor.prototype.restoreScrollPlace = function(offset) {
+  if (this.viewMode === 'source') {
+    if (this._sourceCm) this._sourceCm.scrollToOffset(offset || 0);
+    return;
+  }
+  if (!this.workspaceEl) return;
+  if (offset === null) { this.workspaceEl.scrollTop = 0; return; }
+  var target = null;
+  if (this.viewMode === 'svg') {
+    var at = TypstWasmBridge.toProbe(offset, this.rawSource);
+    var anchor = null;
+    TypstWasmBridge.svgAnchorPoints.forEach(function(a) { if (a.o <= at) anchor = a; });
+    var card = this.contentEl.querySelectorAll('.svg-page-card')[anchor ? anchor.p - 1 : 0];
+    if (!card) return;
+    var cr = card.getBoundingClientRect();
+    target = cr.top + (anchor ? anchor.y / TypstWasmBridge.pageHeightPt * cr.height : 0);
+  } else {
+    var lines = this.contentEl.querySelectorAll('.vline[data-line-start]');
+    for (var i = 0; i < lines.length; i++) {
+      var start = Number(lines[i].getAttribute('data-line-start'));
+      var end = Number(lines[i].getAttribute('data-line-end'));
+      if (start > offset && target !== null) break;
+      var r = lines[i].getBoundingClientRect();
+      if (r.height < 2) continue;
+      target = r.top + r.height * (end > start ? Math.max(0, Math.min(1, (offset - start) / (end - start))) : 0);
+    }
+    if (target === null) return;
+  }
+  this.workspaceEl.scrollTop += target - this.workspaceEl.getBoundingClientRect().top;
 };
 
 TypstWYSIWYGEditor.prototype.toggleSvgViewMode = function(forceVal) {
@@ -1082,6 +1164,8 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
       var reuseEl = prevChildren[u];
       if (reuseEl && !claimed.has(reuseEl) && reuseEl._relKey !== undefined) {
         claimed.add(reuseEl);
+        reuseEl.querySelectorAll('.vline').forEach(unjustifyLine);
+        reuseEl._justKey = null;
         var parsed = document.createElement('div');
         parsed.innerHTML = phHtmls[u];
         morphChildren(reuseEl, parsed);
@@ -1150,7 +1234,6 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   }
 
   var activeHeads = this.cursors.map(function(c) { return c.head; });
-  this._bibInfo = undefined;
   this._footnoteSeq = 0;
   var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads);
   this.lastCompile = compiled;
@@ -1185,6 +1268,9 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
     TypstWasmBridge.beginSnippetRenderPass();
     var blocks = this.renderTopLevelBlocks(compiled.astNodes, compiled.scope);
     TypstWasmBridge.endSnippetRenderPass();
+    // Page gaps are removed and re-added below; the briefly shorter document
+    // must not move the reader's scroll position.
+    var keepScrollTop = this.workspaceEl ? this.workspaceEl.scrollTop : 0;
     this.reconcileWysiwygBlocks(blocks, Boolean(opts?.fromInlineCm));
     this.injectRealTypstPageBreakMarkers();
     this.cursorEngine.rebuildIndex();
@@ -1197,6 +1283,7 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
     this.cursorEngine.renderSelections(this._activeInlineCm ? [] : this.cursors);
     this.cursorEngine.renderCarets(this._activeInlineCm ? [] : this.cursors);
     this.syncScaleStageHeight();
+    if (this.workspaceEl) this.workspaceEl.scrollTop = keepScrollTop;
   }
 
   this._lastRenderedDiagSig = this._getDiagnosticsSig();
@@ -1221,14 +1308,22 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
       self.applyPageDimensionsFromConfig();
       if (self.viewMode === 'svg') {
         self.renderSvgDocumentView();
+      } else if (self.viewMode === 'wysiwyg' && self._renderedProbeKey !== TypstWasmBridge._probeKey) {
+        // New styles or reference texts change the blocks themselves.
+        self._renderedProbeKey = TypstWasmBridge._probeKey;
+        self.render(true);
       } else if (self.viewMode === 'wysiwyg') {
         self.injectRealTypstPageBreakMarkers();
+        self.cursorEngine.rebuildIndex();
+        self.cursorEngine.renderSelections(self._activeInlineCm ? [] : self.cursors);
+        self.cursorEngine.renderCarets(self._activeInlineCm ? [] : self.cursors);
         self.syncScaleStageHeight();
       }
       self.updateResponsiveScale();
       self.updateFooterStats();
       self.updateDebugInspector();
       self.updateSidebarPanes();
+      if (self.onDocumentRendered) self.onDocumentRendered();
     }, { force: Boolean(opts && opts.forceCompile) });
   } else {
     this.updateSidebarPanes();
@@ -1371,9 +1466,13 @@ TypstWYSIWYGEditor.prototype.applyScopeSetRulesToPage = function(scope) {
 };
 
 TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
+  var keepScrollTop = this.workspaceEl ? this.workspaceEl.scrollTop : 0;
+  this._removePageBreakMarkers();
+  layoutParagraphs(this);
   this._injectPageBreakMarkersOnly();
   this.layoutFootnoteAreas();
   this._fitPageHeights();
+  if (this.workspaceEl) this.workspaceEl.scrollTop = keepScrollTop;
   if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
 };
 
@@ -1401,7 +1500,14 @@ TypstWYSIWYGEditor.prototype._fitPageHeights = function() {
     var mb = parseFloat(cs.marginBottom) || 0;
     var top = (d.getBoundingClientRect().top - rootRect.top) / k;
     var used = top - mt - startY;
-    if (used < bodyH) {
+    // Typst ends a page at the last baseline, without the leading that CSS
+    // keeps around every line.
+    var above = d.closest('.par-line') || (d.previousElementSibling && d.previousElementSibling.querySelector('.par-line'));
+    var ls = above ? getComputedStyle(above) : null;
+    var slack = ls ? Math.max(0, (parseFloat(ls.lineHeight) || 0) - parseFloat(ls.fontSize) * 0.65) : 0;
+    if (used > bodyH && used - bodyH <= slack + 0.5) {
+      d.style.marginTop = (mt + bodyH - used) + 'px';
+    } else if (used < bodyH) {
       // Fill above the footnotes, so they sit at the foot of their page.
       var notes = (d.closest('.vline') || d).previousElementSibling;
       if (notes && notes.classList.contains('typ-footnote-area')) {
@@ -1458,158 +1564,32 @@ TypstWYSIWYGEditor.prototype.layoutFootnoteAreas = function() {
   flush(null);
 };
 
+TypstWYSIWYGEditor.prototype._removePageBreakMarkers = function() {
+  this.contentEl.querySelectorAll('.auto-page-break-divider, .typ-footnote-area').forEach(function(m) { m.remove(); });
+};
+
+// Pages are hard breaks: a break may split the lines of a paragraph, but one
+// that falls inside a table, code box or other block moves the whole block.
 TypstWYSIWYGEditor.prototype._injectPageBreakMarkersOnly = function() {
-  var oldMarkers = this.contentEl.querySelectorAll('.auto-page-break-divider');
-  var naturalBreaks = TypstWasmBridge.naturalPageBreakOffsets || [];
-  if (TypstWasmBridge.pageCount <= 1 || naturalBreaks.length === 0) {
-    for (var m0 = 0; m0 < oldMarkers.length; m0++) {
-      if (oldMarkers[m0].parentNode) oldMarkers[m0].parentNode.removeChild(oldMarkers[m0]);
-    }
-    return;
-  }
-
-  if (oldMarkers.length === naturalBreaks.length) {
-    var allMatch = true;
-    for (var chk = 0; chk < naturalBreaks.length; chk++) {
-      if (
-        oldMarkers[chk].getAttribute('data-pb-offset') !== String(naturalBreaks[chk]) ||
-        oldMarkers[chk].getAttribute('data-auto-page') !== String(chk + 2)
-      ) {
-        allMatch = false;
-        break;
-      }
-    }
-    if (allMatch) return;
-  }
-
-  for (var m = 0; m < oldMarkers.length; m++) {
-    if (oldMarkers[m].parentNode) oldMarkers[m].parentNode.removeChild(oldMarkers[m]);
-  }
-
-  // Pages are hard breaks: a break may split the plain lines of a paragraph,
-  // but a break that falls inside a table, code box or other nested block
-  // moves that whole block to the next page instead of cutting through it.
-  var contentRoot = this.contentEl;
-  var atomicHost = function(vl) {
-    var blk = vl.closest ? vl.closest('.wysiwyg-block') : null;
-    if (blk && vl.parentNode !== blk && blk.parentNode === contentRoot) return blk;
-    return null;
-  };
-
-  var pageNum = 2;
-  for (var b = 0; b < naturalBreaks.length; b++) {
-    var breakOffset = naturalBreaks[b];
+  this._removePageBreakMarkers();
+  var raw = this.rawSource;
+  if (TypstWasmBridge.pageCount <= 1) return;
+  var pages = TypstWasmBridge.naturalPageBreakPages;
+  var blocks = Array.prototype.filter.call(this.contentEl.children, function(el) { return el._blockStart !== undefined; });
+  (TypstWasmBridge.naturalPageBreakOffsets || []).forEach(function(probed, i) {
+    var offset = TypstWasmBridge.fromProbe(probed, raw);
+    var index = blocks.length - 1;
+    while (index > 0 && blocks[index]._blockStart > offset) index--;
+    var block = blocks[index];
+    if (!block) return;
     var marker = document.createElement('div');
     marker.className = 'auto-page-break-divider';
-    marker.setAttribute('data-auto-page', String(pageNum));
-    marker.setAttribute('data-pb-offset', String(breakOffset));
-    marker.innerHTML = '<span>Page ' + pageNum + '</span>';
-
-    var vlines = this.contentEl.querySelectorAll('.vline[data-line-start]');
-    var inserted = false;
-
-    for (var i = 0; i < vlines.length; i++) {
-      var vl = vlines[i];
-      if (vl.closest && vl.closest('.cm-editor')) continue;
-      var lStart = parseInt(vl.getAttribute('data-line-start'), 10);
-      var lEnd = parseInt(vl.getAttribute('data-line-end'), 10);
-      if (isNaN(lStart) || isNaN(lEnd)) continue;
-
-      var atomBlk = (breakOffset >= lStart && breakOffset <= lEnd) ? atomicHost(vl) : null;
-      if (atomBlk) {
-        contentRoot.insertBefore(marker, atomBlk);
-        inserted = true;
-        break;
-      }
-
-      if (breakOffset === lStart) {
-        vl.parentNode.insertBefore(marker, vl);
-        var pb0 = vl.closest ? vl.closest('.wysiwyg-block') : null;
-        if (pb0) pb0._pbDirty = true;
-        inserted = true;
-        break;
-      }
-
-      if (breakOffset > lStart && breakOffset < lEnd && vl.classList.contains('par-line')) {
-        // Only split direct .t-run children (or split right before a span starting at breakOffset)
-        var runs = vl.querySelectorAll('.t-run[data-seg-start]');
-        for (var r = 0; r < runs.length; r++) {
-          var runEl = runs[r];
-          var rS = parseInt(runEl.getAttribute('data-seg-start'), 10);
-          var rE = parseInt(runEl.getAttribute('data-seg-end'), 10);
-          var topChild = runEl;
-          while (topChild.parentNode && topChild.parentNode !== vl) {
-            topChild = topChild.parentNode;
-          }
-          if (breakOffset === rS && topChild.parentNode === vl) {
-            vl.insertBefore(marker, topChild);
-            var pb1 = vl.closest ? vl.closest('.wysiwyg-block') : null;
-            if (pb1) pb1._pbDirty = true;
-            inserted = true;
-            break;
-          }
-          if (breakOffset > rS && breakOffset < rE && runEl.firstChild && runEl.firstChild.nodeType === 3 && runEl.parentNode === vl) {
-            var fullText = runEl.firstChild.nodeValue || '';
-            var splitIdx = breakOffset - rS;
-            var leftEl = document.createElement('span');
-            leftEl.className = 't-run';
-            leftEl.setAttribute('data-seg-start', String(rS));
-            leftEl.setAttribute('data-seg-end', String(breakOffset));
-            leftEl.setAttribute('data-seg-kind', 'run');
-            leftEl.textContent = fullText.slice(0, splitIdx);
-
-            var rightEl = document.createElement('span');
-            rightEl.className = 't-run';
-            rightEl.setAttribute('data-seg-start', String(breakOffset));
-            rightEl.setAttribute('data-seg-end', String(rE));
-            rightEl.setAttribute('data-seg-kind', 'run');
-            rightEl.textContent = fullText.slice(splitIdx);
-
-            var parentBlock = vl.closest ? vl.closest('.wysiwyg-block') : null;
-            if (parentBlock) parentBlock._pbDirty = true;
-
-            vl.insertBefore(leftEl, runEl);
-            vl.insertBefore(marker, runEl);
-            vl.insertBefore(rightEl, runEl);
-            vl.removeChild(runEl);
-            inserted = true;
-            break;
-          }
-          if (breakOffset === rE && topChild.parentNode === vl) {
-            vl.insertBefore(marker, topChild.nextSibling);
-            var pb2 = vl.closest ? vl.closest('.wysiwyg-block') : null;
-            if (pb2) pb2._pbDirty = true;
-            inserted = true;
-            break;
-          }
-        }
-        if (inserted) break;
-      }
-    }
-
-    if (!inserted) {
-      var targetEl = null;
-      for (var j = 0; j < vlines.length; j++) {
-        if (vlines[j].closest && vlines[j].closest('.cm-editor')) continue;
-        var vStart = parseInt(vlines[j].getAttribute('data-line-start'), 10);
-        if (!isNaN(vStart) && vStart >= breakOffset) {
-          targetEl = vlines[j];
-          break;
-        }
-      }
-      if (targetEl) {
-        var blockHost = targetEl;
-        while (blockHost.parentNode && blockHost.parentNode !== this.contentEl) {
-          blockHost = blockHost.parentNode;
-        }
-        if (blockHost.parentNode === this.contentEl) {
-          this.contentEl.insertBefore(marker, blockHost);
-        }
-      }
-    }
-
-    pageNum++;
-  }
+    marker.setAttribute('data-auto-page', String(pages[i]));
+    marker.innerHTML = '<span>Page ' + pages[i] + '</span>';
+    var line = block.firstElementChild;
+    if (offset > block._blockStart && line && line.classList.contains('par-line')) splitParagraphAt(line, offset, marker);
+    else block.before(marker);
+  });
 };
 
 TypstWYSIWYGEditor.prototype.renderHeaderChip = function(callStart, headerEnd, badgeLabel, ownerId, scope) {
@@ -1718,43 +1698,13 @@ TypstWYSIWYGEditor.prototype.isErrorParagraphRegion = function(n) {
   return null;
 };
 
-// A snippet only sees its own code, so `#outline()` alone would list nothing.
-// Append the document's headings, hidden and out of flow, each preceded by a
-// page-counter update to the page it really lands on, so the table of
-// contents shows the real entries and page numbers.
-TypstWYSIWYGEditor.prototype.outlineHeadingsSuffix = function() {
-  var src = this.rawSource || '';
-  var breaks = TypstWasmBridge.naturalPageBreakOffsets || [];
-  var lines = src.split('\n');
-  var out = [];
-  var off = 0, fence = false, bi = 0, lastPage = 1;
-  for (var i = 0; i < lines.length; i++) {
-    var line = lines[i];
-    if (/^\s*```/.test(line)) {
-      fence = !fence;
-    } else if (!fence) {
-      var m = /^[ \t]*(=+)[ \t]+(.*\S)/.exec(line);
-      if (m) {
-        while (bi < breaks.length && breaks[bi] <= off) bi++;
-        var page = bi + 1;
-        if (page !== lastPage) {
-          out.push('#counter(page).update(' + page + ')');
-          lastPage = page;
-        }
-        var body = m[2].replace(/\s*<[\w:.-]+>\s*$/, '');
-        out.push('#heading(level: ' + m[1].length + ')[' + body + ']');
-      }
-    }
-    off += line.length + 1;
-  }
-  return out.length ? '\n#place(hide[\n' + out.join('\n') + '\n])' : '';
-};
-
 TypstWYSIWYGEditor.prototype.renderTypstBlockSvgState = function(rawBlockCode, fnName, slotKey, blockStartOffset) {
-  if (fnName === 'outline') rawBlockCode = String(rawBlockCode || '#outline()') + this.outlineHeadingsSuffix();
   var previewLine = String(rawBlockCode || ('#' + (fnName || 'block'))).split('\n')[0].trim();
   if (previewLine.length > 48) previewLine = previewLine.slice(0, 47) + '…';
   var fallback = '<span class="code-chip">' + escapeHtml(previewLine || ('#' + (fnName || 'block'))) + '</span>';
+  if (rawBlockCode && typeof blockStartOffset === 'number') {
+    rawBlockCode += outlineContext(rawBlockCode, this.rawSource, blockStartOffset, blockStartOffset + rawBlockCode.length, TypstWasmBridge.pageStartOffsets || [0]);
+  }
   return this.renderTypstSnippetHtml(rawBlockCode, 'block-typst', slotKey || ('block:' + (fnName || '')), fnName, fallback, blockStartOffset);
 };
 TypstWYSIWYGEditor.prototype.renderTypstBlockSvgHtml = function(rawBlockCode, fnName, slotKey, blockStartOffset) {
@@ -2708,34 +2658,9 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
   return out;
 };
 
-// Bibliography call + known keys for the active document, memoized per source.
 // Citations render through Typst only when every cited key exists in a
-// bibliography file, otherwise they stay as source chips (they may be
-// references to labels, which an isolated snippet cannot resolve).
-TypstWYSIWYGEditor.prototype.getBibliographyInfo = function() {
-  if (this._bibInfoSource === this.rawSource && this._bibInfo !== undefined) return this._bibInfo;
-  this._bibInfoSource = this.rawSource;
-  this._bibInfo = null;
-  var m = this.rawSource.match(/#bibliography\(/);
-  if (!m) return null;
-  var open = m.index + m[0].length - 1;
-  var close = TypstBidirectionalTranspiler.findBalancedClose(this.rawSource, open, '(', ')');
-  if (close === -1) return null;
-  var args = this.rawSource.slice(open + 1, close);
-  var keys = new Set();
-  var pathRe = /"([^"]+\.(?:bib|ya?ml))"/gi;
-  var pm;
-  while ((pm = pathRe.exec(args))) {
-    var entry = TypstVFS.getFile(pm[1], TypstVFS.activeFile);
-    var text = entry && typeof entry.content === 'string' ? entry.content : '';
-    var keyRe = /\.bib$/i.test(pm[1]) ? /@[A-Za-z]+\s*\{\s*([^,\s]+)\s*,/g : /^([A-Za-z0-9_][^:\s]*)\s*:/gm;
-    var km;
-    while ((km = keyRe.exec(text))) keys.add(km[1]);
-  }
-  this._bibInfo = { call: 'bibliography(' + args + ')', keys: keys };
-  return this._bibInfo;
-};
-
+// bibliography file. References to labels show the words the full compile
+// reported for them; anything unresolved stays a source chip.
 TypstWYSIWYGEditor.prototype.renderCiteToken = function(tok, scope) {
   var raw = this.rawSource.slice(tok.start, tok.end);
   var focused = this.isInlinePillFocused(tok.start, tok.end);
@@ -2762,20 +2687,21 @@ TypstWYSIWYGEditor.prototype.renderCiteToken = function(tok, scope) {
     return '<span class="src-expanded typ-cite typ-cite-src">' + parts + '</span>';
   }
 
-  var bib = this.getBibliographyInfo();
-  var allKnown = Boolean(bib) && tok.items.every(function(it) { return bib.keys.has(it.key); });
+  var source = this.rawSource;
+  var allKnown = tok.items.every(function(it) { return isBibliographyKey(it.key, source); });
   if (allKnown) {
-    var state = this.renderTypstInlineSvgHtml(
-      // `hide` keeps the bibliography's introspection metadata (so the cite
-      // resolves) but drops its glyphs. Clipping alone still emitted the whole
-      // bibliography into every citation SVG (~100 KB / ~700 nodes each).
-      raw + '#box(width: 0pt, height: 0pt, clip: true, hide[#' + bib.call + '])',
-      this.nextSlotKey('cite'),
-      tok.start
-    );
+    var state = this.renderTypstInlineSvgHtml(raw, this.nextSlotKey('cite'), tok.start);
     if (state.svg && state.svg.indexOf('<svg') !== -1) {
       return '<span class="typ-math-rendered typ-cite typ-cite-rendered"' + segAttrs + title + '>' + state.html + '</span>';
     }
+  }
+  var refs = TypstWasmBridge.labelRefs;
+  if (tok.items.every(function(it) { return refs[it.key] && refs[it.key].number; })) {
+    var words = tok.items.map(function(it) {
+      var supplement = it.suppStart !== -1 ? source.slice(it.suppStart, it.suppEnd) : refs[it.key].supplement;
+      return (supplement ? supplement + '\u00A0' : '') + refs[it.key].number;
+    }).join(' ');
+    return '<span class="typ-cite typ-ref-rendered"' + segAttrs + title + '>' + escapeHtml(words) + '</span>';
   }
   return '<span class="code-chip typ-cite typ-cite-chip"' + segAttrs + title + '>' + escapeHtml(raw) + '</span>';
 };
@@ -2834,35 +2760,6 @@ TypstWYSIWYGEditor.prototype.resolveHoverOffsetFromEvent = function(e, chipTarge
   return isNaN(fallbackOff) ? null : Math.max(0, Math.min(this.rawSource.length, fallbackOff));
 };
 
-function referenceKeyAt(src, offset) {
-  var start = Math.max(0, offset - 80);
-  var before = src.slice(start, offset + 1);
-  var at = before.lastIndexOf('@');
-  if (at === -1) return null;
-  var m = /^@([A-Za-z0-9_:.-]*[A-Za-z0-9_])/.exec(src.slice(start + at));
-  if (!m) return null;
-  var end = start + at + m[0].length;
-  return offset <= end ? m[1] : null;
-}
-
-function referenceCardHtml(ref) {
-  if (ref.kind === 'cite') {
-    var meta = [ref.author, ref.year].filter(Boolean).join(' · ');
-    return '<div class="ref-card">' +
-      '<div class="ref-card-kind">Citation · ' + escapeHtml(ref.key) + '</div>' +
-      (ref.title ? '<div class="ref-card-title">' + escapeHtml(ref.title) + '</div>' : '') +
-      (meta ? '<div class="ref-card-meta">' + escapeHtml(meta) + '</div>' : '') +
-      (ref.venue ? '<div class="ref-card-meta">' + escapeHtml(ref.venue) + '</div>' : '') +
-      '<div class="ref-card-file">' + escapeHtml(ref.file) + '</div>' +
-      '</div>';
-  }
-  return '<div class="ref-card">' +
-    '<div class="ref-card-kind">Reference · ' + escapeHtml(ref.key) + '</div>' +
-    '<div class="ref-card-title">' + escapeHtml(describeReference(ref)) + '</div>' +
-    '<div class="ref-card-file">' + escapeHtml(ref.file) + '</div>' +
-    '</div>';
-}
-
 TypstWYSIWYGEditor.prototype.showLspHoverAt = async function(offset, anchorRect) {
   var tip = document.getElementById('lspHoverTooltip');
   if (!tip) return;
@@ -2904,9 +2801,8 @@ TypstWYSIWYGEditor.prototype.showLspHoverAt = async function(offset, anchorRect)
   // Citations and references: show the bibliography entry or label target
   // from the project, even when Tinymist has nothing to say about the key.
   if (!hoverHtml) {
-    var refKey = referenceKeyAt(raw, offset);
-    var ref = refKey ? lookupReference(refKey, raw) : null;
-    if (ref) hoverHtml = referenceCardHtml(ref);
+    var hit = referenceAt(raw, offset);
+    if (hit) hoverHtml = referenceCardHtml(hit.ref);
   }
 
   // Hover shows documentation only. Completions belong to typing, not to

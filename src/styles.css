@@ -977,7 +977,7 @@ button.doc-filename {
     color: var(--text-main);
 }
 .tb-style-label { white-space: nowrap; }
-.menu-styles { min-width: 240px; max-width: 320px; padding: 6px; }
+.dropdown-menu.menu-styles { width: 320px; max-width: calc(100vw - 16px); padding: 6px; }
 .menu-styles .style-item {
     justify-content: space-between;
     min-height: 36px;
@@ -988,13 +988,14 @@ button.doc-filename {
 .menu-styles .style-item.active { background: var(--accent-soft, rgba(15, 118, 110, 0.08)); }
 .style-preview {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     max-width: 100%;
+    max-height: 72px;
     overflow: hidden;
     color: var(--page-ink, var(--text-main));
     pointer-events: none;
 }
-.style-preview svg { display: block; max-width: 100%; height: auto; max-height: 48px; }
+.style-preview svg { display: block; max-width: 100%; height: auto; }
 /* Text fallback until the Typst render arrives. */
 .style-preview:not(.rendered)[data-style="heading1"] { font-size: 20px; font-weight: 600; }
 .style-preview:not(.rendered)[data-style="heading"] { font-size: 17px; font-weight: 600; }
@@ -1350,6 +1351,7 @@ button.doc-filename {
 body.file-viewer-open :is(
     .formatbar-scroll .tb-group:not([data-priority="0"]),
     .mode-wrap,
+    .btn-history,
     .menu-wrap:has(> [data-menu-toggle="menuEdit"], > [data-menu-toggle="menuInsert"], > [data-menu-toggle="menuFormat"], > [data-menu-toggle="menuExport"]),
     #menuFile [data-action="save-typ"] ~ *,
     #menuView [data-action^="mode-"],
@@ -3284,26 +3286,53 @@ body.file-viewer-open .fab-outline {
     min-height: 1.25em;
 }
 
+/* A blank source line between paragraphs: their spacing is the gap. */
+.vline.empty-vline.is-gap {
+    height: 0;
+    min-height: 0;
+    overflow: hidden;
+}
+
 .vline.par-line {
+    min-height: 0;
     margin-bottom: var(--par-spacing, 0.45em);
+    text-indent: var(--par-indent, 0);
+}
+
+.vline.par-line * {
+    text-indent: 0;
+}
+
+/* Lines set by justif: every break is explicit, spaces are pre-stretched. */
+.vline.is-justified {
+    text-align: left;
+    white-space: nowrap;
+}
+
+.vline.is-justified :is(.t-run, .t-softbreak) {
+    white-space: pre;
+}
+
+.just-hyphen::after {
+    content: "-";
 }
 
 .vline.heading-1 {
-    font-size: 1.55em;
+    font-size: var(--heading-size, 1.55em);
     font-weight: 700;
     line-height: 1.25;
     margin: 0.55em 0 0.22em 0;
 }
 
 .vline.heading-2 {
-    font-size: 1.28em;
+    font-size: var(--heading-size, 1.28em);
     font-weight: 700;
     line-height: 1.3;
     margin: 0.45em 0 0.18em 0;
 }
 
 .vline.heading-3 {
-    font-size: 1.1em;
+    font-size: var(--heading-size, 1.1em);
     font-weight: 700;
     line-height: 1.35;
     margin: 0.35em 0 0.14em 0;
@@ -3312,7 +3341,7 @@ body.file-viewer-open .fab-outline {
 .vline.heading-4,
 .vline.heading-5,
 .vline.heading-6 {
-    font-size: 1.02em;
+    font-size: var(--heading-size, 1.02em);
     font-weight: 700;
     line-height: 1.38;
     margin: 0.28em 0 0.1em 0;
@@ -4470,7 +4499,7 @@ button.typ-include-result:focus-visible {
 .cm-line .cm-sem-comment {
     color: light-dark(#008000, #6a9955);
 }
-.cm-line :is(.cm-sem-punct, .cm-sem-delim, .cm-sem-operator) {
+.cm-line :is(.cm-sem-punct, .cm-sem-punctuation, .cm-sem-delim, .cm-sem-operator) {
     color: light-dark(#3b3b3b, #d4d4d4);
 }
 .cm-line .cm-sem-escape {
@@ -4512,6 +4541,10 @@ button.typ-include-result:focus-visible {
     font-family: var(--font-mono) !important;
     font-size: 0.84em;
     border-radius: 3px;
+}
+.typ-ref-rendered {
+    white-space: nowrap;
+    cursor: text;
 }
 .typ-cite-chip {
     color: light-dark(#7c3aed, #b08cf5);
@@ -4804,7 +4837,7 @@ body.rulers-active .ruler-v {
 .ruler-h,
 .ruler-v {
     position: relative;
-    overflow: hidden;
+    overflow: clip;
     background: var(--bg-canvas);
     color: var(--text-muted);
     font-size: 9.5px;
@@ -4844,6 +4877,14 @@ body.rulers-active .ruler-v {
 
 .ruler-v .ruler-track {
     width: 20px;
+}
+
+/* The part of a page's ruler above or below one of its gaps. */
+.ruler-slice {
+    position: absolute;
+    left: 0;
+    width: 20px;
+    overflow: clip;
 }
 
 .ruler-page {
@@ -4967,4 +5008,488 @@ body.ruler-dragging-y * {
     color: var(--text-faint);
     font-family: var(--font-mono);
     font-size: 10.5px;
+}
+
+/* ---------- Version history (src/history-view.js) ---------- */
+
+.btn-history {
+    width: 34px;
+    height: 34px;
+    border-radius: 999px;
+    color: var(--text-soft);
+}
+
+.btn-history .ui-icon {
+    width: 19px;
+    height: 19px;
+}
+
+.history-view[open] {
+    --marker-y: 132px;
+    --line-x: 22px;
+    position: fixed;
+    inset: 0;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 312px;
+    width: 100vw;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    background: var(--bg-canvas);
+    color: var(--text-main);
+    font-size: 13px;
+}
+
+.history-view:modal,
+.history-view::backdrop {
+    overscroll-behavior: contain;
+}
+
+.history-view :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+}
+
+.history-view :is(.history-stage, .history-scroller):focus-visible {
+    outline-offset: -2px;
+}
+
+.history-main {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+}
+
+.history-head {
+    position: relative;
+    z-index: 3;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 9px 12px 7px 10px;
+}
+
+.history-back .ui-icon {
+    width: 19px;
+    height: 19px;
+}
+
+.history-title {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    font-size: 16px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.history-restore {
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 999px;
+    font-size: 13px;
+}
+
+.history-view button:disabled {
+    opacity: 0.45;
+    pointer-events: none;
+}
+
+.history-bar {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+    height: 40px;
+    margin: 0 12px 6px 10px;
+    padding: 0 8px;
+    border-radius: 999px;
+    background: var(--bg-pill);
+}
+
+.history-modes {
+    display: flex;
+    gap: 2px;
+    margin-left: 4px;
+}
+
+.history-modes button {
+    height: 28px;
+    padding: 0 12px;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    color: var(--text-soft);
+    font-size: 13px;
+    cursor: pointer;
+}
+
+.history-modes button:hover {
+    background: var(--bg-hover);
+}
+
+.history-modes button[aria-pressed="true"] {
+    background: var(--accent-soft-strong);
+    color: var(--accent-text);
+    font-weight: 600;
+}
+
+.history-count {
+    margin-left: auto;
+    padding-right: 4px;
+    color: var(--text-soft);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+}
+
+.history-stage {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
+    padding: 18px 24px 48px;
+    overscroll-behavior: contain;
+}
+
+.history-stage.is-loading > * {
+    opacity: 0.45;
+}
+
+.history-pages {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+    width: min(100%, 816px);
+    margin: 0 auto;
+}
+
+.history-pages .svg-page-card {
+    flex-shrink: 0;
+    cursor: default;
+}
+
+.history-message {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 10px;
+    padding: 72px 16px;
+    color: var(--text-muted);
+}
+
+/* Source changes */
+.hd-source {
+    --added-bg: light-dark(#e6f5f1, #16302b);
+    --added-mark: light-dark(#b9e3d9, #23594d);
+    --added-ink: light-dark(#0c7c66, #6fd0ba);
+    width: min(100%, 960px);
+    margin: 0 auto;
+    padding: 8px 0;
+    border-radius: 3px;
+    background: var(--bg-page);
+    box-shadow: 0 0 0 1px var(--border-subtle);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    line-height: 1.6;
+}
+
+.hd-line {
+    display: grid;
+    grid-template-columns: 44px 44px minmax(0, 1fr);
+}
+
+.hd-no {
+    padding-right: 10px;
+    color: var(--text-faint);
+    font-size: 11px;
+    line-height: 20px;
+    text-align: right;
+    user-select: none;
+}
+
+.hd-line code {
+    padding: 0 14px 0 10px;
+    font: inherit;
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+}
+
+.hd-line.hd-ins {
+    background: var(--added-bg);
+    color: var(--added-ink);
+}
+
+.hd-line.hd-del code {
+    color: var(--added-ink);
+    text-decoration: line-through;
+}
+
+.hd-line ins {
+    border-radius: 2px;
+    background: var(--added-mark);
+    text-decoration: none;
+}
+
+.hd-line del {
+    border-radius: 2px;
+    background: var(--bg-active);
+}
+
+.hd-fold > summary {
+    padding: 4px 14px 4px 98px;
+    background: var(--bg-canvas);
+    color: var(--text-muted);
+    font-family: var(--font-sans);
+    font-size: 12px;
+    cursor: pointer;
+}
+
+.hd-fold > summary:hover {
+    color: var(--text-main);
+}
+
+/* Versions panel. The marker stays put; the list scrolls past it. */
+.history-panel {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background: var(--bg-pill);
+}
+
+.history-panel-title {
+    margin: 0;
+    padding: 15px 18px 13px;
+    font-size: 16px;
+    font-weight: 500;
+    letter-spacing: -0.01em;
+}
+
+.history-timeline {
+    position: relative;
+    flex: 1;
+    min-height: 0;
+}
+
+.history-scroller {
+    position: absolute;
+    inset: 0;
+    overflow: hidden auto;
+    overscroll-behavior: contain;
+    scroll-snap-type: y proximity;
+    /* Centres snapped rows on the marker. */
+    scroll-padding-bottom: calc(100% - 2 * var(--marker-y));
+}
+
+.history-list {
+    position: relative;
+}
+
+.history-day,
+.history-row {
+    position: relative;
+    margin-right: 10px;
+    padding-left: calc(var(--line-x) + 18px);
+}
+
+.history-day {
+    padding-block: 12px 6px;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+/* Each entry draws its own stretch of the line, so the line always ends at
+   the first and last visible versions. */
+.history-day:not(.is-first)::before,
+.history-row::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: calc(var(--line-x) - 1px);
+    width: 2px;
+    background: var(--border-strong);
+}
+
+.history-row.is-first::before { top: 50%; }
+.history-row.is-last::before { bottom: 50%; }
+
+/* The version's point on the line. */
+.history-row::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: var(--line-x);
+    width: 11px;
+    height: 11px;
+    border: 2px solid var(--bg-pill);
+    border-radius: 50%;
+    background: var(--text-muted);
+    background-clip: padding-box;
+    transform: translate(-50%, -50%);
+}
+
+.history-row.is-child::after {
+    width: 9px;
+    height: 9px;
+    background-color: var(--text-faint);
+}
+
+.history-row.is-selected::after {
+    background-color: var(--accent);
+}
+
+.history-row {
+    display: flex;
+    align-items: center;
+    scroll-snap-align: center;
+}
+
+.history-pick {
+    flex: 1;
+    min-width: 0;
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 2px 8px;
+    padding: 9px 12px 9px 34px;
+    border: 0;
+    border-radius: var(--radius-lg);
+    background: transparent;
+    color: var(--text-main);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+}
+
+.history-pick:hover {
+    background: var(--bg-hover);
+}
+
+.history-row.is-selected .history-pick {
+    background: var(--bg-surface);
+    box-shadow: 0 0 0 1px var(--border-subtle);
+}
+
+.history-time {
+    grid-column: 1 / -1;
+    font-size: 13.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+}
+
+.is-child .history-pick {
+    grid-template-columns: auto 1fr;
+    align-items: baseline;
+    padding-block: 6px;
+}
+
+.is-child .history-time {
+    grid-column: auto;
+    font-size: 13px;
+    font-weight: 450;
+}
+
+.history-meta,
+.history-stats {
+    color: var(--text-muted);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+}
+
+.history-meta:empty { display: none; }
+.history-meta:empty + .history-stats { grid-column: 1 / -1; }
+
+.is-child .history-meta:empty + .history-stats {
+    grid-column: 2;
+    text-align: right;
+}
+
+.history-toggle {
+    position: absolute;
+    z-index: 1;
+    left: calc(var(--line-x) + 23px);
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-muted);
+    cursor: pointer;
+}
+
+.history-toggle:hover {
+    background: var(--bg-active);
+    color: var(--text-main);
+}
+
+.history-toggle .ui-icon {
+    width: 13px;
+    height: 13px;
+}
+
+.history-toggle[aria-expanded="true"] .ui-icon {
+    transform: rotate(90deg);
+}
+
+.history-marker {
+    position: absolute;
+    z-index: 2;
+    top: var(--marker-y);
+    left: var(--line-x);
+    width: 19px;
+    height: 19px;
+    border: 2px solid var(--accent);
+    border-radius: 50%;
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+}
+
+/* While scrolling, the time under the marker sticks out over the document. */
+.history-marker-time {
+    position: absolute;
+    top: 50%;
+    right: calc(100% + 16px);
+    padding: 4px 9px;
+    border-radius: 999px;
+    background: var(--accent);
+    color: light-dark(#fff, #111214);
+    font-size: 12px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+    opacity: 0;
+    transform: translateY(-50%);
+}
+
+.history-timeline.is-scrubbing .history-marker-time {
+    opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+    .history-marker-time { transition: opacity 120ms ease; }
+    .history-stage > * { transition: opacity 120ms ease; }
+    .history-row::after { transition: background-color var(--dur) ease; }
+}
+
+@media (max-width: 768px) {
+    .history-view[open] {
+        --marker-y: 84px;
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: minmax(0, 1fr) minmax(240px, 40dvh);
+    }
+    .history-stage { padding: 12px 12px 32px; }
+    .history-panel-title { padding: 10px 16px 6px; }
+    .history-marker-time { display: none; }
+    .history-view .btn-export span { display: none; }
 }

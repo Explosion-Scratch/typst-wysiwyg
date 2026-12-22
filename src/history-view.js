@@ -1,0 +1,606 @@
+// Version history, laid out like Google Docs: the version on the left with its
+// changes marked, every saved version on the right.
+//
+// The version list doubles as a timeline. A marker stays at a fixed height on
+// the timeline and scrolling moves the versions past it; the one under the
+// marker is the one on screen. Clicking a version scrolls it to the marker, so
+// there is a single source of truth for the selection: the scroll position.
+import { escapeHtml, showToast } from './config.js';
+import { TypstVFS } from './vfs.js';
+import { TypstWasmBridge } from './wasm-bridge.js';
+import { capture, listVersions } from './history-store.js';
+import { diffHunks, wordStats } from './text-diff.js';
+import { CHANGE_COLOR, renderDiff } from './typst-diff.js';
+import { themeSvgColors } from './theme.js';
+import { icon } from './icons.js';
+
+var MINUTE = 60 * 1000;
+var HOUR = 60 * MINUTE;
+var DAY = 24 * HOUR;
+var CONTEXT_LINES = 3;
+var MAX_CACHED = 16;
+var STALE = {};
+
+// ---------------------------------------------------------------------------
+// Dates and grouping
+
+function startOfDay(t) {
+  return new Date(t).setHours(0, 0, 0, 0);
+}
+
+function formatTime(t) {
+  return new Date(t).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
+
+function dayLabel(t) {
+  var days = Math.round((startOfDay(Date.now()) - startOfDay(t)) / DAY);
+  if (days <= 0) return 'Today';
+  if (days === 1) return 'Yesterday';
+  if (days < 7) return new Date(t).toLocaleDateString([], { weekday: 'long' });
+  var sameYear = new Date(t).getFullYear() === new Date().getFullYear();
+  return new Date(t).toLocaleDateString([], sameYear ? { month: 'long', day: 'numeric' } : { month: 'long', day: 'numeric', year: 'numeric' });
+}
+
+function fullLabel(t) {
+  return dayLabel(t) + ', ' + formatTime(t);
+}
+
+function fileSuffix(t) {
+  var d = new Date(t);
+  var two = function(n) { return String(n).padStart(2, '0'); };
+  return '-' + d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + '-' + two(d.getHours()) + two(d.getMinutes());
+}
+
+// Versions from one stretch of work, as lists of indexes (newest first).
+// Beyond a week, everything from one day is a single group.
+function groupVersions(versions) {
+  var groups = [];
+  versions.forEach(function(v, i) {
+    var group = groups[groups.length - 1];
+    if (group) {
+      var newest = versions[group[0]].t;
+      var sameDay = startOfDay(newest) === startOfDay(v.t);
+      var sameSitting = versions[i - 1].t - v.t <= 30 * MINUTE && newest - v.t <= 3 * HOUR;
+      if (sameDay && (sameSitting || Date.now() - newest > 7 * DAY)) {
+        group.push(i);
+        return;
+      }
+    }
+    groups.push([i]);
+  });
+  return groups;
+}
+
+// ---------------------------------------------------------------------------
+// Source diff
+
+function markWords(oldLine, newLine) {
+  var split = function(s) { return s.match(/\s+|[\p{L}\p{N}_]+|[^]/gu) || []; };
+  var a = split(oldLine);
+  var b = split(newLine);
+  var hunks = diffHunks(a, b);
+  var changed = hunks.reduce(function(n, h) { return n + h.a1 - h.a0 + h.b1 - h.b0; }, 0);
+  // Mostly different lines read better unmarked.
+  if (changed > (a.length + b.length) * 0.6) return [escapeHtml(oldLine), escapeHtml(newLine)];
+  var mark = function(tokens, from, to, tag) {
+    var out = '';
+    var pos = 0;
+    hunks.forEach(function(h) {
+      out += escapeHtml(tokens.slice(pos, h[from]).join(''));
+      if (h[to] > h[from]) out += '<' + tag + '>' + escapeHtml(tokens.slice(h[from], h[to]).join('')) + '</' + tag + '>';
+      pos = h[to];
+    });
+    return out + escapeHtml(tokens.slice(pos).join(''));
+  };
+  return [mark(a, 'a0', 'a1', 'del'), mark(b, 'b0', 'b1', 'ins')];
+}
+
+function sourceDiffHtml(oldSource, newSource) {
+  var a = oldSource.split('\n');
+  var b = newSource.split('\n');
+  var line = function(kind, oldNo, newNo, html, startsEdit) {
+    return '<div class="hd-line' + (kind ? ' hd-' + kind : '') + '"' + (startsEdit ? ' data-edit' : '') + '>' +
+      '<span class="hd-no">' + (oldNo || '') + '</span><span class="hd-no">' + (newNo || '') + '</span>' +
+      '<code>' + (html || ' ') + '</code></div>';
+  };
+  var html = '';
+  var x = 0;
+  var y = 0;
+  var hunks = diffHunks(a, b);
+
+  // Unchanged lines up to a[end], folding all but those next to a change.
+  var unchanged = function(end, isLast) {
+    var total = end - x;
+    var head = x === 0 ? 0 : CONTEXT_LINES;
+    var tail = isLast ? 0 : CONTEXT_LINES;
+    var fold = hunks.length && total > head + tail + 2;
+    for (var i = 0; i < total; i++, x++, y++) {
+      if (fold && i === head) html += '<details class="hd-fold"><summary>' + (total - head - tail) + ' unchanged lines</summary>';
+      html += line('', x + 1, y + 1, escapeHtml(a[x]));
+      if (fold && i === total - tail - 1) html += '</details>';
+    }
+  };
+
+  hunks.forEach(function(h) {
+    unchanged(h.a0, false);
+    var removed = [];
+    var added = [];
+    var paired = Math.min(h.a1 - h.a0, h.b1 - h.b0);
+    for (var i = 0; i < paired; i++) {
+      var marked = markWords(a[h.a0 + i], b[h.b0 + i]);
+      removed.push(marked[0]);
+      added.push(marked[1]);
+    }
+    for (var r = h.a0 + paired; r < h.a1; r++) removed.push(escapeHtml(a[r]));
+    for (var s = h.b0 + paired; s < h.b1; s++) added.push(escapeHtml(b[s]));
+    removed.forEach(function(text, k) { html += line('del', h.a0 + k + 1, 0, text, k === 0); });
+    added.forEach(function(text, k) { html += line('ins', 0, h.b0 + k + 1, text, k === 0 && !removed.length); });
+    x = h.a1;
+    y = h.b1;
+  });
+  unchanged(a.length, true);
+  return '<div class="hd-source">' + html + '</div>';
+}
+
+// ---------------------------------------------------------------------------
+// View
+
+export function initHistoryView(editor) {
+  var dlg = null;
+  var el = {};
+  var versions = [];
+  var groups = [];
+  var expanded = new Set(); // positions in `groups`
+  var rows = [];            // { i, base, group, isGroup, el, center }
+  var selected = -1;        // position in `rows`
+  var markerY = 0;          // --marker-y in styles.css
+  var mode = 'document';
+  var edits = [];
+  var editAt = -1;
+  var shownKey = '';
+  var loadSeq = 0;
+  var rendered = new Map();
+  var stats = new Map();
+  var timers = {};
+
+  function build() {
+    dlg = document.createElement('dialog');
+    dlg.className = 'history-view';
+    dlg.setAttribute('aria-labelledby', 'historyTitle');
+    dlg.innerHTML =
+      '<section class="history-main">' +
+        '<header class="history-head">' +
+          '<button type="button" class="tb-btn history-back" data-tooltip="Back to document" data-kbd="Esc" aria-label="Back to document">' + icon('arrowLeft') + '</button>' +
+          '<h1 class="history-title" id="historyTitle"></h1>' +
+          '<button type="button" class="side-btn history-restore">Restore this version</button>' +
+          '<div class="menu-wrap">' +
+            '<button type="button" class="btn btn-export" data-menu-toggle="menuHistoryExport" aria-haspopup="menu">' + icon('export') + '<span>Export</span></button>' +
+            // The same items as the main Export menu; executeAction sends
+            // them back here while the view is open.
+            '<div class="dropdown-menu align-right" id="menuHistoryExport" role="menu">' + document.getElementById('menuExport').innerHTML + '</div>' +
+          '</div>' +
+        '</header>' +
+        '<div class="history-bar">' +
+          '<button type="button" class="tb-btn" data-action="print" data-tooltip="Print this version" aria-label="Print this version">' + icon('printer') + '</button>' +
+          '<div class="history-modes" role="group" aria-label="Show changes in">' +
+            '<button type="button" data-history-mode="document">Document</button>' +
+            '<button type="button" data-history-mode="source">Source</button>' +
+          '</div>' +
+          '<span class="history-count" role="status"></span>' +
+          '<button type="button" class="tb-btn" data-history-step="-1" data-tooltip="Previous edit" aria-label="Previous edit">' + icon('caretUp') + '</button>' +
+          '<button type="button" class="tb-btn" data-history-step="1" data-tooltip="Next edit" aria-label="Next edit">' + icon('caretDown') + '</button>' +
+        '</div>' +
+        '<div class="history-stage" tabindex="0" role="region" aria-label="Selected version"></div>' +
+      '</section>' +
+      '<aside class="history-panel" aria-label="Versions">' +
+        '<h2 class="history-panel-title">Version history</h2>' +
+        '<div class="history-timeline">' +
+          '<div class="history-scroller" tabindex="0" role="region" aria-label="Timeline of versions"><div class="history-list"></div></div>' +
+          '<div class="history-marker" aria-hidden="true"><span class="history-marker-time"></span></div>' +
+        '</div>' +
+      '</aside>';
+    document.body.appendChild(dlg);
+
+    el.title = dlg.querySelector('.history-title');
+    el.restore = dlg.querySelector('.history-restore');
+    el.count = dlg.querySelector('.history-count');
+    el.stage = dlg.querySelector('.history-stage');
+    el.timeline = dlg.querySelector('.history-timeline');
+    el.scroller = dlg.querySelector('.history-scroller');
+    el.list = dlg.querySelector('.history-list');
+    el.markerTime = dlg.querySelector('.history-marker-time');
+
+    dlg.querySelector('.history-back').addEventListener('click', function() { dlg.close(); });
+    dlg.addEventListener('close', onClose);
+    dlg.addEventListener('click', onClick);
+    dlg.addEventListener('keydown', function(e) {
+      // Esc closes an open menu first (main.js does that), then the view.
+      if (e.key === 'Escape' && dlg.querySelector('.dropdown-menu.open')) e.preventDefault();
+    });
+    el.restore.addEventListener('click', restore);
+    el.scroller.addEventListener('scroll', onScroll, { passive: true });
+    el.scroller.addEventListener('keydown', onTimelineKey);
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(function() { if (isOpen()) layout(); }).observe(el.scroller);
+    }
+  }
+
+  function isOpen() {
+    return Boolean(dlg && dlg.open);
+  }
+
+  function open() {
+    if (isOpen()) return;
+    editor.syncToVFS();
+    capture(TypstVFS.activeFile, editor.rawSource);
+    versions = listVersions(TypstVFS.activeFile);
+    if (!versions.length) {
+      showToast('No version history for this file yet');
+      return;
+    }
+    if (!dlg) build();
+    groups = groupVersions(versions);
+    expanded.clear();
+    rendered.clear();
+    stats.clear();
+    selected = -1;
+    shownKey = '';
+    el.stage.innerHTML = '';
+    // Only what is inside the dialog is drawn above the page.
+    ['uiTooltip', 'statusToast'].forEach(function(id) {
+      var node = document.getElementById(id);
+      if (node) dlg.appendChild(node);
+    });
+    dlg.showModal();
+    window.addEventListener('keydown', guardShortcuts, true);
+    window.addEventListener('paste', stopEvent, true);
+    setMode(mode);
+    renderRows(0);
+    el.scroller.focus({ preventScroll: true });
+  }
+
+  function onClose() {
+    loadSeq++;
+    Object.keys(timers).forEach(function(k) { clearTimeout(timers[k]); });
+    window.removeEventListener('keydown', guardShortcuts, true);
+    window.removeEventListener('paste', stopEvent, true);
+    dlg.querySelectorAll('.dropdown-menu.open').forEach(function(m) { m.classList.remove('open'); });
+    ['uiTooltip', 'statusToast'].forEach(function(id) {
+      var node = document.getElementById(id);
+      if (node) document.body.appendChild(node);
+    });
+    el.stage.innerHTML = '';
+    el.list.innerHTML = '';
+    versions = [];
+    rows = [];
+    edits = [];
+    rendered.clear();
+    if (editor.viewMode === 'wysiwyg') editor.hiddenInput.focus({ preventScroll: true });
+  }
+
+  function stopEvent(e) {
+    e.stopImmediatePropagation();
+  }
+
+  // The editor's shortcuts listen on the document and would act on the page
+  // behind the view.
+  function guardShortcuts(e) {
+    if (!e.metaKey && !e.ctrlKey && !e.altKey) return;
+    var key = e.key.toLowerCase();
+    e.stopImmediatePropagation();
+    if ('skop\\'.indexOf(key) !== -1) e.preventDefault();
+    if ((e.metaKey || e.ctrlKey) && key === 'p') exportVersion('print');
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && key === 's') exportVersion('save-pdf-tab');
+  }
+
+  function onClick(e) {
+    var target = e.target.closest('[data-history-mode], [data-history-step], [data-history-toggle], [data-history-row]');
+    if (!target) return;
+    var data = target.dataset;
+    if (data.historyMode) setMode(data.historyMode);
+    else if (data.historyStep) stepEdit(Number(data.historyStep));
+    else if (data.historyToggle) toggleGroup(Number(data.historyToggle));
+    else scrollToRow(Number(data.historyRow), true);
+  }
+
+  // --- Timeline -----------------------------------------------------------
+
+  function rowHtml(row, position) {
+    var v = versions[row.i];
+    var group = groups[row.group];
+    var isOpenGroup = expanded.has(row.group);
+    var classes = 'history-row' + (row.isGroup ? ' is-group' : ' is-child') +
+      (position === 0 ? ' is-first' : '') + (position === rows.length - 1 ? ' is-last' : '');
+    var toggle = row.isGroup && group.length > 1
+      ? '<button type="button" class="history-toggle" data-history-toggle="' + row.group + '" aria-expanded="' + isOpenGroup + '" aria-label="' +
+        (isOpenGroup ? 'Hide' : 'Show') + ' detailed versions">' + icon('caretRight') + '</button>'
+      : '';
+    var name = row.i === 0 ? 'Current version' : '';
+    var count = row.isGroup && group.length > 1 && !isOpenGroup ? group.length + ' versions' : '';
+    return '<div class="' + classes + '">' + toggle +
+      '<button type="button" class="history-pick" data-history-row="' + position + '">' +
+        '<span class="history-time">' + escapeHtml(formatTime(v.t)) + '</span>' +
+        '<span class="history-meta">' + [name, count].filter(Boolean).join(' · ') + '</span>' +
+        '<span class="history-stats"></span>' +
+      '</button></div>';
+  }
+
+  // Rebuild the list, keeping version `keep` under the marker. If it was
+  // folded away, its group takes its place.
+  function renderRows(keep) {
+    rows = [];
+    groups.forEach(function(group, g) {
+      var isOpenGroup = expanded.has(g);
+      // A folded group shows everything that changed during it.
+      rows.push({ i: group[0], base: isOpenGroup ? group[0] + 1 : group[group.length - 1] + 1, group: g, isGroup: true });
+      if (isOpenGroup) group.slice(1).forEach(function(i) { rows.push({ i: i, base: i + 1, group: g, isGroup: false }); });
+    });
+    var html = '';
+    var day = '';
+    rows.forEach(function(row, position) {
+      var label = dayLabel(versions[row.i].t);
+      if (label !== day) {
+        html += '<div class="history-day' + (position === 0 ? ' is-first' : '') + '">' + escapeHtml(label) + '</div>';
+        day = label;
+      }
+      html += rowHtml(row, position);
+    });
+    el.list.innerHTML = html;
+    el.list.querySelectorAll('.history-row').forEach(function(node, position) { rows[position].el = node; });
+
+    var next = rows.findIndex(function(r) { return r.i === keep; });
+    if (next === -1) next = rows.findIndex(function(r) { return r.isGroup && groups[r.group].indexOf(keep) !== -1; });
+    selected = -1;
+    select(Math.max(0, next));
+    layout();
+    fillStats();
+  }
+
+  // Pad the list so that the first and last versions can reach the marker.
+  function layout() {
+    if (!rows.length) return;
+    markerY = parseFloat(getComputedStyle(dlg).getPropertyValue('--marker-y'));
+    el.list.style.paddingTop = '0px';
+    el.list.style.paddingBottom = '0px';
+    var centerOf = function(row) { return row.el.offsetTop + row.el.offsetHeight / 2; };
+    var top = Math.max(0, markerY - centerOf(rows[0]));
+    var bottom = Math.max(0, el.scroller.clientHeight - markerY - (el.list.offsetHeight - centerOf(rows[rows.length - 1])));
+    el.list.style.paddingTop = top + 'px';
+    el.list.style.paddingBottom = bottom + 'px';
+    rows.forEach(function(row) { row.center = centerOf(row); });
+    scrollToRow(selected, false);
+  }
+
+  function scrollToRow(position, animate) {
+    var row = rows[position];
+    if (!row) return;
+    var smooth = animate && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    el.scroller.scrollTo({ top: row.center - markerY, behavior: smooth ? 'smooth' : 'instant' });
+  }
+
+  function onScroll() {
+    cancelAnimationFrame(timers.frame);
+    timers.frame = requestAnimationFrame(function() {
+      if (!rows.length || !isOpen()) return;
+      var y = el.scroller.scrollTop + markerY;
+      var nearest = 0;
+      rows.forEach(function(row, i) {
+        if (Math.abs(row.center - y) < Math.abs(rows[nearest].center - y)) nearest = i;
+      });
+      // Between two versions the marker shows the time in between.
+      var above = rows[nearest].center <= y || nearest === 0 ? nearest : nearest - 1;
+      var below = Math.min(rows.length - 1, above + 1);
+      var span = rows[below].center - rows[above].center;
+      var part = span ? Math.max(0, Math.min(1, (y - rows[above].center) / span)) : 0;
+      if (Math.abs(rows[nearest].center - y) < 2) part = nearest === above ? 0 : 1;
+      var ta = versions[rows[above].i].t;
+      el.markerTime.textContent = fullLabel(ta + (versions[rows[below].i].t - ta) * part);
+      if (nearest !== selected) {
+        select(nearest);
+        el.timeline.classList.add('is-scrubbing');
+      }
+      clearTimeout(timers.scrub);
+      timers.scrub = setTimeout(function() { el.timeline.classList.remove('is-scrubbing'); }, 700);
+    });
+  }
+
+  function onTimelineKey(e) {
+    var row = rows[selected];
+    if (!row) return;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      scrollToRow(Math.max(0, Math.min(rows.length - 1, selected + (e.key === 'ArrowDown' ? 1 : -1))), false);
+    } else if (e.key === 'ArrowRight' && !expanded.has(row.group)) {
+      toggleGroup(row.group);
+    } else if (e.key === 'ArrowLeft' && expanded.has(row.group)) {
+      toggleGroup(row.group);
+    } else {
+      return;
+    }
+    e.preventDefault();
+  }
+
+  function toggleGroup(g) {
+    if (groups[g].length < 2) return;
+    var keep = rows[selected].i;
+    var refocus = document.activeElement && document.activeElement.classList.contains('history-toggle');
+    if (expanded.has(g)) expanded.delete(g);
+    else expanded.add(g);
+    renderRows(keep);
+    if (refocus) el.list.querySelector('[data-history-toggle="' + g + '"]').focus({ preventScroll: true });
+  }
+
+  function select(position) {
+    if (position === selected) return;
+    selected = position;
+    rows.forEach(function(row, i) {
+      row.el.classList.toggle('is-selected', i === position);
+      var pick = row.el.querySelector('.history-pick');
+      if (i === position) pick.setAttribute('aria-current', 'true');
+      else pick.removeAttribute('aria-current');
+    });
+    var version = versions[rows[position].i];
+    el.title.textContent = fullLabel(version.t);
+    el.restore.disabled = version.source === editor.rawSource;
+    // Wait for the scroll to settle before compiling anything.
+    clearTimeout(timers.load);
+    timers.load = setTimeout(load, shownKey ? 160 : 0);
+  }
+
+  // Word counts take a moment on long documents, so they fill in one by one.
+  function fillStats() {
+    clearTimeout(timers.stats);
+    var queue = rows.slice();
+    var step = function() {
+      var row = queue.shift();
+      if (!row) return;
+      var base = versions[row.base];
+      var text = 'First saved version';
+      if (base) {
+        var key = row.base + '>' + row.i;
+        if (!stats.has(key)) stats.set(key, wordStats(base.source, versions[row.i].source));
+        var s = stats.get(key);
+        text = [s.added ? '+' + s.added : '', s.removed ? '−' + s.removed : ''].filter(Boolean).join(' ');
+        text = text ? text + (s.added + s.removed === 1 ? ' word' : ' words') : 'Spacing only';
+      }
+      row.el.querySelector('.history-stats').textContent = text;
+      timers.stats = setTimeout(step, 0);
+    };
+    step();
+  }
+
+  // --- Selected version ---------------------------------------------------
+
+  function setMode(next) {
+    mode = next;
+    dlg.querySelectorAll('[data-history-mode]').forEach(function(b) {
+      b.setAttribute('aria-pressed', String(b.dataset.historyMode === next));
+    });
+    if (rows.length) load();
+  }
+
+  async function load() {
+    clearTimeout(timers.load);
+    var row = rows[selected];
+    if (!row || !isOpen()) return;
+    var version = versions[row.i];
+    var base = versions[row.base] || version;
+    var key = mode + ':' + row.base + '>' + row.i;
+    if (key === shownKey) return;
+    var seq = ++loadSeq;
+
+    if (mode === 'source') return show(key, sourceDiffHtml(base.source, version.source));
+
+    if (!rendered.has(key)) {
+      clearTimeout(timers.spinner);
+      timers.spinner = setTimeout(function() {
+        if (!el.stage.firstChild) el.stage.innerHTML = '<div class="history-message">Preparing this version…</div>';
+        el.stage.classList.add('is-loading');
+      }, 200);
+      var pages = null;
+      try {
+        var result = await renderDiff(base.source, version.source, function(source) {
+          if (seq !== loadSeq) throw STALE;
+          return TypstWasmBridge.renderStandalone(source);
+        });
+        pages = result && result.pages;
+      } catch (err) {
+        if (err !== STALE) console.warn('Could not render the version diff:', err);
+      }
+      if (seq !== loadSeq) return;
+      if (!pages) {
+        return show(key, '<div class="history-message">This version could not be rendered. ' +
+          '<button type="button" class="side-btn" data-history-mode="source">Show source changes</button></div>');
+      }
+      if (rendered.size >= MAX_CACHED) rendered.delete(rendered.keys().next().value);
+      rendered.set(key, pages);
+    }
+    show(key, '<div class="history-pages">' + rendered.get(key).map(function(svg) {
+      return '<div class="svg-page-card">' + themeSvgColors(svg) + '</div>';
+    }).join('') + '</div>');
+  }
+
+  function show(key, html) {
+    clearTimeout(timers.spinner);
+    el.stage.classList.remove('is-loading');
+    el.stage.innerHTML = html;
+    el.stage.scrollTop = 0;
+    shownKey = key;
+    edits = mode === 'source' ? Array.from(el.stage.querySelectorAll('[data-edit]')) : findRenderedEdits();
+    editAt = -1;
+    updateCount();
+    // Start at the first change, unless it is already in view.
+    if (edits.length && edits[0].getBoundingClientRect().top > el.stage.getBoundingClientRect().bottom - 80) revealEdit(0);
+  }
+
+  // Neighbouring runs of marked text count as one edit.
+  function findRenderedEdits() {
+    var found = [];
+    var inEdit = false;
+    el.stage.querySelectorAll('.typst-text, [stroke*="' + CHANGE_COLOR + '" i]').forEach(function(node) {
+      var marked = node.outerHTML.toLowerCase().indexOf(CHANGE_COLOR) !== -1;
+      if (marked && !inEdit) found.push(node);
+      inEdit = marked;
+    });
+    return found;
+  }
+
+  function updateCount() {
+    var row = rows[selected];
+    var total = edits.length;
+    el.count.textContent = !versions[row.base] ? 'First saved version'
+      : !total ? (mode === 'source' ? 'No edits' : 'No visible edits')
+      : editAt >= 0 ? 'Edit ' + (editAt + 1) + ' of ' + total
+      : 'Total: ' + total + (total === 1 ? ' edit' : ' edits');
+    dlg.querySelectorAll('[data-history-step]').forEach(function(b) { b.disabled = !total; });
+  }
+
+  function revealEdit(i) {
+    var top = edits[i].getBoundingClientRect().top - el.stage.getBoundingClientRect().top;
+    el.stage.scrollTop += top - el.stage.clientHeight / 3;
+  }
+
+  function stepEdit(dir) {
+    if (!edits.length) return;
+    editAt = editAt < 0 ? (dir > 0 ? 0 : edits.length - 1) : (editAt + dir + edits.length) % edits.length;
+    revealEdit(editAt);
+    updateCount();
+  }
+
+  // --- Actions ------------------------------------------------------------
+
+  async function exportVersion(action) {
+    var row = rows[selected];
+    if (!row) return;
+    var version = versions[row.i];
+    var target = { source: version.source, suffix: fileSuffix(version.t), svg: null, pages: [] };
+    if (action.indexOf('export-') === 0) {
+      showToast('Preparing this version…');
+      var out = await TypstWasmBridge.renderStandalone(version.source);
+      if (!out.svg) {
+        showToast('This version has errors: ' + (out.errors[0] ? out.errors[0].message : 'it could not be compiled'));
+        return;
+      }
+      target.svg = out.svg;
+      target.pages = out.pages;
+    }
+    await editor.executeAction(action, target);
+    // The PDF compile left this version's text in the compiler; make the next
+    // sync put the current text back.
+    delete TypstVFS._syncedSignatures['/' + TypstVFS.normalizePath(TypstVFS.activeFile)];
+  }
+
+  function restore() {
+    var version = versions[rows[selected].i];
+    dlg.close();
+    capture(TypstVFS.activeFile, editor.rawSource);
+    editor.pushUndo();
+    editor.destroyActiveInlineCm();
+    editor.rawSource = version.source;
+    editor.cursors = [{ anchor: 0, head: 0, preferredX: null }];
+    editor.render();
+    capture(TypstVFS.activeFile, editor.rawSource);
+    showToast('Restored the version from ' + fullLabel(version.t));
+  }
+
+  return { open: open, isOpen: isOpen, exportVersion: exportVersion };
+}

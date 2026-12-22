@@ -79,10 +79,6 @@ var EditorConfig = {
     defaultNewSectionExt: '.typ',
     defaultImageWidth: '60%',
     maxUndoHistory: 120
-  },
-  formatting: {
-    headingPrefixes: ['====== ', '===== ', '==== ', '=== ', '== ', '= '],
-    listPrefixes: ['+ ', '- ']
   }
 };
 

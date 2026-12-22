@@ -1,4 +1,5 @@
 import { TypstVFS } from './vfs.js';
+import { escapeHtml } from './config.js';
 
 // Index of everything `@key` can point at: labels in the project's Typst
 // files and entries in its bibliography files (.bib / Hayagriva .yml).
@@ -164,4 +165,40 @@ export function describeReference(entry) {
   }
   var kind = entry.type === 'heading' ? 'Section' : entry.type === 'figure' ? 'Figure' : entry.type === 'equation' ? 'Equation' : 'Label';
   return kind + (entry.title ? ': ' + entry.title : '');
+}
+
+// The citation or label reference under `offset`: `@key`, `<key>` or
+// `label("key")`. Null when it points at nothing the project defines.
+export function referenceAt(src, offset) {
+  var from = src.lastIndexOf('\n', offset - 1) + 1;
+  var to = src.indexOf('\n', offset);
+  var line = src.slice(from, to === -1 ? src.length : to);
+  var re = /@([A-Za-z0-9_:.-]*[A-Za-z0-9_])|<([^\s<>]+)>|label\("([^"]+)"\)/g;
+  var m;
+  while ((m = re.exec(line))) {
+    var start = from + m.index;
+    var end = start + m[0].length;
+    if (offset < start || offset > end) continue;
+    var ref = lookupReference(m[1] || m[2] || m[3], src);
+    return ref ? { ref: ref, start: start, end: end } : null;
+  }
+  return null;
+}
+
+export function referenceCardHtml(ref) {
+  if (ref.kind === 'cite') {
+    var meta = [ref.author, ref.year].filter(Boolean).join(' · ');
+    return '<div class="ref-card">' +
+      '<div class="ref-card-kind">Citation · ' + escapeHtml(ref.key) + '</div>' +
+      (ref.title ? '<div class="ref-card-title">' + escapeHtml(ref.title) + '</div>' : '') +
+      (meta ? '<div class="ref-card-meta">' + escapeHtml(meta) + '</div>' : '') +
+      (ref.venue ? '<div class="ref-card-meta">' + escapeHtml(ref.venue) + '</div>' : '') +
+      '<div class="ref-card-file">' + escapeHtml(ref.file) + '</div>' +
+      '</div>';
+  }
+  return '<div class="ref-card">' +
+    '<div class="ref-card-kind">Reference · ' + escapeHtml(ref.key) + '</div>' +
+    '<div class="ref-card-title">' + escapeHtml(describeReference(ref)) + '</div>' +
+    '<div class="ref-card-file">' + escapeHtml(ref.file) + '</div>' +
+    '</div>';
 }

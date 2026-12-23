@@ -1198,10 +1198,11 @@ var TypstWasmBridge = {
       return { svg: fallbackSvg, error: null };
     }
     if (this.pendingSnippets[epoch + ':' + cacheKey]) {
+      this.pendingSnippets[epoch + ':' + cacheKey].add(blockStartOffset);
       return { svg: fallbackSvg, error: this.isDocumentClean() ? null : this.slotErrors[sKey] || null };
     }
 
-    this.pendingSnippets[epoch + ':' + cacheKey] = true;
+    this.pendingSnippets[epoch + ':' + cacheKey] = new Set([blockStartOffset]);
     this._snippetQueue.push({
       cacheKey: cacheKey,
       pendingKey: epoch + ':' + cacheKey,
@@ -1327,6 +1328,18 @@ var TypstWasmBridge = {
     return next;
   },
 
+  // The part of the source to draw first, while the view waits for it.
+  snippetsFirst: null,
+  _isSnippetFirst: function(pendingKey) {
+    var range = this.snippetsFirst;
+    var isHere = range && pendingKey.startsWith(this._snippetEpoch + ':' + TypstVFS.activeFile + ':');
+    var places = isHere && this.pendingSnippets[pendingKey];
+    return Boolean(places) && Array.from(places).some(function(at) { return at >= range.start && at <= range.end; });
+  },
+  awaitsSnippets: function() {
+    return Object.keys(this.pendingSnippets).some(this._isSnippetFirst, this);
+  },
+
   _scheduleSnippetFlush: function() {
     var self = this;
     if (this._snippetFlushScheduled) return;
@@ -1347,20 +1360,28 @@ var TypstWasmBridge = {
         var anyUpdated = false;
         var shownAt = performance.now();
         var sliceStart = performance.now();
-        for (var i = 0; i < batch.length; i++) {
+        while (batch.length) {
           // Changing one citation can redraw dozens. Let typing, and the
           // screen, get a turn in between.
           if (performance.now() - sliceStart > 8) {
             await new Promise(function(resolve) { setTimeout(resolve, 0); });
             sliceStart = performance.now();
           }
-          // Show a long batch as it goes along.
-          if (anyUpdated && performance.now() - shownAt > 500 && self.onUpdateCallback) {
+          var nextFirst = self.snippetsFirst ? batch.findIndex(function(it) { return self._isSnippetFirst(it.pendingKey); }) : -1;
+          if (nextFirst < 0 && self.awaitsSnippets()) {
+            // What is left of the last file can wait.
+            self._snippetQueue.push.apply(self._snippetQueue, batch);
+            self._scheduleSnippetFlush();
+            break;
+          }
+          // Show a long batch as it goes along, but what is waited for at once.
+          if (self.onUpdateCallback && (self.snippetsFirst ? nextFirst < 0 : anyUpdated && performance.now() - shownAt > 500)) {
             self._snippetVersion++;
+            self.snippetsFirst = null;
             self.onUpdateCallback();
             shownAt = performance.now();
           }
-          var item = batch[i];
+          var item = batch.splice(Math.max(0, nextFirst), 1)[0];
           var pageSetup;
           if (item.mode === 'block-typst') {
             pageSetup =
@@ -1442,7 +1463,8 @@ var TypstWasmBridge = {
             anyUpdated = true;
           }
         }
-        if (anyUpdated) {
+        if (anyUpdated || (self.snippetsFirst && !self.awaitsSnippets())) {
+          self.snippetsFirst = null;
           self._snippetVersion++;
           self.updateBadgeStatus(self.isCompiling);
           if (self.onDiagnosticsChangeCallback) self.onDiagnosticsChangeCallback();

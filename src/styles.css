@@ -32,7 +32,7 @@
 
 @font-face {
     font-family: "Libertinus Serif";
-    src: url("/fonts/LinLibertine_R.ttf") format("truetype");
+    src: url("/fonts/LibertinusSerif-Regular.otf") format("opentype");
     font-style: normal;
     font-weight: 400;
     font-display: swap;
@@ -72,7 +72,7 @@
 
 @font-face {
     font-family: "Libertinus Serif";
-    src: url("/fonts/LinLibertine_RB.ttf") format("truetype");
+    src: url("/fonts/LibertinusSerif-Bold.otf") format("opentype");
     font-style: normal;
     font-weight: 700;
     font-display: swap;
@@ -112,7 +112,7 @@
 
 @font-face {
     font-family: "Libertinus Serif";
-    src: url("/fonts/LinLibertine_RI.ttf") format("truetype");
+    src: url("/fonts/LibertinusSerif-Italic.otf") format("opentype");
     font-style: italic;
     font-weight: 400;
     font-display: swap;
@@ -152,7 +152,7 @@
 
 @font-face {
     font-family: "Libertinus Serif";
-    src: url("/fonts/LinLibertine_RBI.ttf") format("truetype");
+    src: url("/fonts/LibertinusSerif-BoldItalic.otf") format("opentype");
     font-style: italic;
     font-weight: 700;
     font-display: swap;

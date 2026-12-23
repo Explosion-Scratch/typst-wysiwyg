@@ -69,6 +69,25 @@ export function wordsOf(svg) {
   });
 }
 
+// What stands on the line itself in a part of an equation, without its
+// exponents and indices. Positions are in pixels.
+export function lineTextOf(svg, from, to) {
+  var runs = cached('t', svg, function(runs) {
+    if (!runs.length) return [];
+    var y = mainLine(runs);
+    return runs.filter(function(r) { return Math.abs(r.y - y) < 1; }).sort(function(a, b) { return a.x - b.x; });
+  });
+  return runs.filter(function(r) { return r.x * K > from - 0.5 && r.x * K < to - 0.5; }).map(function(r) { return r.text; }).join('');
+}
+
+// The height most of the largest letters stand at.
+function mainLine(runs) {
+  var size = Math.max.apply(null, runs.map(function(r) { return r.size; }));
+  var heights = new Map();
+  runs.forEach(function(r) { if (r.size === size) heights.set(r.y, (heights.get(r.y) || 0) + 1); });
+  return Array.from(heights).sort(function(a, b) { return b[1] - a[1]; })[0][0];
+}
+
 var OPERATOR = /^[=<>\u2264\u2265\u2260\u2248\u223c~\u2261\u2208\u2209\u2282\u2286\u2190-\u21ff\u27f5-\u27ff+\u2212\u00b1\u00d7\u22c5\u2217*\u2218\u00f7\u221d\u226a\u226b:\u2254\u2227\u2228\u222a\u2229]$/;
 var NO_LEFT_SIDE = /^[([{,;|\u2016]$/;
 
@@ -77,9 +96,7 @@ export function cutsOf(svg) {
   return cached('c', svg, function(runs) {
     if (runs.length < 3) return [];
     var size = Math.max.apply(null, runs.map(function(r) { return r.size; }));
-    var heights = new Map();
-    runs.forEach(function(r) { if (r.size === size) heights.set(r.y, (heights.get(r.y) || 0) + 1); });
-    var line = Array.from(heights).sort(function(a, b) { return b[1] - a[1]; })[0][0];
+    var line = mainLine(runs);
     var sorted = runs.slice().sort(function(a, b) { return a.x - b.x; });
     var cuts = [];
     var before = '';

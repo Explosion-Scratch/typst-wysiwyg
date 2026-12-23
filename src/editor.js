@@ -15,7 +15,7 @@ import { createTypstCodeEditor } from './code-editor.js';
 import { clearBreaksIn, layoutParagraphs, newStamp, splitParagraphAt, touchBlock, unjustifyLine } from './paragraph-layout.js';
 import { fitOpenCode, isPlacedHole, placeBlocks, preparePlaced, syncPlacedMode } from './placed-layout.js';
 import { captionHtml, captionInEdit, placeCaption } from './figure-tools.js';
-import { cutsOf, wordsOf } from './inline-pieces.js';
+import { cutsOf, lineTextOf, wordsOf } from './inline-pieces.js';
 import { typographic } from './typography.js';
 import { createZip } from './zip.js';
 import { noteEdit } from './history-store.js';
@@ -2837,7 +2837,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
           '</span>';
       } else {
         out += (this._placed && mathState.svg && !mathState.error && mathPieces(tok, mathState.svg)) ||
-          '<span class="typ-math-rendered" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-inner-start="' + tok.innerStart + '" data-inner-end="' + tok.innerEnd + '" data-seg-kind="pill" data-focus-offset="' + tok.innerStart + '">' +
+          '<span class="typ-math-rendered" data-shown="' + escapeHtml(this._placed && mathState.svg ? lineTextOf(mathState.svg, -Infinity, Infinity) : '') + '" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-inner-start="' + tok.innerStart + '" data-inner-end="' + tok.innerEnd + '" data-seg-kind="pill" data-focus-offset="' + tok.innerStart + '">' +
             mathState.html +
           '</span>';
       }
@@ -2949,6 +2949,7 @@ function mathPieces(tok, svg) {
   var out = '';
   for (var i = 0; i + 1 < edges.length; i++) {
     out += '<span class="typ-math-rendered typ-math-piece" style="width:' + (edges[i + 1] - edges[i]).toFixed(2) + 'px"' +
+      ' data-shown="' + escapeHtml(lineTextOf(svg, i ? edges[i] : -Infinity, i + 2 < edges.length ? edges[i + 1] : Infinity)) + '"' +
       ' data-inner-start="' + tok.innerStart + '" data-inner-end="' + tok.innerEnd + '" data-focus-offset="' + tok.innerStart + '"' + pieceRange(tok, i, edges.length - 1) + '>' +
         '<span style="margin-left:' + (-edges[i]).toFixed(2) + 'px">' + svgPlaceholder(svg) + '</span></span>';
   }

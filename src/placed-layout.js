@@ -124,17 +124,22 @@ export function isPlacedHole(editor, node) {
 
 var metrics = new Map();
 // How far below the top of its line box the baseline of a line is, in points.
+// Browsers round parts of this in their own ways, so a sample line is measured.
 export function baselineIn(style, lineHeight) {
   var name = [].concat(style.font || []).map(function(f) { return '"' + String(f && f.name ? f.name : f).replace(/["\\]/g, '') + '"'; }).concat('"Libertinus Serif"', 'serif').join(', ');
-  var known = metrics.get(name);
-  if (!known) {
-    var ctx = document.createElement('canvas').getContext('2d');
-    ctx.font = '100px ' + name;
-    var m = ctx.measureText('H');
-    known = { up: m.fontBoundingBoxAscent / 100, down: m.fontBoundingBoxDescent / 100 };
-    metrics.set(name, known);
+  var key = style.size.toFixed(3) + ' ' + lineHeight.toFixed(3) + ' ' + name;
+  var known = metrics.get(key);
+  if (known === undefined) {
+    var line = document.createElement('div');
+    line.style.cssText = 'position:absolute;top:0;left:0;visibility:hidden;white-space:pre';
+    line.style.font = style.size + 'pt/' + lineHeight.toFixed(3) + 'pt ' + name;
+    line.innerHTML = 'H<span style="display:inline-block;width:0;height:0"></span>';
+    document.body.appendChild(line);
+    known = (line.lastChild.getBoundingClientRect().bottom - line.getBoundingClientRect().top) / K;
+    line.remove();
+    metrics.set(key, known);
   }
-  return (lineHeight + (known.up - known.down) * style.size) / 2;
+  return known;
 }
 export function forgetMetrics() { metrics.clear(); }
 
@@ -244,6 +249,7 @@ function readShownLines(items, raw) {
     var end = next ? regionKey(next.p, columnAt(g, next.x)) : start;
     var geo = pageGeometry(g);
     var lines = [];
+    var at = [];
     for (var page = from.p; page <= Math.floor(end / 100) && page < from.p + 4; page++) {
       for (var col = 0; col < geo.columns; col++) {
         var key = regionKey(page, col);
@@ -253,10 +259,10 @@ function readShownLines(items, raw) {
           top: key === start ? from.y + style.cap - 2 : geo.top,
           bottom: (key === end || item.across) && next && next.p === page ? next.y + (onLastLine ? style.cap + 2 : next.y > geo.top + 2 ? -0.5 : 0) : geo.height - geo.bottom + 4,
           left: left, right: item.across ? geo.width : left + columnWidthPt(geo),
-        }, style.size).forEach(function(line) { lines.push(line.text); });
+        }, style.size).forEach(function(line) { lines.push(line.text); at.push({ y: line.y, region: key }); });
       }
     }
-    el._shownLines = lines.length ? { key: el._relKey, width: width, lines: lines } : null;
+    el._shownLines = lines.length ? { key: el._relKey, width: width, lines: lines, at: at } : null;
     if (el._shownLines) el._justKey = null;
   });
 }
@@ -726,6 +732,23 @@ export function holdView(editor) {
   };
 }
 
+// The part of the source whose blocks are in view.
+function sourceInView(editor) {
+  var view = editor.workspaceEl.getBoundingClientRect();
+  var range = { start: Infinity, end: -1 };
+  editor._placedItems.forEach(function(item) {
+    var parts = [item.el].concat(item.el._split ? item.el._split.tails.map(function(tail) { return tail.el; }) : []);
+    var isSeen = parts.some(function(el) {
+      var rect = el.getBoundingClientRect();
+      return rect.bottom > view.top && rect.top < view.bottom;
+    });
+    if (!isSeen) return;
+    range.start = Math.min(range.start, item.start);
+    range.end = Math.max(range.end, item.end);
+  });
+  return range;
+}
+
 // Once a file that was just opened has its pages: brings the caret into view,
 // or, when it was opened from the page at `at`, leaves everything where it was
 // and puts the caret (or a field) there.
@@ -734,13 +757,18 @@ export function landWhenPlaced(editor, at) {
   var head = editor.cursors[0] && editor.cursors[0].head;
   var top = scroller.scrollTop;
   var file = TypstVFS.activeFile;
+  TypstWasmBridge.snippetsFirst = null;
   editor._land = function() {
-    editor._land = null;
     var picture = editor._viewPicture;
     if (picture && editor._placed) {
       scroller.scrollTop = picture.scrollTop;
       scroller.scrollLeft = picture.scrollLeft;
+      // Text moves when the formulas and citations in it are drawn.
+      TypstWasmBridge.snippetsFirst = sourceInView(editor);
+      if (TypstWasmBridge.awaitsSnippets()) return;
     }
+    TypstWasmBridge.snippetsFirst = null;
+    editor._land = null;
     if (picture) requestAnimationFrame(function() { requestAnimationFrame(function() { if (editor._viewPicture === picture) editor._dropView(); }); });
     if (TypstVFS.activeFile !== file || !editor._placed || !editor.cursors[0]) return;
     if (!at) {

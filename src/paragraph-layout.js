@@ -208,17 +208,19 @@ function breakSegment(leaves, runs, width, indent, hyphenate, wanted) {
 // The same as breakSegment, for lines that are known: `shown` is the text of
 // each as Typst set it. Null when they cannot all be told apart in the leaves.
 function linesAsShown(content, shown) {
-  // The words of a citation can be cut as well.
+  // The words of a citation or a reference can be cut as well.
   var leaves = content.map(function(leaf) {
-    var isWord = leaf.atomic && leaf.el.classList.contains('typ-cite-word') && leaf.el.childNodes.length === 1 && leaf.el.firstChild.nodeType === 3;
+    var isWord = leaf.atomic && leaf.el.matches('.typ-cite-word, .typ-ref-rendered') && leaf.el.childNodes.length === 1 && leaf.el.firstChild.nodeType === 3;
     return isWord ? { el: leaf.el, text: leaf.el.textContent, run: 0, cite: true } : leaf;
   });
+  // Equations are drawings; what they show is noted beside them.
+  var shownIn = function(leaf) { return leaf.el.hasAttribute('data-shown') ? leaf.el.getAttribute('data-shown') : leaf.el.textContent; };
   var text = '';
   var from = [];
   leaves.forEach(function(leaf, l) {
     if (leaf.edge) return;
-    var letters = lettersOf(leaf.atomic ? leaf.el.textContent : leaf.text);
-    letters.at.forEach(function(char) { from.push({ leaf: l, char: char }); });
+    var letters = lettersOf(leaf.atomic ? shownIn(leaf) : leaf.text);
+    letters.at.forEach(function(char, i) { from.push({ leaf: l, char: leaf.atomic && i === 0 ? 0 : char }); });
     text += letters.text;
   });
   var lines = [{ start: { leaf: 0, char: 0 }, spacing: 0, hyphenated: false }];
@@ -228,7 +230,7 @@ function linesAsShown(content, shown) {
     if (pos.char > 0) return leaves[pos.leaf].atomic ? null : { leaf: pos.leaf, char: pos.char - 1, ch: leaves[pos.leaf].text[pos.char - 1] };
     for (var l = pos.leaf - 1; l >= 0; l--) {
       if (leaves[l].edge) continue;
-      if (leaves[l].atomic) return { leaf: l, char: 0, ch: leaves[l].el.textContent.slice(-1), atomic: true };
+      if (leaves[l].atomic) return { leaf: l, char: 0, ch: shownIn(leaves[l]).slice(-1), atomic: true };
       if (leaves[l].text) return { leaf: l, char: leaves[l].text.length - 1, ch: leaves[l].text.slice(-1) };
     }
     return null;
@@ -339,6 +341,7 @@ export function unjustifyLine(line) {
     split.el.setAttribute('data-seg-end', last.getAttribute('data-seg-end'));
     split.parts.forEach(function(p) { p.remove(); });
   });
+  state.moved.forEach(function(el) { el.style.position = el.style.top = ''; });
   state.spaced.forEach(function(el) {
     el.style.wordSpacing = '';
     if (!el.getAttribute('style')) el.removeAttribute('style');
@@ -347,7 +350,7 @@ export function unjustifyLine(line) {
 }
 
 function justifyLine(line, plan) {
-  var state = { breaks: [], splits: [], spaced: [], rows: [] };
+  var state = { breaks: [], splits: [], spaced: [], moved: [], rows: [] };
   plan.forEach(function(segment) {
     var leaves = segment.leaves;
     var lines = segment.lines;
@@ -407,6 +410,17 @@ function justifyLine(line, plan) {
   line._justified = state;
 }
 
+// How much of the last character of a line Typst lets hang into the margin.
+var OVERHANG = { '\u2013': 0.2, '\u2014': 0.2, '-': 0.55, '\u00ad': 0.55, '.': 0.8, ',': 0.8, ':': 0.3, ';': 0.3 };
+
+function overhangOf(el, text) {
+  var ch = el.classList.contains('just-hyphen') ? '-' : text.slice(-1);
+  if (!OVERHANG[ch]) return 0;
+  var s = getComputedStyle(el);
+  var font = [s.fontStyle, s.fontVariantCaps === 'small-caps' ? 'small-caps' : 'normal', s.fontWeight, s.fontSize, s.fontFamily].join(' ');
+  return OVERHANG[ch] * textWidth(ch, { fontKey: font, font: font, letterSpacing: '0px' });
+}
+
 // How far each visual line reaches past the right margin as actually drawn.
 // Widths are predicted before the lines are set, and anything the prediction
 // misses (kerning across runs, doubled spaces) would push text out, or leave
@@ -422,6 +436,7 @@ function measureOverflow(line) {
   line._justified.rows.forEach(function(row) {
     var right = null;
     var spaces = 0;
+    var hang = 0;
     for (var i = row.els.length - 1; i >= 0; i--) {
       var item = row.els[i];
       var text = item.text ? item.el.textContent : '';
@@ -435,15 +450,46 @@ function measureOverflow(line) {
         } else {
           right = item.el.getBoundingClientRect().right;
         }
+        if (row.full) hang = overhangOf(item.el, item.text ? text : item.el.textContent);
       }
       if (item.spaced) spaces += (text.match(/[ \u00a0]/g) || []).length;
     }
-    var over = right === null ? 0 : (right - limit) / k;
-    if (over <= 0.5 && !(row.full && spaces && over < -0.5)) return;
+    var over = right === null ? 0 : (right - limit) / k - hang;
+    if (over <= 0.1 && !(row.full && spaces && over < -0.1)) return;
     var spacing = spaces ? row.spacing - over / spaces : -Infinity;
     fixes.push({ row: row, over: over, spacing: spacing, fits: spacing >= tightest });
   });
   return fixes;
+}
+
+// A formula or a small raised number makes a line taller here, not always in
+// Typst. `at` is where Typst has each line: how far each has to move.
+function rowShifts(line, at) {
+  var rows = line._justified ? line._justified.rows : [];
+  if (rows.length !== at.length) return null;
+  var k = line.offsetWidth ? line.getBoundingClientRect().width / line.offsetWidth : 1;
+  var first = null;
+  var shift = 0;
+  return rows.map(function(row, n) {
+    if (!first || first.region !== at[n].region) { first = null; shift = 0; }
+    var item = row.els.find(function(it) { return it.text && it.el.parentNode === line && it.el.textContent.trim(); });
+    if (!item) return shift;
+    var top = item.el.getClientRects()[0].top;
+    if (!first) first = { region: at[n].region, y: at[n].y, top: top };
+    shift = (at[n].y - first.y) * 96 / 72 - (top - first.top) / k;
+    return Math.abs(shift) > 8 ? 0 : shift;
+  });
+}
+
+function shiftRows(line, shifts) {
+  line._justified.rows.forEach(function(row, n) {
+    if (Math.abs(shifts[n]) < 0.05) return;
+    row.els.forEach(function(item) {
+      item.el.style.position = 'relative';
+      item.el.style.top = shifts[n].toFixed(2) + 'px';
+      line._justified.moved.push(item.el);
+    });
+  });
 }
 
 function tightenRows(line, fixes) {
@@ -633,6 +679,9 @@ export function layoutParagraphs(editor) {
     }
     if (job.fixes.length) tightenRows(job.line, job.fixes);
   });
+  var shown = set.filter(function(job) { return job.block._asShown; });
+  shown.forEach(function(job) { job.shifts = rowShifts(job.line, job.block._shownLines.at); });
+  shown.forEach(function(job) { if (job.shifts) shiftRows(job.line, job.shifts); });
 }
 
 // Fonts that arrive late change every measured width.

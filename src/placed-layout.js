@@ -560,7 +560,7 @@ export function fitOpenCode(editor) {
     fitted = editor._fittedCode = null;
   }
   if (!box || fitted) return;
-  var view = editor.workspaceEl.getBoundingClientRect();
+  var view = editor.visibleRect();
   var rect = box.getBoundingClientRect();
   if (rect.top > view.bottom || rect.bottom < view.top) return;
   editor._fittedCode = { host: host, box: box };

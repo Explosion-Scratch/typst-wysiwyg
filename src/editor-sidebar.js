@@ -324,9 +324,9 @@ TypstWYSIWYGEditor.prototype.getActivePageIndex = function() {
   var scroller = source ? this._sourceCm && this._sourceCm.view.scrollDOM : this.workspaceEl;
   var first = this._placed ? this._placed.first - 1 : 0;
   if (!scroller || scroller.scrollTop < 4) return first;
-  var box = scroller.getBoundingClientRect();
+  var box = source ? scroller.getBoundingClientRect() : this.visibleRect();
   var atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2;
-  var y = box.top + scroller.clientHeight * (atEnd ? 1 : 0.4);
+  var y = box.top + box.height * (atEnd ? 1 : 0.4);
   var page = first;
 
   if (source) {
@@ -2152,6 +2152,10 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'open-folder') {
+    if (TypstVFS.inBrowser) {
+      location.hash = '';
+      return;
+    }
     if (TypstVFS.localMode) {
       showToast('Workspace folder: ' + (TypstVFS.directoryName || 'current folder'));
       return;

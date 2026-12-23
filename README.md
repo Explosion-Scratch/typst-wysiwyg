@@ -51,6 +51,14 @@ The selected folder is fixed for the process. The File menu's “Open Folder” 
 
 With `--read-only` the server refuses every change to the folder. You can still edit: edits, new files, and renames are kept in this browser's local storage and are there again the next time you open the folder with `--read-only`. A **Read-only** button beside the file name says so, and discards the edits when you want the files as they are on disk. Local storage holds about 5 MB; when it is full, the status bar shows that saving failed.
 
+## Playground
+
+`just build-playground` (or `bun run build:playground`) writes `dist-playground/typst-playground.html`: the whole editor, with the compiler, fonts, and language server, in one file of about 37 MB. Open it from disk or put it on any static host; it needs no server. Only Typst Universe packages and their list are downloaded, when a project uses them.
+
+The home page shows your projects. Each can be renamed, duplicated, downloaded as a ZIP, or deleted. **Import** (or dropping files on the page) takes a ZIP of a project, loose `.typ` files, or a backup made by **Export all**, and always adds new projects without touching existing ones.
+
+Projects are kept in local storage, which holds about 5 MB for all of them together, images included. When it is full, page pictures and old versions are removed to make room for your files; if that is not enough, saving fails with a message. Clearing the browser's site data deletes the projects, so export what you want to keep. The binary's system fonts and spell check are not available in the playground.
+
 ## Theme
 
 The editor follows the system's light or dark appearance. To override it, use **View › Theme** and choose System, Light, or Dark. The dark theme also recolors the document on screen; images, printing, and exported files keep their original colors.

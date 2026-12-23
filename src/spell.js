@@ -1,4 +1,5 @@
 import { TypstWYSIWYGEditor } from './editor.js';
+import { attachGlass } from './glass.js';
 
 // Spell check with the Mac's own spell checker, reached through the local
 // server (/api/spell): the page is not a native text field, so the browser
@@ -248,6 +249,7 @@ SpellChecker.prototype.openMenu = function(hit, x, y) {
     e.preventDefault();
   });
   document.body.appendChild(menu);
+  attachGlass(menu);
   place();
   menu.querySelector('button').focus({ preventScroll: true });
 

@@ -46,6 +46,16 @@ class CachedPackageRegistry extends FetchPackageRegistry {
     var cached = this.packageBytes.get(key);
     if (cached) return cached;
 
+    if (TypstVFS.inBrowser) {
+      try {
+        var fetched = super.pullPackageData(spec);
+        if (fetched) this.packageBytes.set(key, fetched);
+        return fetched;
+      } catch (err) {
+        console.warn('Package fetch failed for @' + key + ':', err);
+        return undefined;
+      }
+    }
     if (spec && spec.namespace === 'preview' && TypstVFS.localMode && typeof XMLHttpRequest !== 'undefined') {
       try {
         var req = new XMLHttpRequest();

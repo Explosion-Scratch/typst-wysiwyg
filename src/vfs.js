@@ -39,6 +39,9 @@ var TypstVFS = {
   localMode: false,
   localApi: null,
   readOnly: false, // edits stay in this browser (see draft-api.js)
+  // The project is kept in this browser and there is no server: the playground
+  // (see playground/project-api.js). `localApi` is set before the editor loads.
+  inBrowser: false,
   rootPath: '',
   _localETags: {},
   _localBaseSources: {},
@@ -630,6 +633,7 @@ var TypstVFS = {
   },
 
   saveZipToNative: async function(name, bytes) {
+    if (this.inBrowser) return false;
     if (this.localMode && this.localApi) {
       var localZip = await this.localApi.writeFile(name, bytes);
       this.markLocalSynced(name, localZip.file);

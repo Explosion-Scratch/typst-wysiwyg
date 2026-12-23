@@ -174,7 +174,7 @@
 
 :root {
     /* Surfaces: paper and ink */
-    --bg-canvas: light-dark(#f6f7f9, #111214);
+    --bg-canvas: light-dark(#eceef2, #0f1012);
     --bg-page: light-dark(#ffffff, #1a1a1a);
     --bg-surface: light-dark(#ffffff, #212325);
     --bg-sidebar: light-dark(#fbfbfc, #17181a);
@@ -211,9 +211,10 @@
     --success: light-dark(#3d7a58, #74b991);
 
     /* Shape & depth */
-    --radius-sm: 6px;
-    --radius: 8px;
-    --radius-lg: 12px;
+    --radius-sm: 8px;
+    --radius: 10px;
+    --radius-lg: 14px;
+    --radius-panel: 20px;
     --shadow-pop:
         0 0 0 1px light-dark(rgba(15, 23, 42, 0.07), rgba(255, 255, 255, 0.1)),
         0 2px 4px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.15)),
@@ -269,6 +270,114 @@
     box-sizing: border-box;
 }
 
+/* ---------- Glass ----------
+   The document lies at the bottom; bars, panels and menus are sheets of
+   frosted glass over it. The frost is a blur and a tint; --refract is an SVG
+   filter that bends the backdrop at the rim, set per pane by src/glass.js.
+   An element with a backdrop-filter hides the page from the backdrop-filters
+   inside it and becomes the containing block of fixed descendants, so panes
+   that hold menus carry their glass on a pseudo-element. */
+@property --refract {
+    syntax: "*";
+    inherits: false;
+}
+
+:root {
+    --frost: 14px;
+    --glass-bar: light-dark(rgba(247, 248, 250, 0.66), rgba(27, 29, 32, 0.62));
+    --glass-panel: light-dark(rgba(250, 251, 252, 0.62), rgba(33, 35, 39, 0.58));
+    --glass-menu: light-dark(rgba(252, 252, 253, 0.76), rgba(41, 43, 48, 0.72));
+    --glass-dark: light-dark(rgba(28, 28, 30, 0.74), rgba(62, 66, 73, 0.74));
+    /* Controls lying on a pane */
+    --glass-control: light-dark(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.075));
+    --glass-thumb: light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.16));
+    /* Light caught by the rim, from above */
+    --glass-rim:
+        inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.13)),
+        inset 0 0 0 0.5px light-dark(rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.09));
+    --shadow-control: 0 0 0 0.5px light-dark(rgba(15, 23, 42, 0.09), rgba(0, 0, 0, 0.35)), 0 1px 3px light-dark(rgba(15, 23, 42, 0.07), rgba(0, 0, 0, 0.2));
+}
+
+@media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
+    :root {
+        --glass-bar: var(--bg-canvas);
+        --glass-panel: var(--bg-sidebar);
+        --glass-menu: var(--bg-surface);
+        --glass-dark: light-dark(#1c1c1e, #3e4249);
+        --glass-control: var(--bg-surface);
+        --glass-thumb: var(--bg-surface);
+    }
+}
+
+.app-chrome::before,
+.status-footer::before,
+.history-chrome::before,
+.formatbar::before,
+.left-sidebar::before,
+.dropdown-menu:not(.menu-doc-files)::after,
+.dropdown-submenu::after,
+.table-context-menu::after,
+.ctx-submenu::after {
+    --refract: inherit;
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    -webkit-backdrop-filter: blur(var(--frost)) saturate(1.7);
+    backdrop-filter: blur(var(--frost)) var(--refract,) saturate(1.7);
+}
+
+.ruler-corner,
+.ruler-h,
+.ruler-v,
+.sidebar-tabs,
+.thumbs-sticky-export,
+.debug-drawer,
+.menu-doc-files,
+.side-popover,
+.lsp-popup,
+.err-hover-tooltip,
+.lsp-hover-tooltip,
+.modal-card,
+.palette,
+.fab-outline,
+.ui-tooltip,
+.status-toast {
+    -webkit-backdrop-filter: blur(var(--frost)) saturate(1.7);
+    backdrop-filter: blur(var(--frost)) var(--refract,) saturate(1.7);
+}
+
+.app-chrome::before,
+.status-footer::before,
+.history-chrome::before { background: var(--glass-bar); }
+
+.formatbar::before {
+    background: var(--glass-control);
+    box-shadow: var(--glass-rim), var(--shadow-control);
+}
+
+.left-sidebar::before {
+    --frost: 20px;
+    background: var(--glass-panel);
+    box-shadow: var(--glass-rim);
+}
+
+.dropdown-menu:not(.menu-doc-files)::after,
+.dropdown-submenu::after,
+.table-context-menu::after,
+.ctx-submenu::after {
+    --frost: 18px;
+    background: var(--glass-menu);
+    box-shadow: var(--glass-rim);
+}
+
+.ruler-corner,
+.ruler-h,
+.ruler-v { --frost: 7px; }
+
+
 /* ==========================================================================
    App chrome
    Ink on paper with a deep Typst teal used sparingly for state (selection,
@@ -318,13 +427,13 @@ select {
    Toolbar:    one rounded row of tools; [mode ▾] [hide menus ^] at the end */
 
 .app-chrome {
-    flex-shrink: 0;
-    position: relative;
+    position: absolute;
+    inset: 0 0 auto;
     z-index: 40;
     display: flex;
     flex-direction: column;
-    padding: 0 10px 6px;
-    background: var(--bg-canvas);
+    padding: 0 10px 8px;
+    box-shadow: 0 1px 0 var(--border-subtle);
     user-select: none;
 }
 
@@ -492,7 +601,7 @@ button.doc-filename {
 .doc-file-chevron.menu-open { background: var(--bg-active); color: var(--text-main); }
 /* A named document's file name carries its own caret. */
 .doc-name-row.has-title .doc-file-chevron { display: none; }
-.menu-doc-files { min-width: 200px; max-width: min(320px, 90vw); max-height: 50vh; overflow: hidden auto; }
+.menu-doc-files { min-width: 200px; max-width: min(320px, 90vw); max-height: 50vh; overflow: hidden auto; background: var(--glass-menu); }
 /* The hover bridge sticks out past the edges, which a scrolling menu would
    count as overflow. This menu only opens on click. */
 .menu-doc-files::before { display: none; }
@@ -526,9 +635,9 @@ button.doc-filename {
 
 .menubar-btn {
     height: 24px;
-    padding: 0 7px;
+    padding: 0 8px;
     border: 0;
-    border-radius: 4px;
+    border-radius: 999px;
     background: transparent;
     color: var(--text-soft);
     font-size: 13.5px;
@@ -586,10 +695,11 @@ button.doc-filename {
     align-items: center;
     gap: 2px;
     min-width: 0;
+    position: relative;
+    isolation: isolate;
     height: 40px;
     padding: 0 6px;
     border-radius: 999px;
-    background: var(--bg-pill);
 }
 
 .formatbar-scroll {
@@ -773,7 +883,7 @@ button.doc-filename {
     min-width: 28px;
     padding: 0 6px;
     border: 0;
-    border-radius: 4px;
+    border-radius: 999px;
     background: transparent;
     color: var(--text-main);
     font-size: 13px;
@@ -820,7 +930,7 @@ button.doc-filename {
     gap: 5px;
     height: 30px;
     padding: 0 9px 0 11px;
-    border-radius: 7px;
+    border-radius: 999px;
     font-size: 13px;
     font-weight: 500;
     cursor: pointer;
@@ -829,14 +939,14 @@ button.doc-filename {
 }
 
 .btn-quiet {
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    background: var(--glass-control);
     color: var(--text-main);
 }
 
 .btn-quiet:hover,
 .btn-quiet.menu-open {
-    background: var(--bg-sidebar);
+    background: var(--glass-thumb);
     border-color: light-dark(rgba(31, 41, 55, 0.22), rgba(255, 255, 255, 0.253));
 }
 
@@ -854,9 +964,9 @@ button.doc-filename {
     gap: 6px;
     height: 28px;
     padding: 0 10px;
-    border: 1px solid var(--border-strong);
-    border-radius: var(--radius-sm);
-    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    border-radius: 999px;
+    background: var(--glass-control);
     color: var(--text-main);
     font-size: 12.5px;
     font-weight: 500;
@@ -866,7 +976,7 @@ button.doc-filename {
 }
 
 .side-btn:hover {
-    background: var(--bg-sidebar);
+    background: var(--glass-thumb);
     border-color: light-dark(rgba(31, 41, 55, 0.22), rgba(255, 255, 255, 0.253));
 }
 
@@ -900,7 +1010,7 @@ button.doc-filename {
     flex-shrink: 0;
     padding: 0;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: 999px;
     background: transparent;
     color: var(--text-muted);
     cursor: pointer;
@@ -976,9 +1086,9 @@ button.doc-filename {
 
 .tb-select {
     height: 28px;
-    padding: 0 22px 0 8px;
+    padding: 0 22px 0 10px;
     border: 0;
-    border-radius: 4px;
+    border-radius: 999px;
     background-color: transparent;
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256' fill='%239d9a92'%3E%3Cpath d='M213.66,101.66l-80,80a8,8,0,0,1-11.32,0l-80-80A8,8,0,0,1,53.66,90.34L128,164.69l74.34-74.35a8,8,0,0,1,11.32,11.32Z'/%3E%3C/svg%3E");
     background-repeat: no-repeat;
@@ -1059,9 +1169,8 @@ button.doc-filename {
     width: max-content;
     min-width: 200px;
     max-width: calc(100vw - 16px);
-    padding: 4px;
-    border-radius: 9px;
-    background: var(--bg-surface);
+    padding: 5px;
+    border-radius: 14px;
     box-shadow: var(--shadow-pop);
     display: none;
     flex-direction: column;
@@ -1127,29 +1236,23 @@ button.doc-filename {
     display: flex;
 }
 
-/* Entry only: menus close instantly so they never linger over work. */
+/* Entry only: menus close instantly so they never linger over work. They do
+   not fade, as an element that is not opaque has no backdrop to frost. */
 @media (prefers-reduced-motion: no-preference) {
     .dropdown-menu,
     .dropdown-submenu,
     .table-context-menu,
     .ctx-submenu {
-        transition: opacity 70ms ease, transform 90ms var(--ease-spring);
+        transition: transform 90ms var(--ease-spring);
     }
 
     @starting-style {
         .dropdown-menu.open,
         .table-context-menu.open {
-            opacity: 0;
             transform: translateY(-3px);
         }
         .dropdown-menu.drop-up.open {
-            opacity: 0;
             transform: translateY(3px);
-        }
-        .menu-item.has-submenu:hover > .dropdown-submenu,
-        .menu-item.has-submenu.submenu-open > .dropdown-submenu,
-        .ctx-item:hover > .ctx-submenu {
-            opacity: 0;
         }
     }
 }
@@ -1161,9 +1264,9 @@ button.doc-filename {
     gap: 9px;
     width: 100%;
     min-height: 28px;
-    padding: 0 8px;
+    padding: 0 9px;
     border: 0;
-    border-radius: 5px;
+    border-radius: 9px;
     background: transparent;
     color: var(--text-main);
     font-size: 13px;
@@ -1285,16 +1388,19 @@ button.doc-filename {
 .palette-backdrop {
     align-items: flex-start;
     padding-top: 14vh;
-    background: light-dark(rgba(15, 23, 42, 0.16), rgba(0, 0, 0, 0.55));
+}
+
+.palette-backdrop.open {
+    background: light-dark(rgba(15, 23, 42, 0.1), rgba(0, 0, 0, 0.4));
 }
 
 .palette {
     width: 520px;
     max-width: 100%;
     overflow: hidden;
-    border-radius: 12px;
-    background: var(--bg-surface);
-    box-shadow: var(--shadow-modal);
+    border-radius: 20px;
+    background: var(--glass-menu);
+    box-shadow: var(--glass-rim), var(--shadow-modal);
     opacity: 0;
     transform: translateY(-4px);
     transition: opacity 80ms ease, transform 110ms var(--ease-spring);
@@ -1343,7 +1449,7 @@ button.doc-filename {
 .palette-list {
     max-height: min(360px, 50vh);
     overflow-y: auto;
-    padding: 4px;
+    padding: 6px;
 }
 
 .palette-item {
@@ -1352,7 +1458,7 @@ button.doc-filename {
     gap: 10px;
     min-height: 32px;
     padding: 0 10px;
-    border-radius: 6px;
+    border-radius: 12px;
     font-size: 13px;
     cursor: pointer;
 }
@@ -1447,9 +1553,9 @@ body.file-viewer-open :is(
     align-items: center;
     gap: 6px;
     max-width: 260px;
-    padding: 4px 7px;
-    border-radius: 5px;
-    background: light-dark(rgba(28, 27, 25, 0.94), rgba(58, 62, 68, 0.98));
+    padding: 4px 9px;
+    border-radius: 9px;
+    background: var(--glass-dark);
     color: #fff;
     font-size: 12px;
     font-weight: 500;
@@ -1472,26 +1578,31 @@ body.file-viewer-open :is(
 
 /* ---------- Layout & sidebar ---------- */
 
+/* Fills the window, underneath the header and the status bar. How much of it
+   those and the panels cover comes from src/view-insets.js. */
 .main-area {
-    display: flex;
-    width: 100%;
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    position: relative;
+    --chrome-h: 0px;
+    --footer-h: 0px;
+    --side-w: 0px;
+    --drawer-w: 0px;
+    position: absolute;
+    inset: 0;
     overflow: hidden;
 }
 
 .left-sidebar {
+    position: absolute;
+    top: calc(var(--chrome-h) + 8px);
+    bottom: calc(var(--footer-h) + 8px);
+    left: 8px;
     width: clamp(180px, var(--sidebar-width, clamp(232px, 22vw, 272px)), min(480px, 65vw));
-    height: 100%;
     display: none;
     flex-direction: column;
-    flex-shrink: 0;
     min-width: 0;
     z-index: 30;
-    background: var(--bg-sidebar);
-    border-right: 1px solid var(--border-subtle);
+    border-radius: var(--radius-panel);
+    box-shadow: var(--shadow-pop);
+    overflow: clip;
     user-select: none;
     container-type: inline-size;
     container-name: sidebar;
@@ -1503,23 +1614,22 @@ body.file-viewer-open :is(
 
 @media (prefers-reduced-motion: no-preference) {
     .left-sidebar.open {
-        transition: opacity 100ms ease, transform 120ms var(--ease-spring);
+        transition: transform 120ms var(--ease-spring);
     }
     @starting-style {
         .left-sidebar.open {
-            opacity: 0;
             transform: translateX(-6px);
         }
     }
 }
 
 .sidebar-resizer {
-    width: 5px;
-    margin-left: -2px;
-    margin-right: -3px;
-    flex-shrink: 0;
+    position: absolute;
+    top: calc(var(--chrome-h) + 8px);
+    bottom: calc(var(--footer-h) + 8px);
+    left: calc(var(--side-w) - 8px);
+    width: 8px;
     cursor: col-resize;
-    position: relative;
     z-index: 35;
     background: transparent;
     touch-action: none;
@@ -1527,8 +1637,7 @@ body.file-viewer-open :is(
 
 /* A closed sidebar leaves a strip at the window edge to click or drag open. */
 .left-sidebar:not(.open) + .sidebar-resizer {
-    width: 8px;
-    margin: 0 -8px 0 0;
+    left: 0;
     cursor: e-resize;
 }
 
@@ -1540,7 +1649,6 @@ body.file-viewer-open :is(
    down to nothing; its content keeps a readable width and is cut off. */
 .left-sidebar.open.resizing {
     width: var(--sidebar-width);
-    overflow: clip;
     transition: none;
 }
 
@@ -1561,9 +1669,10 @@ body.sidebar-resizing {
 .sidebar-resizer::after {
     content: "";
     position: absolute;
-    inset-block: 0;
-    left: 2px;
+    inset-block: 14px;
+    left: 3px;
     width: 2px;
+    border-radius: 1px;
     background: transparent;
     transition: background-color 120ms ease;
 }
@@ -1585,20 +1694,25 @@ body.sidebar-resizing {
     display: grid;
     grid-template-columns: repeat(5, minmax(0, 1fr));
     gap: 2px;
-    padding: 8px 8px 6px;
+    margin: 8px 8px 4px;
+    padding: 3px;
     flex-shrink: 0;
+    border-radius: 999px;
+    background: var(--glass-control);
+    box-shadow: var(--glass-rim), var(--shadow-control);
 }
 
 .sidebar-tab-indicator {
     position: absolute;
-    top: 8px;
-    bottom: 6px;
+    top: 3px;
+    bottom: 3px;
     inset-inline-start: 0;
     z-index: 0;
     width: var(--sidebar-indicator-width, 0px);
     transform: translate3d(var(--sidebar-indicator-x, 0px), 0, 0);
-    border-radius: 8px;
-    background: var(--bg-active);
+    border-radius: 999px;
+    background: var(--glass-thumb);
+    box-shadow: var(--glass-rim), var(--shadow-control);
     opacity: 0;
     pointer-events: none;
     transition: opacity 120ms linear;
@@ -1620,7 +1734,7 @@ body.sidebar-resizing {
     position: relative;
     z-index: 1;
     min-width: 0;
-    min-height: 34px;
+    min-height: 30px;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -1628,9 +1742,9 @@ body.sidebar-resizing {
     gap: 3px;
     padding: 0;
     border: 0;
-    border-radius: 8px;
+    border-radius: 999px;
     background: transparent;
-    color: var(--text-faint);
+    color: var(--text-muted);
     font-size: 11px;
     font-weight: 500;
     cursor: pointer;
@@ -1653,7 +1767,7 @@ body.sidebar-resizing {
 
 .sidebar-tab:hover,
 .sidebar-tab.is-indicated {
-    color: var(--text-muted);
+    color: var(--text-soft);
 }
 
 .sidebar-tab[aria-selected="true"] {
@@ -1669,7 +1783,7 @@ body.sidebar-resizing {
 .tab-count-badge {
     display: none;
     position: absolute;
-    top: 3px;
+    top: 0;
     left: calc(50% + 4px);
     min-width: 16px;
     height: 16px;
@@ -1681,7 +1795,7 @@ body.sidebar-resizing {
     font-weight: 700;
     line-height: 16px;
     text-align: center;
-    box-shadow: 0 0 0 2px var(--bg-sidebar);
+    box-shadow: 0 0 0 1.5px var(--glass-thumb);
     pointer-events: none;
 }
 
@@ -1816,7 +1930,7 @@ body.sidebar-resizing {
     gap: 6px;
     margin: -6px -10px 4px;
     padding: 8px 10px;
-    background: var(--bg-sidebar);
+    background: var(--glass-panel);
     border-bottom: 1px solid var(--border-subtle);
     font-size: 12px;
     font-weight: 500;
@@ -1856,9 +1970,9 @@ body.sidebar-resizing {
     gap: 7px;
     width: 100%;
     min-height: 28px;
-    padding: 4px 8px;
+    padding: 4px 12px;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: 999px;
     background: transparent;
     color: var(--text-muted);
     font-size: 13px;
@@ -1890,11 +2004,11 @@ body.sidebar-resizing {
     margin-top: 6px;
 }
 
-.outline-lvl-2 { padding-left: 22px; }
-.outline-lvl-3 { padding-left: 36px; font-size: 12.5px; }
+.outline-lvl-2 { padding-left: 27px; }
+.outline-lvl-3 { padding-left: 41px; font-size: 12.5px; }
 
 .outline-kind {
-    padding-left: 22px;
+    padding-left: 27px;
     font-size: 12.5px;
 }
 
@@ -1905,12 +2019,12 @@ body.sidebar-resizing {
     position: absolute;
     top: 0;
     bottom: 0;
-    left: 13px;
+    left: 17px;
     width: 1px;
     background: var(--border-strong);
 }
 
-.outline-lvl-3::before { left: 27px; }
+.outline-lvl-3::before { left: 31px; }
 
 .outline-kind-icon {
     width: 14px;
@@ -1919,13 +2033,14 @@ body.sidebar-resizing {
 }
 
 .outline-item.active {
-    background: var(--accent-soft);
+    background: var(--glass-thumb);
+    box-shadow: var(--glass-rim), var(--shadow-control);
     color: var(--accent-text);
 }
 
+/* The guide would cut through the pill. */
 .outline-item.active::before {
-    background: var(--accent);
-    width: 2px;
+    background: transparent;
 }
 
 .outline-item.active .outline-kind-icon {
@@ -1958,8 +2073,8 @@ body.sidebar-resizing {
     width: 100%;
     padding: 10px 12px;
     border: 1px solid var(--border-subtle);
-    border-radius: 10px;
-    background: var(--bg-surface);
+    border-radius: 14px;
+    background: var(--glass-control);
     color: var(--text-main);
     font: inherit;
     text-align: left;
@@ -2082,8 +2197,9 @@ body.sidebar-resizing {
     z-index: 0;
     height: var(--file-indicator-h, 0px);
     transform: translate3d(0, var(--file-indicator-y, 0px), 0);
-    border-radius: var(--radius-sm);
-    background: var(--bg-active);
+    border-radius: 999px;
+    background: var(--glass-thumb);
+    box-shadow: var(--glass-rim), var(--shadow-control);
     opacity: 0;
     pointer-events: none;
     transition: opacity 120ms ease;
@@ -2111,8 +2227,8 @@ body.sidebar-resizing {
     gap: 4px;
     width: 100%;
     min-height: 28px;
-    padding: 0 3px 0 calc(8px + var(--tree-depth, 0) * 14px);
-    border-radius: var(--radius-sm);
+    padding: 0 3px 0 calc(10px + var(--tree-depth, 0) * 14px);
+    border-radius: 999px;
     color: var(--text-main);
     font-size: 13px;
     cursor: pointer;
@@ -2160,7 +2276,7 @@ body.sidebar-resizing {
     gap: 7px;
     min-height: 26px;
     margin-top: 4px;
-    padding-left: calc(8px + var(--tree-depth, 0) * 14px);
+    padding-left: calc(10px + var(--tree-depth, 0) * 14px);
     color: var(--text-muted);
     font-size: 12px;
     font-weight: 600;
@@ -2197,10 +2313,10 @@ body.sidebar-resizing {
     min-width: 168px;
     max-width: calc(100vw - 16px);
     border: 0;
-    border-radius: 10px;
-    background: var(--bg-surface);
+    border-radius: 14px;
+    background: var(--glass-menu);
     color: var(--text-main);
-    box-shadow: var(--shadow-pop);
+    box-shadow: var(--glass-rim), var(--shadow-pop);
     position-area: block-end span-inline-end;
     position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline;
     inset: auto;
@@ -2445,7 +2561,7 @@ body.sidebar-resizing {
 }
 
 .workspace.source-mode {
-    padding: 16px;
+    padding: 0 calc(var(--view-right) + 16px) 0 calc(var(--view-left) + 16px);
     overflow: hidden;
     display: flex;
     justify-content: center;
@@ -2460,7 +2576,6 @@ body.sidebar-resizing {
     height: 100%;
     margin: 0 auto;
     overflow: hidden;
-    border-radius: 10px;
     background: var(--bg-page);
     box-shadow: 0 0 0 1px light-dark(rgba(15, 15, 15, 0.06), rgba(255, 255, 255, 0.1)), 0 2px 10px light-dark(rgba(15, 15, 15, 0.05), rgba(0, 0, 0, 0.15));
 }
@@ -2475,10 +2590,15 @@ body.sidebar-resizing {
     width: 100%;
 }
 
+.source-mode-container .cm-panels-top { margin-top: var(--view-top); }
+.source-mode-container .cm-panels-bottom { margin-bottom: var(--view-bottom); }
+
 /* ---------- Status bar ---------- */
 
 .status-footer {
-    flex-shrink: 0;
+    position: absolute;
+    inset: auto 0 0;
+    z-index: 38;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -2486,7 +2606,6 @@ body.sidebar-resizing {
     min-height: 28px;
     padding: 0 6px 0 14px;
     border-top: 1px solid var(--border-subtle);
-    background: var(--bg-surface);
     color: var(--text-muted);
     font-size: 12px;
     user-select: none;
@@ -2585,7 +2704,7 @@ body.sidebar-resizing {
     min-width: 22px;
     padding: 0 4px;
     border: 0;
-    border-radius: 4px;
+    border-radius: 999px;
     background: transparent;
     color: var(--text-muted);
     font-size: 12px;
@@ -2664,8 +2783,8 @@ body.scrubbing * {
 .table-context-menu,
 .ctx-submenu {
     padding: 5px;
-    border-radius: 10px;
-    background: var(--bg-surface);
+    border-radius: 14px;
+    isolation: isolate;
     box-shadow: var(--shadow-pop);
     display: none;
     flex-direction: column;
@@ -2763,9 +2882,9 @@ button.ctx-item:focus-visible {
     max-height: 300px;
     overflow: hidden;
     padding: 5px;
-    border-radius: 10px;
-    background: var(--bg-surface);
-    box-shadow: var(--shadow-pop);
+    border-radius: 14px;
+    background: var(--glass-menu);
+    box-shadow: var(--glass-rim), var(--shadow-pop);
     display: none;
     flex-direction: column;
     z-index: 130;
@@ -2868,9 +2987,9 @@ button.ctx-item:focus-visible {
 .lsp-hover-tooltip {
     position: fixed;
     display: none;
-    border-radius: 10px;
-    background: var(--bg-surface);
-    box-shadow: var(--shadow-pop);
+    border-radius: 14px;
+    background: var(--glass-menu);
+    box-shadow: var(--glass-rim), var(--shadow-pop);
     font-family: var(--font-sans);
     color: var(--text-main);
 }
@@ -2920,23 +3039,23 @@ button.ctx-item:focus-visible {
     align-items: center;
     justify-content: center;
     padding: 16px;
-    background: light-dark(rgba(15, 23, 42, 0.24), rgba(0, 0, 0, 0.55));
-    opacity: 0;
-    transition: opacity 90ms ease, display 100ms allow-discrete;
+    /* The colour fades, not the element, whose card would lose its frost. */
+    background: transparent;
+    transition: background-color 90ms ease, display 100ms allow-discrete;
 }
 
 .modal-backdrop.open {
     display: flex;
-    opacity: 1;
+    background: light-dark(rgba(15, 23, 42, 0.18), rgba(0, 0, 0, 0.45));
 }
 
 .modal-card {
     width: 380px;
     max-width: 100%;
     padding: 18px 18px 14px;
-    border-radius: 12px;
-    background: var(--bg-surface);
-    box-shadow: var(--shadow-modal);
+    border-radius: 20px;
+    background: var(--glass-menu);
+    box-shadow: var(--glass-rim), var(--shadow-modal);
     opacity: 0;
     transform: translateY(4px) scale(0.98);
     transition: opacity 90ms ease, transform 120ms var(--ease-spring);
@@ -2948,7 +3067,7 @@ button.ctx-item:focus-visible {
 }
 
 @starting-style {
-    .modal-backdrop.open { opacity: 0; }
+    .modal-backdrop.open { background: transparent; }
     .modal-backdrop.open .modal-card {
         opacity: 0;
         transform: translateY(4px) scale(0.98);
@@ -3054,9 +3173,9 @@ button.ctx-item:focus-visible {
     bottom: 40px;
     z-index: 250;
     max-width: min(520px, calc(100vw - 32px));
-    padding: 7px 12px;
-    border-radius: 7px;
-    background: light-dark(rgba(28, 27, 25, 0.95), rgba(58, 62, 68, 0.98));
+    padding: 7px 14px;
+    border-radius: 18px;
+    background: var(--glass-dark);
     color: #fff;
     font-size: 12.5px;
     box-shadow: 0 4px 16px light-dark(rgba(15, 23, 42, 0.18), rgba(0, 0, 0, 0.54));
@@ -3106,14 +3225,16 @@ button.ctx-item:focus-visible {
         width: clamp(220px, 34vw, 300px);
     }
     .workspace.sidebar-open {
-        padding: 16px 10px 80px 10px;
+        --pad-t: 16px;
+        --pad-x: 10px;
+        --pad-b: 80px;
     }
 }
 
 /* Phones and small tablets: the sidebar becomes a drawer over the page and
    a floating button opens the outline. */
 @media (max-width: 768px) {
-    .app-chrome { padding: 0 6px 6px; }
+    .app-chrome { padding: 0 6px 8px; }
     .doc-filename { font-size: 15px; }
     .btn-export { padding: 0 12px; }
     .btn-export span { display: none; }
@@ -3121,8 +3242,6 @@ button.ctx-item:focus-visible {
     #footerCompileInfo,
     #footerLspInfo { display: none; }
     .left-sidebar.open {
-        position: absolute;
-        inset: 0 auto 0 0;
         width: min(86vw, 320px);
         box-shadow: var(--shadow-modal);
         animation: drawerIn var(--dur) var(--ease-spring);
@@ -3133,10 +3252,12 @@ button.ctx-item:focus-visible {
     }
     .workspace,
     .workspace.sidebar-open {
-        padding: 12px 8px 88px 8px;
+        --pad-t: 12px;
+        --pad-x: 8px;
+        --pad-b: 88px;
     }
     .workspace.source-mode {
-        padding: 8px;
+        padding-inline: calc(var(--view-left) + 8px) calc(var(--view-right) + 8px);
     }
     .fab-outline {
         display: inline-flex;
@@ -3144,7 +3265,7 @@ button.ctx-item:focus-visible {
 }
 
 @keyframes drawerIn {
-    from { transform: translateX(-12px); opacity: 0; }
+    from { transform: translateX(-12px); }
 }
 
 @media (max-width: 560px) {
@@ -3164,10 +3285,10 @@ button.ctx-item:focus-visible {
     width: 48px;
     height: 48px;
     border: 0;
-    border-radius: 16px;
-    background: var(--bg-surface);
+    border-radius: 999px;
+    background: var(--glass-menu);
     color: var(--text-main);
-    box-shadow: var(--shadow-pop);
+    box-shadow: var(--glass-rim), var(--shadow-pop);
     cursor: pointer;
 }
 
@@ -3186,21 +3307,32 @@ body.file-viewer-open .fab-outline {
 
 /* Workspace & Responsive Page Scaling Stage */
 .workspace {
-    flex: 1;
-    min-width: 0;
+    --pad-t: 24px;
+    --pad-x: 16px;
+    --pad-b: 96px;
+    width: 100%;
     height: 100%;
     overflow: auto;
     scrollbar-gutter: stable;
-    padding: 24px 16px 96px 16px;
+    padding:
+        calc(var(--view-top) + var(--pad-t))
+        calc(var(--view-right) + var(--pad-x))
+        calc(var(--view-bottom) + var(--pad-b))
+        calc(var(--view-left) + var(--pad-x));
+    /* What the bars cover; scripts read it as well (coveredBy). */
+    scroll-padding: var(--view-top) var(--view-right) var(--view-bottom) var(--view-left);
     display: block;
     cursor: text;
 }
 
 .workspace.sidebar-open {
-    padding: 20px 12px 96px 12px;
+    --pad-t: 20px;
+    --pad-x: 12px;
 }
 
 .page-scale-stage {
+    /* Nothing on the page may rise above the glass. */
+    isolation: isolate;
     position: relative;
     margin: 0 auto;
     display: block;
@@ -4736,14 +4868,19 @@ button.typ-include-result:focus-visible {
 
 /* ---------- Developer tools drawer ---------- */
 .debug-drawer {
+    --frost: 20px;
+    position: absolute;
+    top: calc(var(--chrome-h) + 8px);
+    right: 8px;
+    bottom: calc(var(--footer-h) + 8px);
     width: 380px;
-    height: 100%;
     display: none;
     flex-direction: column;
-    flex-shrink: 0;
     z-index: 25;
-    background: var(--bg-sidebar);
-    border-left: 1px solid var(--border-subtle);
+    overflow: clip;
+    border-radius: var(--radius-panel);
+    background: var(--glass-panel);
+    box-shadow: var(--glass-rim), var(--shadow-pop);
     color: var(--text-main);
     font-size: 12px;
 }
@@ -5185,8 +5322,8 @@ button.typ-include-result:focus-visible {
 /* Workspace file viewer (text / bib / images / PDF), shown in place of the
    document editor. */
 .file-viewer {
-    flex: 1;
-    min-width: 0;
+    position: absolute;
+    inset: var(--chrome-h) var(--drawer-w) var(--footer-h) var(--side-w);
     display: flex;
     flex-direction: column;
     background: var(--bg-surface);
@@ -5250,10 +5387,10 @@ body.file-viewer-open .workspace-wrap {
 .file-viewer-tool,
 .file-viewer-close {
     height: 28px;
-    border: 1px solid var(--border-strong);
-    background: var(--bg-surface);
+    border: 1px solid var(--border-subtle);
+    background: var(--glass-control);
     color: var(--text-main);
-    border-radius: var(--radius-sm);
+    border-radius: 999px;
     padding: 0 10px;
     font-size: 12.5px;
     font-weight: 500;
@@ -5320,22 +5457,17 @@ body.file-viewer-open .workspace-wrap {
 }
 
 /* ---------- Rulers ----------
-   Outside the scroller: a 20px top ruler and left ruler around the
-   workspace. Tracks follow the page; --in is one inch at the current zoom. */
+   Frosted 20px strips over the scroller, below the header and beside the
+   sidebar. Tracks follow the page; --in is one inch at the current zoom. */
 
 .workspace-wrap {
-    flex: 1;
-    min-width: 0;
-    min-height: 0;
-    display: grid;
-    grid-template-columns: 0 minmax(0, 1fr);
-    grid-template-rows: 0 minmax(0, 1fr);
-}
-
-.workspace-wrap > .workspace {
-    grid-column: 2;
-    grid-row: 2;
-    min-height: 0;
+    --ruler: 0px;
+    --view-top: calc(var(--chrome-h) + var(--ruler));
+    --view-right: var(--drawer-w);
+    --view-bottom: var(--footer-h);
+    --view-left: calc(var(--side-w) + var(--ruler));
+    position: absolute;
+    inset: 0;
 }
 
 .ruler-corner,
@@ -5345,8 +5477,7 @@ body.file-viewer-open .workspace-wrap {
 }
 
 body.rulers-active .workspace-wrap {
-    grid-template-columns: 20px minmax(0, 1fr);
-    grid-template-rows: 20px minmax(0, 1fr);
+    --ruler: 20px;
 }
 
 body.rulers-active .ruler-corner,
@@ -5355,17 +5486,25 @@ body.rulers-active .ruler-v {
     display: block;
 }
 
+.ruler-corner,
+.ruler-h,
+.ruler-v {
+    position: absolute;
+    /* Above .view-picture */
+    z-index: 4;
+    background: var(--glass-bar);
+}
+
 .ruler-corner {
-    grid-column: 1;
-    grid-row: 1;
-    background: var(--bg-canvas);
+    top: var(--chrome-h);
+    left: var(--side-w);
+    width: 20px;
+    height: 20px;
 }
 
 .ruler-h,
 .ruler-v {
-    position: relative;
     overflow: clip;
-    background: var(--bg-canvas);
     color: var(--text-muted);
     font-size: 9.5px;
     font-variant-numeric: tabular-nums;
@@ -5373,14 +5512,18 @@ body.rulers-active .ruler-v {
 }
 
 .ruler-h {
-    grid-column: 2;
-    grid-row: 1;
+    top: var(--chrome-h);
+    left: var(--view-left);
+    right: var(--view-right);
+    height: 20px;
     box-shadow: inset 0 -1px 0 var(--border-subtle);
 }
 
 .ruler-v {
-    grid-column: 1;
-    grid-row: 2;
+    top: var(--view-top);
+    bottom: var(--view-bottom);
+    left: var(--side-w);
+    width: 20px;
     box-shadow: inset -1px 0 0 var(--border-subtle);
 }
 
@@ -5436,7 +5579,7 @@ body.rulers-active .ruler-v {
         repeating-linear-gradient(to right, var(--tick) 0 1px, transparent 1px var(--in)) 0 100% / 100% 7px no-repeat,
         repeating-linear-gradient(to right, var(--tick) 0 1px, transparent 1px calc(var(--in) / 2)) 0 100% / 100% 4px no-repeat,
         repeating-linear-gradient(to right, var(--tick) 0 1px, transparent 1px calc(var(--in) / 8)) 0 100% / 100% 2px no-repeat,
-        var(--bg-page);
+        var(--glass-control);
 }
 
 .ruler-v .ruler-track {
@@ -5461,7 +5604,7 @@ body.rulers-active .ruler-v {
         repeating-linear-gradient(to bottom, var(--tick) 0 1px, transparent 1px var(--in)) 100% 0 / 7px 100% no-repeat,
         repeating-linear-gradient(to bottom, var(--tick) 0 1px, transparent 1px calc(var(--in) / 2)) 100% 0 / 4px 100% no-repeat,
         repeating-linear-gradient(to bottom, var(--tick) 0 1px, transparent 1px calc(var(--in) / 8)) 100% 0 / 2px 100% no-repeat,
-        var(--bg-page);
+        var(--glass-control);
 }
 
 .ruler-num {
@@ -5587,7 +5730,8 @@ body.ruler-dragging-y * {
 }
 
 .workspace-wrap.is-laying-out > .workspace:not(.source-mode) + .layout-loading {
-    grid-area: 2 / 2;
+    position: absolute;
+    inset: var(--view-top) var(--view-right) var(--view-bottom) var(--view-left);
     z-index: 5;
     display: flex;
     align-items: center;
@@ -5699,9 +5843,19 @@ body.ruler-dragging-y * {
     min-height: 0;
 }
 
-.history-head {
+/* The version scrolls underneath. */
+.history-chrome {
     position: relative;
     z-index: 3;
+    flex-shrink: 0;
+    height: 98px;
+    box-shadow: 0 1px 0 var(--border-subtle);
+}
+
+.history-head {
+    position: relative;
+    z-index: 1;
+    height: 50px;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -5742,10 +5896,11 @@ body.ruler-dragging-y * {
     align-items: center;
     gap: 4px;
     height: 40px;
-    margin: 0 12px 6px 10px;
+    margin: 0 12px 8px 10px;
     padding: 0 8px;
     border-radius: 999px;
-    background: var(--bg-pill);
+    background: var(--glass-control);
+    box-shadow: var(--glass-rim), var(--shadow-control);
 }
 
 .history-modes {
@@ -5816,7 +5971,8 @@ body.ruler-dragging-y * {
     flex: 1;
     min-height: 0;
     overflow: auto;
-    padding: 18px 24px 48px;
+    margin-top: -98px;
+    padding: 116px 24px 48px;
     overscroll-behavior: contain;
 }
 
@@ -5911,7 +6067,10 @@ body.ruler-dragging-y * {
     flex-direction: column;
     min-width: 0;
     min-height: 0;
-    background: var(--bg-pill);
+    margin: 8px;
+    border-radius: var(--radius-panel);
+    background: var(--glass-panel);
+    box-shadow: var(--glass-rim), var(--shadow-pop);
 }
 
 .history-panel-title {
@@ -5931,6 +6090,7 @@ body.ruler-dragging-y * {
 .history-scroller {
     position: absolute;
     inset: 0;
+    border-radius: 0 0 var(--radius-panel) var(--radius-panel);
     overflow: hidden auto;
     overscroll-behavior: contain;
     scroll-snap-type: y proximity;
@@ -6138,7 +6298,7 @@ body.ruler-dragging-y * {
         grid-template-columns: minmax(0, 1fr);
         grid-template-rows: minmax(0, 1fr) minmax(240px, 40dvh);
     }
-    .history-stage { padding: 12px 12px 32px; }
+    .history-stage { padding: 110px 12px 32px; }
     .history-panel-title { padding: 10px 16px 6px; }
     .history-marker-time { display: none; }
     .history-view .btn-export span { display: none; }

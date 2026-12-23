@@ -7,6 +7,7 @@
     "dev": "vite",
     "build": "vite build",
     "build:web": "vite build",
+    "build:playground": "vite build --mode playground",
     "build:binary": "make build-macos-universal",
     "test": "bun test",
     "test:all": "bun test && go test ./...",

@@ -121,7 +121,7 @@ export function initDocTitle(editor) {
       menu.innerHTML = '<div class="menu-empty">No .typ files</div>';
     }
     // Only the local server knows the real path on disk.
-    if (TypstVFS.localMode && TypstVFS.rootPath) appendFolderRow();
+    if (TypstVFS.localMode && !TypstVFS.inBrowser && TypstVFS.rootPath) appendFolderRow();
   }
 
   function appendFolderRow() {

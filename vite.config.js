@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
+import { singleFile } from './scripts/single-file.js';
 
 // /api/spell as in spell.go, for the dev and preview servers.
 function spellCheck(req, res) {
@@ -26,32 +27,54 @@ function spellCheck(req, res) {
   });
 }
 
-export default defineConfig({
-  plugins: [{
-    name: 'spell-check',
-    configureServer(server) { server.middlewares.use('/api/spell', spellCheck); },
-    configurePreviewServer(server) { server.middlewares.use('/api/spell', spellCheck); },
-  }],
-  server: { host: '127.0.0.1', port: 8092 },
-  preview: { host: '127.0.0.1', port: 8092 },
-  define: {
-    global: 'globalThis',
+// `--mode playground` is the editor without a server, as one HTML file.
+const playgroundPage = {
+  name: 'playground-page',
+  transformIndexHtml: {
+    order: 'pre',
+    handler: (html) => html
+      .replace('/src/main.js', '/src/playground/main.js')
+      .replace(/<title>[^<]*/, '<title>Typst Playground'),
   },
-  worker: {
-    format: 'es',
-  },
-  optimizeDeps: {
-    exclude: [
-      '@myriaddreamin/typst.ts',
-      '@myriaddreamin/typst-ts-web-compiler',
-      '@myriaddreamin/typst-ts-renderer',
-    ],
-  },
-  assetsInclude: ['**/*.wasm'],
-  build: {
-    // Browsers with native light-dark(); otherwise the minifier rewrites it into
-    // variables that ignore the color-scheme set on subtrees.
-    cssTarget: ['chrome123', 'safari17.5', 'firefox120'],
-    reportCompressedSize: false,
-  },
+};
+
+export default defineConfig(({ mode }) => {
+  const playground = mode === 'playground';
+  return {
+    plugins: [playground && playgroundPage, playground && singleFile('typst-playground.html'), {
+      name: 'spell-check',
+      configureServer(server) { server.middlewares.use('/api/spell', spellCheck); },
+      configurePreviewServer(server) { server.middlewares.use('/api/spell', spellCheck); },
+    }],
+    server: { host: '127.0.0.1', port: 8092 },
+    preview: { host: '127.0.0.1', port: 8092 },
+    define: {
+      global: 'globalThis',
+    },
+    worker: {
+      format: playground ? 'iife' : 'es',
+      ...(playground && { rolldownOptions: { output: { codeSplitting: false } } }),
+    },
+    optimizeDeps: {
+      exclude: [
+        '@myriaddreamin/typst.ts',
+        '@myriaddreamin/typst-ts-web-compiler',
+        '@myriaddreamin/typst-ts-renderer',
+      ],
+    },
+    assetsInclude: ['**/*.wasm'],
+    build: {
+      ...(playground && {
+        outDir: 'dist-playground',
+        copyPublicDir: false,
+        cssCodeSplit: false,
+        assetsInlineLimit: 0,
+        rolldownOptions: { output: { codeSplitting: false } },
+      }),
+      // Browsers with native light-dark(); otherwise the minifier rewrites it into
+      // variables that ignore the color-scheme set on subtrees.
+      cssTarget: ['chrome123', 'safari17.5', 'firefox120'],
+      reportCompressedSize: false,
+    },
+  };
 });

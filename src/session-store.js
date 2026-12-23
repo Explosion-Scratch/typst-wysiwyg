@@ -7,6 +7,11 @@ var MIRROR_KEY = 'typst-workspace-session-v1';
 var CURSOR_KEY = 'typst-cursor-positions-v1';
 var dbPromise = null;
 
+// Projects of the playground share this storage, and often file names too.
+function cursorName(fileName) {
+  return TypstVFS.inBrowser ? TypstVFS.rootPath + '/' + fileName : fileName;
+}
+
 function readCursorPositions() {
   try {
     return JSON.parse(localStorage.getItem(CURSOR_KEY) || '{}') || {};
@@ -17,6 +22,7 @@ function readCursorPositions() {
 
 function rememberCursor(fileName, head) {
   if (!fileName || typeof head !== 'number') return;
+  fileName = cursorName(fileName);
   try {
     var positions = readCursorPositions();
     if (positions[fileName] === head) return;
@@ -26,7 +32,7 @@ function rememberCursor(fileName, head) {
 }
 
 function recallCursor(fileName) {
-  var head = readCursorPositions()[fileName];
+  var head = readCursorPositions()[cursorName(fileName)];
   return typeof head === 'number' ? head : null;
 }
 
@@ -119,6 +125,7 @@ function captureSnapshot(editor) {
     version: 1,
     persistedAt: Date.now(),
     activeFile: TypstVFS.activeFile,
+    root: TypstVFS.rootPath || '',
     files: TypstVFS.localMode ? null : serializeFiles(),
     directories: TypstVFS.localMode ? null : Object.assign({}, TypstVFS.directories),
     directoryName: TypstVFS.directoryName || '',
@@ -210,7 +217,8 @@ async function restoreSession(editor) {
 
   var state = snapshot.editor || {};
   // Caret and scroll position belong to the file that was open.
-  if (snapshot.activeFile !== activeEntry.name) state = Object.assign({}, state, { cursors: null, workspaceScrollTop: 0, sourceScrollTop: 0, selectedTableCells: null });
+  var otherProject = TypstVFS.inBrowser && snapshot.root !== TypstVFS.rootPath;
+  if (otherProject || snapshot.activeFile !== activeEntry.name) state = Object.assign({}, state, { cursors: null, workspaceScrollTop: 0, sourceScrollTop: 0, selectedTableCells: null });
   editor.rawSource = !localMode && typeof state.rawSource === 'string' ? state.rawSource : activeEntry.content;
   editor.cursors = Array.isArray(state.cursors) && state.cursors.length ? state.cursors : [{ anchor: 0, head: 0, preferredX: null }];
   editor.cursors = editor.cursors.map(function(cursor) {
@@ -228,7 +236,7 @@ async function restoreSession(editor) {
   editor.selectedThumbPages = new Set(state.selectedThumbPages || []);
   editor.lastSelectedThumbPage = state.lastSelectedThumbPage ?? null;
   editor.selectedTableCells = state.selectedTableCells || null;
-  editor.lastSavedAt = snapshot.lastSavedAt || 0;
+  editor.lastSavedAt = otherProject ? 0 : snapshot.lastSavedAt || 0;
   editor._restoreScrollTop = state.workspaceScrollTop || 0;
   editor._restoreSourceScrollTop = state.sourceScrollTop || 0;
 

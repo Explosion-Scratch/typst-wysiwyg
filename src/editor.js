@@ -22,6 +22,7 @@ import { noteEdit } from './history-store.js';
 import { recallCursor, saveSession } from './session-store.js';
 import { lightSvg } from './svg-light.js';
 import { isDarkColor, themeCssColors, themeSvgColors } from './theme.js';
+import { coveredBy } from './view-insets.js';
 
 TypstBidirectionalCursor.wasmBridge = TypstWasmBridge;
 
@@ -218,6 +219,7 @@ TypstWYSIWYGEditor.prototype.syncToVFS = function() {
 TypstWYSIWYGEditor.prototype.setSaveStatus = function(text, state, detail) {
   var status = document.getElementById('saveStatus');
   if (!status) return;
+  if (TypstVFS.inBrowser && text === 'Folder connected') text = 'Saved in this browser';
   this._showingRelativeSave = String(text).startsWith('Last saved');
   status.textContent = text;
   status.dataset.state = state || 'saved';
@@ -226,7 +228,7 @@ TypstWYSIWYGEditor.prototype.setSaveStatus = function(text, state, detail) {
 
 TypstWYSIWYGEditor.prototype.updateLastSavedStatus = function(location) {
   if (!this.lastSavedAt) return false;
-  location = TypstVFS.readOnly ? ' in this browser' : location || '';
+  location = TypstVFS.readOnly || TypstVFS.inBrowser ? ' in this browser' : location || '';
   this._saveLocation = location;
   var absolute = new Date(this.lastSavedAt).toLocaleString();
   this.setSaveStatus(lastSavedStatusText(this.lastSavedAt, location), location ? 'local' : 'saved', absolute);
@@ -358,7 +360,14 @@ TypstWYSIWYGEditor.prototype.saveDocumentZip = async function(version) {
   var zipName = sourceName.replace(/\.typ$/i, '') + (version ? version.suffix : '') + '.zip';
   this.setSaveStatus('Saving ZIP…', 'saving');
   try {
-    var bytes = await createZip([{ name: sourceName, data: version ? version.source : this.rawSource }]);
+    var entries = [{ name: sourceName, data: version ? version.source : this.rawSource }];
+    if (TypstVFS.inBrowser && !version) {
+      zipName = (TypstVFS.directoryName || 'project').replace(/[\\/:*?"<>|]+/g, '-') + '.zip';
+      entries = Object.keys(TypstVFS.files).map(function(name) {
+        return { name: name, data: TypstVFS.files[name].bytes || TypstVFS.files[name].content };
+      });
+    }
+    var bytes = await createZip(entries);
     var savedNative = false;
     try {
       savedNative = await TypstVFS.saveZipToNative(zipName, bytes);
@@ -583,12 +592,28 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
   requestAnimationFrame(again);
 };
 
+// The part of the workspace that no bar or panel covers, in client coordinates.
+TypstWYSIWYGEditor.prototype.visibleRect = function() {
+  var ws = this.workspaceEl;
+  var rect = ws.getBoundingClientRect();
+  var covered = coveredBy(ws);
+  var view = {
+    left: rect.left + covered.left,
+    top: rect.top + covered.top,
+    right: rect.left + ws.clientWidth - covered.right,
+    bottom: rect.top + ws.clientHeight - covered.bottom,
+  };
+  view.width = Math.max(0, view.right - view.left);
+  view.height = Math.max(0, view.bottom - view.top);
+  return view;
+};
+
 // The source offset at the top edge of whichever view is showing; null at the
 // very top of the document.
 TypstWYSIWYGEditor.prototype.captureScrollPlace = function() {
   if (this.viewMode === 'source') return this._sourceCm ? this._sourceCm.getTopOffset() : null;
   if (!this.workspaceEl || this.workspaceEl.scrollTop < 4) return null;
-  var top = this.workspaceEl.getBoundingClientRect().top;
+  var top = this.visibleRect().top;
   if (this.viewMode === 'svg') {
     var cards = this.contentEl.querySelectorAll('.svg-page-card');
     for (var i = 0; i < cards.length; i++) {
@@ -642,7 +667,7 @@ TypstWYSIWYGEditor.prototype.restoreScrollPlace = function(offset) {
     }
     if (target === null) return;
   }
-  this.workspaceEl.scrollTop += target - this.workspaceEl.getBoundingClientRect().top;
+  this.workspaceEl.scrollTop += target - this.visibleRect().top;
 };
 
 TypstWYSIWYGEditor.prototype.toggleSvgViewMode = function(forceVal) {
@@ -1500,14 +1525,14 @@ TypstWYSIWYGEditor.prototype.scrollCursorIntoView = function() {
     };
   }
   if (!caretRect || (caretRect.height <= 0 && caretRect.width <= 0)) return;
-  var wsRect = this.workspaceEl.getBoundingClientRect();
-  if (!wsRect || (wsRect.width <= 0 && wsRect.height <= 0)) return;
-  var viewLeft = wsRect.left;
-  var viewRight = wsRect.left + this.workspaceEl.clientWidth;
-  var viewTop = wsRect.top;
-  var viewBottom = wsRect.top + this.workspaceEl.clientHeight;
-  var padX = Math.min(28, Math.floor(this.workspaceEl.clientWidth * 0.25));
-  var padY = Math.min(28, Math.floor(this.workspaceEl.clientHeight * 0.25));
+  var view = this.visibleRect();
+  if (view.width <= 0 && view.height <= 0) return;
+  var viewLeft = view.left;
+  var viewRight = view.right;
+  var viewTop = view.top;
+  var viewBottom = view.bottom;
+  var padX = Math.min(28, Math.floor(view.width * 0.25));
+  var padY = Math.min(28, Math.floor(view.height * 0.25));
 
   if (caretRect.left < viewLeft + padX) {
     this.workspaceEl.scrollLeft += caretRect.left - (viewLeft + padX);

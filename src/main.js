@@ -29,6 +29,8 @@ import { initHistoryView } from './history-view.js';
 import { capture as captureVersion } from './history-store.js';
 import { makeScrubbable } from './scrub-input.js';
 import { initTheme } from './theme.js';
+import { initGlass } from './glass.js';
+import { initViewInsets } from './view-insets.js';
 import './styles.css';
 
 hydrateIcons(document);
@@ -44,8 +46,13 @@ var editor = new TypstWYSIWYGEditor({
   hiddenInput: document.getElementById('hiddenInput'),
   sourceModeContainer: document.getElementById('sourceModeContainer')
 });
+initViewInsets(function() {
+  editor._lastScaleKey = null;
+  editor.updateResponsiveScale();
+});
+initGlass();
 
-var localApi = new LocalWorkspaceAPI();
+var localApi = TypstVFS.inBrowser ? TypstVFS.localApi : new LocalWorkspaceAPI();
 var localSnapshot = await localApi.connect();
 if (localSnapshot && localSnapshot.readOnly) {
   localApi = new DraftWorkspaceAPI(localApi.clientId, localSnapshot.root);
@@ -158,7 +165,7 @@ var menuSearch = initMenuSearch(editor);
 var docTitle = initDocTitle(editor);
 editor._ui = { toggleMenus: headerLayout.toggleMenus, openMenuSearch: menuSearch.open, syncDocTitle: docTitle.sync };
 initRulers(editor);
-initSpellCheck(editor);
+if (!TypstVFS.inBrowser) initSpellCheck(editor);
 editor._history = initHistoryView(editor);
 
 var workspaceSync = null;

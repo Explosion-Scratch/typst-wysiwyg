@@ -99,4 +99,34 @@ async function createZip(entries) {
   return output;
 }
 
-export { createZip, crc32 };
+// The files in a ZIP as { name, data }, read from its central directory.
+async function readZip(bytes) {
+  var view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  var end = bytes.length - 22;
+  while (end >= 0 && view.getUint32(end, true) !== 0x06054b50) end--;
+  if (end < 0) throw new Error('This is not a ZIP file.');
+  var count = view.getUint16(end + 10, true);
+  var at = view.getUint32(end + 16, true);
+  var files = [];
+  for (var i = 0; i < count; i++) {
+    if (at + 46 > bytes.length || view.getUint32(at, true) !== 0x02014b50) throw new Error('This ZIP file is damaged.');
+    var method = view.getUint16(at + 10, true);
+    var size = view.getUint32(at + 20, true);
+    var nameLength = view.getUint16(at + 28, true);
+    var local = view.getUint32(at + 42, true);
+    var name = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameLength));
+    if (view.getUint16(at + 8, true) & 1) throw new Error('This ZIP file is encrypted.');
+    if (method !== 0 && method !== 8) throw new Error('This ZIP file uses an unsupported compression.');
+    at += 46 + nameLength + view.getUint16(at + 30, true) + view.getUint16(at + 32, true);
+    if (name.endsWith('/')) continue;
+    var start = local + 30 + view.getUint16(local + 26, true) + view.getUint16(local + 28, true);
+    var data = bytes.slice(start, start + size);
+    if (method === 8) {
+      data = new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer());
+    }
+    files.push({ name: name, data: data });
+  }
+  return files;
+}
+
+export { createZip, readZip, crc32 };

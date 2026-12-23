@@ -6,7 +6,11 @@
 
 var COOKIE = 'typst_wysiwyg_theme';
 
+// Pages opened from disk have no cookies.
+var fromDisk = typeof location !== 'undefined' && location.protocol === 'file:';
+
 function savedTheme() {
+  if (fromDisk) return localStorage.getItem(COOKIE) || 'system';
   var m = new RegExp('(?:^|;\\s*)' + COOKIE + '=(light|dark)\\b').exec(document.cookie);
   return m ? m[1] : 'system';
 }
@@ -27,7 +31,8 @@ function applyTheme(theme) {
 
 export function setTheme(theme) {
   // Choosing System forgets the override.
-  document.cookie = COOKIE + '=' + (theme === 'system' ? '; max-age=0' : theme + '; max-age=31536000') + '; path=/; samesite=strict';
+  if (fromDisk) localStorage.setItem(COOKIE, theme);
+  else document.cookie = COOKIE + '=' + (theme === 'system' ? '; max-age=0' : theme + '; max-age=31536000') + '; path=/; samesite=strict';
   applyTheme(theme);
 }
 

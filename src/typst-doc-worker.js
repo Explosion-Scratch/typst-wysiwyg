@@ -11,6 +11,7 @@ import { $typst, TypstSnippet } from '@myriaddreamin/typst.ts/dist/esm/contrib/s
 import { FetchPackageRegistry, preloadRemoteFonts } from '@myriaddreamin/typst.ts/dist/esm/main.mjs';
 import compilerWasmUrl from '@myriaddreamin/typst-ts-web-compiler/pkg/typst_ts_web_compiler_bg.wasm?url';
 import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_renderer_bg.wasm?url';
+import { compileWithReferences } from './compile-refs.js';
 
 const packageBytes = new Map();
 let localMode = false;
@@ -132,13 +133,14 @@ async function compileDoc(msg) {
   await compiler.addSource(msg.mainPath, msg.source);
   const t0 = performance.now();
   let compiled;
+  let refs = null;
   try {
-    compiled = await compiler.compile({
+    ({ compiled, refs } = await compileWithReferences(compiler, {
       mainFilePath: msg.mainPath,
       format: 'vector',
       diagnostics: 'full',
       incrementalServer: incrServer,
-    });
+    }, msg.source));
   } catch (err) {
     if (!(Array.isArray(err) || (err && err.diagnostics))) rebaseIncremental();
     throw err;
@@ -164,7 +166,7 @@ async function compileDoc(msg) {
       throw err;
     }
   }
-  return { svg, diagnostics, compileMs };
+  return { svg, diagnostics, compileMs, refs };
 }
 
 async function probe(msg) {

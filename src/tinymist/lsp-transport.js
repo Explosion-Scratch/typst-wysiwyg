@@ -140,6 +140,13 @@ export function initTinymistLsp(opts = {}) {
   // decisions must key off this set — never docState alone — or the server
   // sees didChange for a file it never opened ("file missing").
   const serverOpened = new Set();
+  // The text each CodeMirror LSPClient-managed file had as of its last
+  // didOpen/didChange. Its incremental edits are relative to *this*, not to
+  // docState: other callers (completion, semantic tokens, WYSIWYG) push full
+  // text through syncDocumentNow ahead of the client's debounced sync, and
+  // replaying the client's delta onto that newer text corrupted the server's
+  // copy (hover and diagnostics then resolved against garbage).
+  const clientDocs = new Map();
   const slices = new Map();
   const pendingSliceReqs = new Map();
   const pendingRealCompletionReqs = new Map();
@@ -589,18 +596,21 @@ export function initTinymistLsp(opts = {}) {
         // syncDocumentNow owns open/change decisions: first send per URI is
         // always didOpen, so the server can never see a bare didChange.
         const incomingText = msg.params.textDocument?.text ?? '';
+        clientDocs.set(uri, incomingText);
         syncDocumentNow(uri, incomingText);
         return;
       }
 
       if (msg.method === 'textDocument/didChange' && uri) {
-        const state = docState.get(uri);
-        const updatedText = applyIncrementalChanges(state?.text || '', msg.params.contentChanges);
+        const base = clientDocs.has(uri) ? clientDocs.get(uri) : (docState.get(uri)?.text || '');
+        const updatedText = applyIncrementalChanges(base, msg.params.contentChanges);
+        clientDocs.set(uri, updatedText);
         syncDocumentNow(uri, updatedText);
         return;
       }
 
       if (msg.method === 'textDocument/didClose' && uri) {
+        clientDocs.delete(uri);
         return;
       }
 

@@ -8,6 +8,7 @@ import { typstFontUrls, collectFontFamilies, resolveSystemFontUrls } from './fon
 import { TypstPackageCache } from './package-cache.js';
 import { extractPreambleLines } from './preamble.js';
 import { normalizeSnippetSvg, stripSvgFileUris } from './wasm-svg-utils.js';
+import { compileWithReferences, ReferenceTargets } from './compile-refs.js';
 
 if (typeof window !== 'undefined') {
   window.$typst = $typst;
@@ -624,6 +625,7 @@ var TypstWasmBridge = {
 
   resetForFileSwitch: function() {
     var self = this;
+    ReferenceTargets.clear();
     clearTimeout(this._compileTimer);
     clearTimeout(this._fullDiagTimer);
     clearTimeout(this._spinnerTimer);
@@ -1388,7 +1390,7 @@ var TypstWasmBridge = {
     }
   },
 
-  _compileVector: async function(compiler, mainPath, diagMode, useIncremental) {
+  _compileVector: async function(compiler, mainPath, diagMode, useIncremental, source) {
     // The persistent incremental server and the render session must advance
     // together: each rendered delta assumes the previously merged document.
     // Deferred diagnostic-only compiles produce unrendered intermediate
@@ -1404,12 +1406,16 @@ var TypstWasmBridge = {
     // instead of redecoding the unchanged document bytes.
     if (incremental && this._incrServer && this._renderSession) {
       try {
-        return await compiler.compile({
+        // Same compile, plus a label/bibliography query on its world
+        // (reads the just-compiled document; no second compile).
+        var withRefs = await compileWithReferences(compiler, {
           mainFilePath: mainPath,
           format: 'vector',
           diagnostics: diagMode,
           incrementalServer: this._incrServer,
-        });
+        }, source);
+        this._lastCompileRefs = withRefs.refs;
+        return withRefs.compiled;
       } catch (incrErr) {
         if (incrErr && (Array.isArray(incrErr) || incrErr.diagnostics)) {
           throw incrErr;
@@ -1624,6 +1630,7 @@ var TypstWasmBridge = {
             self.lastCompileMs = +out.compileMs.toFixed(1);
             rawDiags = out.diagnostics || [];
             svgStr = out.svg;
+            ReferenceTargets.set(activeFile, out.refs);
           } else {
             await TypstVFS.syncToTypstWasm($typst);
             var compiler = await $typst.getCompiler();
@@ -1636,8 +1643,10 @@ var TypstWasmBridge = {
             // seconds on heavy documents (e.g. per-word regex show rules).
             var tCompile0 = performance.now();
             var compiled = compiler && typeof compiler.compile === 'function'
-              ? await self._compileVector(compiler, mainPath, 'full')
+              ? await self._compileVector(compiler, mainPath, 'full', true, rawSource)
               : null;
+            ReferenceTargets.set(activeFile, self._lastCompileRefs);
+            self._lastCompileRefs = null;
             self.lastCompileMs = +(performance.now() - tCompile0).toFixed(1);
             self._compileCount++;
 

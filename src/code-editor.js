@@ -10,6 +10,7 @@ import {
   ViewPlugin,
   WidgetType,
   tooltips,
+  hoverTooltip,
 } from '@codemirror/view';
 import {
   defaultKeymap,
@@ -41,7 +42,7 @@ import { TypstSyntaxHighlighter, renderTypstMarkdownHtml } from './highlight.js'
 import { TypstVFS } from './vfs.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
 import { initTinymistLsp, getTinymistLsp } from './tinymist/lsp-transport.js';
-import { TypstCompletionEngine, createTinymistCmCompletionSource } from './completion.js';
+import { TypstCompletionEngine, createTinymistCmCompletionSource, lookupReferenceTarget } from './completion.js';
 
 const TYPST_KEYWORDS = new Set([
   'let', 'set', 'show', 'import', 'include', 'context', 'if', 'else',
@@ -687,6 +688,40 @@ function ensureTooltipHighlighter(getScope) {
   });
   activeTooltipObserver.observe(document.body, { childList: true, subtree: true });
 }
+// Hover for `@key` / `<key>`: tinymist-web cannot resolve references (it never
+// compiles), so these come from the latest document compile (labels) and the
+// bibliography files it uses.
+function createReferenceHover({ isFullSource, getRawSource, getScope }) {
+  return hoverTooltip((view, pos) => {
+    const line = view.state.doc.lineAt(pos);
+    const col = pos - line.from;
+    const re = /@([A-Za-z0-9_][\w:.-]*)|<([A-Za-z_][\w:.-]*)>/g;
+    let m;
+    while ((m = re.exec(line.text)) !== null) {
+      const s = m.index;
+      const e = s + m[0].length;
+      if (col < s || col > e) continue;
+      if (m[1] && s > 0 && /\w/.test(line.text[s - 1])) return null;
+      const key = (m[1] || m[2]).replace(/[.:]+$/, '');
+      const full = isFullSource ? view.state.doc.toString() : getRawSource();
+      const target = lookupReferenceTarget(key, full, TypstVFS.activeFile);
+      if (!target) return null;
+      return {
+        pos: line.from + s,
+        end: line.from + e,
+        above: true,
+        create() {
+          const dom = document.createElement('div');
+          dom.className = 'cm-lsp-hover-tooltip cm-lsp-documentation';
+          dom.innerHTML = renderTypstMarkdownHtml(target.doc || target.detail || key, getScope ? getScope() : null);
+          return { dom };
+        },
+      };
+    }
+    return null;
+  }, { hideOn: (tr) => tr.docChanged });
+}
+
 const setSemanticDecosEffect = StateEffect.define();
 
 const semanticDecosField = StateField.define({
@@ -1004,6 +1039,7 @@ export function createTypstCodeEditor(opts) {
     }),
     ...(isFullSource ? [] : [tooltips({ parent: document.body, position: 'fixed' })]),
     createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource }),
+    createReferenceHover({ isFullSource, getRawSource, getScope }),
     keymap.of([
       ...extraKeymaps,
       ...completionKeymap,

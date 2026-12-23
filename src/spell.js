@@ -1,6 +1,7 @@
 import { TypstWYSIWYGEditor } from './editor.js';
 import { attachGlass } from './glass.js';
 import { TypstVFS } from './vfs.js';
+import { windowHeight } from './view-insets.js';
 
 // Spell check with the Mac's own spell checker, reached through the local
 // server (/api/spell): the page is not a native text field, so the browser
@@ -256,7 +257,7 @@ SpellChecker.prototype.openMenu = function(hit, x, y) {
   };
   var place = function() {
     menu.style.left = Math.max(8, Math.min(window.innerWidth - menu.offsetWidth - 8, x)) + 'px';
-    menu.style.top = Math.max(8, Math.min(window.innerHeight - menu.offsetHeight - 8, y)) + 'px';
+    menu.style.top = Math.max(8, Math.min(windowHeight() - menu.offsetHeight - 8, y)) + 'px';
   };
 
   var guesses = document.createElement('div');

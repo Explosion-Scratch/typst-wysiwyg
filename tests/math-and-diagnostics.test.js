@@ -7,7 +7,7 @@ import { TypstSyntaxHighlighter } from '../src/highlight.js';
 import { typstStreamLanguage } from '../src/code-editor.js';
 import { extractPreambleLines } from '../src/preamble.js';
 import { TypstVFS } from '../src/vfs.js';
-import { TypstWasmBridge } from '../src/wasm-bridge.js';
+import { TypstWasmBridge, mapOffset } from '../src/wasm-bridge.js';
 
 const MANNOT_DOC = [
   '#import "@preview/mannot:0.4.0": *',
@@ -257,5 +257,20 @@ test('snippet render pass prunes stale slotErrors and setLspDiagnostics drops er
     TypstWasmBridge._lastCleanCompiledSource = null;
     TypstVFS.activeFile = prevActive;
     TypstVFS.files = prevFiles;
+  }
+});
+
+test('offsets between two edits map to the same text', () => {
+  const was = '#rgb("#ffe599")[T]\n- One and two\n- Three\n\n- [ ] Four\n- [ ] Five\n';
+  const edits = [
+    was.replace('"#ffe599"', 'col').replace('] Five', 'x] Five').replace('[ x', '[x'),
+    was.replace('"#ffe599"', 'col').replace('- Three', '- Three\n- New').replace('Five', 'Fives'),
+    'Intro\n' + was.replace('Five', 'Fives'),
+  ];
+  for (const now of edits) {
+    for (const text of ['- One', 'two', '- Three', '- [ ] Four', 'Four']) {
+      assert.equal(mapOffset(now.indexOf(text), now, was), was.indexOf(text), text);
+      assert.equal(mapOffset(was.indexOf(text), was, now), now.indexOf(text), text);
+    }
   }
 });

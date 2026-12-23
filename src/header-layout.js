@@ -5,6 +5,8 @@
 //   still in the menubar.
 // - The caret at the toolbar's end hides the title bar and menus (⌃⇧F).
 
+import { isTouch } from './view-insets.js';
+
 var STORAGE_KEY = 'typst-wysiwyg:menus-hidden';
 
 export function initHeaderLayout() {
@@ -22,6 +24,7 @@ export function initHeaderLayout() {
 
   function layout() {
     groups.forEach(function(g) { g.hidden = false; });
+    if (isTouch()) return; // swiped instead
     for (var p = 4; p >= 1 && !fits(); p--) {
       for (var i = groups.length - 1; i >= 0 && !fits(); i--) {
         if (Number(groups[i].getAttribute('data-priority')) === p) groups[i].hidden = true;

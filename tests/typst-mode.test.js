@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyTypstOffset } from '../src/typst-mode.js';
+import { classifyTypstOffset, completesMk } from '../src/typst-mode.js';
 import { TypstBidirectionalTranspiler } from '../src/transpiler.js';
 import { extractPreambleLines } from '../src/preamble.js';
 
@@ -48,13 +48,33 @@ test('code being edited keeps blank and half-typed lines until prose is typed', 
     const first = TypstBidirectionalTranspiler.compile(src, [end], { start: 0, end }).astNodes[0];
     return src.slice(first.callStart, first.tailEnd || first.end);
   };
-  for (const code of ['#let a = 1', '// note', '#rect(width: 1cm)', '```\nx\n```']) {
+  for (const code of ['#let a = 1', '// note', '#rect(width: 1cm)', '#table(columns: 1, [a])', '```\nx\n```']) {
     for (const added of ['\n', '\n\n\n', '\n   ', '  ', '\n\n/', '\n#le', '\n// more', '\n// more\n\n']) {
       assert.equal(typed(code, added), code + added);
       assert.equal(typed(code, added, ''), code + added);
       assert.equal(typed(code, added, '\nText'), code + added);
     }
     assert.equal(typed(code, '\n\nHello'), code);
+  }
+});
+
+test('lines typed above the code being edited belong to it', () => {
+  const kinds = { '#let a = 1': 'dir:', '// note': 'dir:', '#rect(width: 1cm)': 'wb:', '#table(columns: 1, [a])': 'wb:', '```\nx\n```': 'cb:' };
+  for (const [code, key] of Object.entries(kinds)) {
+    for (const before of ['', 'Text\n\n', '#let z = 0\n\nText\n']) {
+      for (const added of ['\n', '\n\n\n', '  ', '\n/\n', '#le\n', '// more\n', '// more\n\n']) {
+        const src = before + added + code + '\n\nText\n';
+        const start = before.length;
+        const caret = start + added.trimEnd().length;
+        const openCode = { key: key + start, start, end: start + added.length + code.length };
+        const at = JSON.stringify([before, added, code]);
+        const own = TypstBidirectionalTranspiler.compile(src, [caret], openCode).astNodes
+          .filter((n) => n.callStart !== undefined && n.callStart >= start);
+        assert.equal(own.length, 1, at);
+        const from = own[0].leadStart !== undefined ? own[0].leadStart : own[0].callStart;
+        assert.equal(src.slice(from, own[0].tailEnd || own[0].end), added + code, at);
+      }
+    }
   }
 });
 
@@ -101,4 +121,10 @@ test('extractPreambleLines only includes statements before the snippet offset', 
   assert.ok(pre.includes('#let a = 1'));
   assert.ok(!pre.includes('#set par'));
   assert.ok(extractPreambleLines(src, 'Body', 'block-typst', src.indexOf('Body')).includes('#set par'));
+});
+
+test('"mk" starts an equation as a word of its own in prose', () => {
+  const completes = (marked) => completesMk(marked.replace('|', ''), marked.indexOf('|'));
+  for (const text of ['m|', 'let m|', '- m|', '(m|)', '#rect[m|]', 'line\nm| more']) assert.ok(completes(text), text);
+  for (const text of ['hm|', 'm|e', '$m|$', '#m|', '#rect(m|)', '`m|`', '// m|', '@m|', 'a_m|']) assert.ok(!completes(text), text);
 });

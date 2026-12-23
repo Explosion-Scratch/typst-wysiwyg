@@ -35,6 +35,7 @@ var EditorConfig = {
   timing: {
     wasmCompileDebounceMs: 35,
     fastDiagDebounceMs: 420,
+    workerProbeDebounceMs: 120,
     repeatCompileDebounceMs: 120,
     spinnerShowDelayMs: 1000,
     snippetBatchMs: 16,

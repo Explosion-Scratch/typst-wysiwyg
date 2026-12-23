@@ -14,7 +14,7 @@ import { initReadOnly } from './read-only.js';
 import { WorkspaceSync } from './workspace-sync.js';
 import { TypstPackageCache } from './package-cache.js';
 import { initSidebarMenus } from './sidebar-menu.js';
-import { openFileViewer, isViewerFile, closeFileViewer } from './file-viewer.js';
+import { openFileViewer, isViewerFile, closeFileViewer, isFileViewerOpen } from './file-viewer.js';
 import { initTooltips } from './tooltips.js';
 import { hydrateIcons } from './icons.js';
 import { initMenuSearch } from './menu-search.js';
@@ -26,11 +26,12 @@ import { initRulers } from './rulers.js';
 import { initSpellCheck } from './spell.js';
 import { initDocTitle } from './doc-title.js';
 import { initHistoryView } from './history-view.js';
+import { setColorSource } from './color-picker.js';
 import { capture as captureVersion } from './history-store.js';
 import { makeScrubbable } from './scrub-input.js';
 import { initTheme } from './theme.js';
 import { initGlass } from './glass.js';
-import { initViewInsets } from './view-insets.js';
+import { initViewInsets, isTouch, mayFocusText } from './view-insets.js';
 import './styles.css';
 
 hydrateIcons(document);
@@ -167,6 +168,7 @@ editor._ui = { toggleMenus: headerLayout.toggleMenus, openMenuSearch: menuSearch
 initRulers(editor);
 initSpellCheck(editor);
 editor._history = initHistoryView(editor);
+setColorSource(function() { return editor.rawSource; });
 
 var workspaceSync = null;
 if (TypstVFS.localMode && localApi) {
@@ -274,6 +276,38 @@ document.addEventListener('keydown', function(event) {
     editor.executeAction('save-typ');
   }
 }, true);
+
+// Shortcuts that work wherever the focus is. The rest belong to the text being
+// edited (editor-input.js, code-editor.js), which has the first say.
+var MODES = ['wysiwyg', 'source', 'svg'];
+function isCovered() {
+  return Boolean(document.querySelector('.modal-backdrop.open, dialog[open]')) || isFileViewerOpen();
+}
+document.addEventListener('keydown', function(e) {
+  if (e.key !== 'Tab' || !e.altKey || e.metaKey || e.ctrlKey || isCovered()) return;
+  e.preventDefault();
+  e.stopPropagation();
+  closeAllMenus();
+  var at = MODES.indexOf(editor.viewMode) + (e.shiftKey ? MODES.length - 1 : 1);
+  editor.setViewMode(MODES[at % MODES.length]);
+}, true);
+document.addEventListener('keydown', function(e) {
+  if (e.defaultPrevented || !(e.metaKey || e.ctrlKey) || isCovered()) return;
+  if (e.altKey && e.shiftKey && e.code === 'KeyH') {
+    e.preventDefault();
+    editor.executeAction('version-history');
+    return;
+  }
+  // Nothing is edited in the preview.
+  if (editor.viewMode === 'svg') return;
+  if (e.altKey && !e.shiftKey && /^Digit[0-6]$/.test(e.code)) {
+    e.preventDefault();
+    editor.applyHeadingLevel(Number(e.code.slice(5)));
+  } else if (e.shiftKey && !e.altKey && e.code === 'KeyX') {
+    e.preventDefault();
+    editor.executeAction('strike');
+  }
+});
 
 var scrollSaveTimer = 0;
 function queueScrollSessionSave() {
@@ -475,6 +509,7 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
   (function(subEl) {
     var subTimer = null;
     subEl.addEventListener('mouseenter', function() {
+      if (isTouch()) return; // a tap toggles it
       clearTimeout(subTimer);
       var siblings = subEl.parentElement ? subEl.parentElement.querySelectorAll('.menu-item.has-submenu') : [];
       for (var s = 0; s < siblings.length; s++) {
@@ -560,6 +595,7 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
   if (tbWrap && tbBtn && tbDrop) {
     var tbTimer = null;
     tbWrap.addEventListener('mouseenter', function() {
+      if (isTouch()) return;
       clearTimeout(tbTimer);
       openMenuById('toolbarTableDropdown');
     });
@@ -573,6 +609,11 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
     // must not toggle it shut again; it inserts a default 3 x 3 table.
     tbBtn.addEventListener('click', function(e) {
       e.stopPropagation();
+      if (isTouch()) {
+        if (tbDrop.classList.contains('open')) closeAllMenus();
+        else openMenuById('toolbarTableDropdown');
+        return;
+      }
       tbDrop.classList.remove('open');
       editor.insertTable(3, 3);
       editor.hiddenInput.focus();
@@ -618,7 +659,7 @@ document.addEventListener('click', function(e) {
     // Repeatable items (zoom in/out) keep their menu open for another click.
     if (!actBtn.hasAttribute('data-keep-open')) closeAllMenus();
     editor.executeAction(act);
-    if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
+    if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm && !document.querySelector('.color-pop') && mayFocusText()) {
       editor.hiddenInput.focus();
     }
   }
@@ -670,7 +711,7 @@ function applyFontSize(n) {
   fontSizeInput.value = String(n);
   fontSizeInput.setAttribute('data-value', String(n));
   editor.executeAction('set-font-size', n + 'pt');
-  if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) editor.hiddenInput.focus();
+  if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm && mayFocusText()) editor.hiddenInput.focus();
 }
 function stepFontSize(dir) {
   var cur = currentFontSize();
@@ -706,7 +747,7 @@ if (zoomInput) {
   makeScrubbable(zoomInput, {
     get: currentZoom,
     preview: setZoom,
-    commit: function(pct) { setZoom(pct); if (editor.viewMode === 'wysiwyg') editor.hiddenInput.focus({ preventScroll: true }); },
+    commit: function(pct) { setZoom(pct); if (editor.viewMode === 'wysiwyg' && mayFocusText()) editor.hiddenInput.focus({ preventScroll: true }); },
     step: 5, min: Math.round(EditorConfig.page.zoomMin * 100), max: Math.round(EditorConfig.page.zoomMax * 100), pxPerStep: 3,
     format: function(n) { return n + '%'; },
   });
@@ -764,6 +805,12 @@ document.getElementById('sidePane-thumbs').addEventListener('click', function(e)
     } else {
       editor.exportSelectedPages(mode);
     }
+    return;
+  }
+
+  if (e.target.closest && e.target.closest('[data-new-page]')) {
+    editor.addPage();
+    closeMobileSidebar();
     return;
   }
 
@@ -830,11 +877,6 @@ document.getElementById('sidePane-outline').addEventListener('click', function(e
   var switchPill = e.target.closest ? e.target.closest('[data-vfs-switch]') : null;
   if (switchPill) {
     editor.switchToFile(switchPill.getAttribute('data-vfs-switch'));
-    return;
-  }
-  if (e.target.closest && e.target.closest('[data-new-page]')) {
-    editor.addPage();
-    closeMobileSidebar();
     return;
   }
   var item = e.target.closest ? e.target.closest('[data-outline-offset]') : null;

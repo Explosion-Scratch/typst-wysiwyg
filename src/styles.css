@@ -283,18 +283,20 @@
 }
 
 :root {
-    --frost: 14px;
-    --glass-bar: light-dark(rgba(247, 248, 250, 0.66), rgba(27, 29, 32, 0.62));
-    --glass-panel: light-dark(rgba(250, 251, 252, 0.62), rgba(33, 35, 39, 0.58));
-    --glass-menu: light-dark(rgba(252, 252, 253, 0.76), rgba(41, 43, 48, 0.72));
+    --frost: 4px; /* more of it hides how the rim bends what is behind */
+    --glass-bar: light-dark(rgba(247, 248, 250, 0.6), rgba(27, 29, 32, 0.56));
+    --glass-panel: light-dark(rgba(250, 251, 252, 0.58), rgba(33, 35, 39, 0.54));
+    --glass-menu: light-dark(rgba(252, 252, 253, 0.7), rgba(41, 43, 48, 0.66));
     --glass-dark: light-dark(rgba(28, 28, 30, 0.74), rgba(62, 66, 73, 0.74));
     /* Controls lying on a pane */
     --glass-control: light-dark(rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.075));
     --glass-thumb: light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.16));
+    /* The toolbar: a thick slab, clearest in the middle */
+    --glass-thick: linear-gradient(light-dark(rgba(255, 255, 255, 0.62), rgba(86, 91, 99, 0.5)), light-dark(rgba(248, 249, 251, 0.4), rgba(45, 48, 53, 0.42)) 45%, light-dark(rgba(255, 255, 255, 0.54), rgba(66, 70, 77, 0.48)));
     /* Light caught by the rim, from above */
     --glass-rim:
-        inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0.13)),
-        inset 0 0 0 0.5px light-dark(rgba(255, 255, 255, 0.6), rgba(255, 255, 255, 0.09));
+        inset 0 1px 0 light-dark(rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.2)),
+        inset 0 0 0 0.5px light-dark(rgba(255, 255, 255, 0.7), rgba(255, 255, 255, 0.13));
     --shadow-control: 0 0 0 0.5px light-dark(rgba(15, 23, 42, 0.09), rgba(0, 0, 0, 0.35)), 0 1px 3px light-dark(rgba(15, 23, 42, 0.07), rgba(0, 0, 0, 0.2));
 }
 
@@ -306,6 +308,7 @@
         --glass-dark: light-dark(#1c1c1e, #3e4249);
         --glass-control: var(--bg-surface);
         --glass-thumb: var(--bg-surface);
+        --glass-thick: var(--bg-surface);
     }
 }
 
@@ -343,6 +346,7 @@
 .modal-card,
 .palette,
 .fab-outline,
+.color-pop,
 .ui-tooltip,
 .status-toast {
     -webkit-backdrop-filter: blur(var(--frost)) saturate(1.7);
@@ -353,13 +357,31 @@
 .status-footer::before,
 .history-chrome::before { background: var(--glass-bar); }
 
+/* Ends halfway down the toolbar (8px of padding, 40px high), fading out behind
+   it, so that the page is clear below. */
+.app-chrome::before {
+    -webkit-mask-image: linear-gradient(#000 calc(100% - 50px), transparent calc(100% - 20px));
+    mask-image: linear-gradient(#000 calc(100% - 50px), transparent calc(100% - 20px));
+}
+
+/* Light on the upper edge, shade gathering inside the lower one, and a shadow
+   on the page give it its thickness. */
 .formatbar::before {
-    background: var(--glass-control);
-    box-shadow: var(--glass-rim), var(--shadow-control);
+    --frost: 2px;
+    background: var(--glass-thick);
+    box-shadow:
+        inset 0 1px 0.5px light-dark(#ffffff, rgba(255, 255, 255, 0.38)),
+        inset 0 0 0 1px light-dark(rgba(255, 255, 255, 0.55), rgba(255, 255, 255, 0.1)),
+        inset 0 -1px 0.5px light-dark(rgba(255, 255, 255, 0.95), rgba(255, 255, 255, 0.22)),
+        inset 0 -6px 8px -4px light-dark(rgba(15, 23, 42, 0.13), rgba(0, 0, 0, 0.42)),
+        inset 0 5px 8px -4px light-dark(rgba(255, 255, 255, 0.9), rgba(255, 255, 255, 0.14)),
+        0 0 0 0.5px light-dark(rgba(15, 23, 42, 0.14), rgba(0, 0, 0, 0.5)),
+        0 2px 5px light-dark(rgba(15, 23, 42, 0.09), rgba(0, 0, 0, 0.28)),
+        0 8px 20px -6px light-dark(rgba(15, 23, 42, 0.2), rgba(0, 0, 0, 0.55));
 }
 
 .left-sidebar::before {
-    --frost: 20px;
+    --frost: 7px;
     background: var(--glass-panel);
     box-shadow: var(--glass-rim);
 }
@@ -368,14 +390,14 @@
 .dropdown-submenu::after,
 .table-context-menu::after,
 .ctx-submenu::after {
-    --frost: 18px;
+    --frost: 5px;
     background: var(--glass-menu);
     box-shadow: var(--glass-rim);
 }
 
 .ruler-corner,
 .ruler-h,
-.ruler-v { --frost: 7px; }
+.ruler-v { --frost: 3px; }
 
 
 /* ==========================================================================
@@ -417,9 +439,26 @@ select {
     font-family: inherit;
 }
 
-:where(.app-chrome, .left-sidebar, .status-footer, .modal-card, .palette, .dropdown-menu, .side-popover, .table-context-menu) :focus-visible {
+:where(.app-chrome, .left-sidebar, .status-footer, .modal-card, .palette) :focus-visible {
     outline: 2px solid var(--focus-ring);
     outline-offset: 1px;
+}
+
+/* Menus, and the buttons that open them, show the focus as a highlight. */
+:is(.app-chrome, .left-sidebar, .status-footer) :is(.menubar-btn, [data-menu-toggle], [aria-haspopup="menu"]):focus-visible,
+:is(.dropdown-menu, .dropdown-submenu, .side-popover, .table-context-menu, .ctx-submenu):focus-visible {
+    outline: none;
+}
+
+:is(.app-chrome, .left-sidebar, .status-footer) :is(.menubar-btn, [data-menu-toggle], [aria-haspopup="menu"]):not(.btn-export):focus-visible,
+:is(.dropdown-menu, .dropdown-submenu, .side-popover, .table-context-menu, .ctx-submenu) :not(input, textarea):focus-visible {
+    outline: none;
+    background-color: var(--bg-hover);
+}
+
+.btn.btn-export:focus-visible {
+    background: var(--accent-soft-strong);
+    filter: brightness(0.94);
 }
 
 /* ---------- Header (Google Docs layout) ----------
@@ -433,7 +472,6 @@ select {
     display: flex;
     flex-direction: column;
     padding: 0 10px 8px;
-    box-shadow: 0 1px 0 var(--border-subtle);
     user-select: none;
 }
 
@@ -852,6 +890,95 @@ button.doc-filename {
 
 .tb-color-hl .tb-color-bar {
     background: #f5d76e;
+}
+
+/* The palette (color-picker.js) */
+.color-pop {
+    --frost: 3px;
+    position: fixed;
+    z-index: 130;
+    padding: 9px;
+    border-radius: 12px;
+    outline: none;
+    background: light-dark(rgba(250, 251, 252, 0.5), rgba(33, 35, 39, 0.5));
+    box-shadow: var(--glass-rim), var(--shadow-pop);
+    animation: color-pop-in 0.12s ease-out;
+}
+
+@keyframes color-pop-in {
+    from { opacity: 0; translate: 0 -4px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .color-pop { animation: none; }
+}
+
+.color-grid {
+    display: grid;
+    grid-template-columns: repeat(10, 17px);
+    gap: 2px;
+}
+
+/* The greys and the pure colours stand apart from the tints. */
+.color-grid:first-child .color-cell:nth-child(n + 11):nth-child(-n + 20) {
+    margin-bottom: 4px;
+}
+
+.color-heading {
+    margin: 8px 0 4px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--text-muted);
+}
+
+.color-cell {
+    position: relative;
+    width: 17px;
+    height: 17px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    box-shadow: inset 0 0 0 1px light-dark(rgba(15, 23, 42, 0.14), rgba(255, 255, 255, 0.16));
+    cursor: pointer;
+}
+
+.color-cell:hover {
+    z-index: 1;
+    scale: 1.15;
+}
+
+.color-cell:focus-visible {
+    z-index: 1;
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+}
+
+.color-cell[aria-pressed="true"]::after {
+    content: "";
+    position: absolute;
+    left: 6px;
+    top: 2px;
+    width: 3px;
+    height: 8px;
+    border: solid #ffffff;
+    border-width: 0 2px 2px 0;
+    rotate: 45deg;
+}
+
+.color-cell.is-light[aria-pressed="true"]::after {
+    border-color: #1c1c1e;
+}
+
+.color-add {
+    display: grid;
+    place-items: center;
+    background: var(--glass-control);
+    color: var(--text-main);
+}
+
+.color-add .ui-icon {
+    width: 11px;
+    height: 11px;
 }
 
 .menu-ext {
@@ -1963,12 +2090,13 @@ body.sidebar-resizing {
     gap: 1px;
 }
 
-.outline-new-page {
+/* After the last page, as wide as the pages */
+.thumb-new-page {
     display: grid;
     place-items: center;
     flex-shrink: 0;
-    width: min(100%, 118px);
-    margin: 12px auto 8px;
+    width: min(100% - 14px, 118px);
+    margin: 7px auto 8px;
     padding: 0;
     border: 1px dashed var(--border-subtle);
     border-radius: 8px;
@@ -1977,12 +2105,12 @@ body.sidebar-resizing {
     cursor: pointer;
 }
 
-.outline-new-page:hover {
+.thumb-new-page:hover {
     border-color: var(--accent);
     color: var(--accent-text);
 }
 
-.outline-new-page svg {
+.thumb-new-page svg {
     width: 22px;
     height: 22px;
 }
@@ -3574,6 +3702,13 @@ body.file-viewer-open .fab-outline {
     white-space: pre;
 }
 
+.vline.is-justified .typ-cite-src,
+.vline.is-justified .typ-cite-src > * {
+    white-space: pre;
+    word-break: normal;
+    overflow-wrap: normal;
+}
+
 .just-hyphen::after {
     content: "-";
 }
@@ -4028,6 +4163,11 @@ body.file-viewer-open .fab-outline {
     pointer-events: auto;
 }
 
+/* It sticks out over the edge of the table, where that is not hovered. */
+.typ-table-hover-chip {
+    pointer-events: auto;
+}
+
 .typ-container-hover-badge:hover {
     border-color: light-dark(rgba(29, 111, 120, 0.4), rgba(95, 184, 194, 0.56));
     color: light-dark(#17616a, #7cc7cf);
@@ -4279,6 +4419,38 @@ body.file-viewer-open .fab-outline {
 .typ-table td .vline {
     min-height: 1.28em;
     width: 100%;
+}
+
+/* As high as in Typst, where a cell is its inset around the letters. */
+.is-placed .typ-table-wrap,
+.is-placed .typ-table {
+    margin: 0;
+}
+
+.is-placed .typ-table td .vline {
+    min-height: 0;
+}
+
+.is-placed .typ-table td > .vline:first-child {
+    text-box: trim-start cap alphabetic;
+}
+
+.is-placed .typ-table td > .vline:last-child {
+    text-box: trim-end cap alphabetic;
+}
+
+.is-placed .typ-table td > .vline:only-child {
+    text-box: trim-both cap alphabetic;
+}
+
+/* Under its open code a table stays where it is. */
+.typ-wasm-live-preview:has(> .typ-table-wrap) {
+    display: block;
+}
+
+.typ-wasm-live-preview .typ-table-hover-chip,
+.typ-wasm-live-preview .table-corner-btn {
+    display: none;
 }
 
 .typ-table td.td-selected {
@@ -4578,39 +4750,128 @@ body.file-viewer-open .fab-outline {
     vertical-align: 0.55em;
 }
 
-/* Code that prints nothing here: a mark in the margin, opened on demand. */
-.is-placed .wysiwyg-block.is-chip:not(.is-open) {
-    width: 20px !important;
-    height: 13px;
-    border-radius: 3px;
-    cursor: pointer;
+/* Code that prints nothing here: one line of it, opened on demand. It lies in
+   the space the page has there, or in the margin (see findSlots). */
+.is-placed .wysiwyg-block.is-chip:not(.is-open, .is-tagged) {
+    z-index: 2;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content !important;
+    max-width: var(--chip-w, 20px);
+    height: 15px;
+    padding: 0 5px;
+    border-radius: 4px;
     overflow: hidden;
+    background: light-dark(#f3f4f5, #2b2e32);
+    box-shadow: inset 0 0 0 1px var(--pill-border);
+    color: var(--text-muted);
+    font: 500 10px/15px var(--font-mono);
+    white-space: pre;
+    user-select: none;
+    cursor: pointer;
 }
 
-.is-placed .is-chip:not(.is-open) > *,
-.is-placed .is-chip.is-label:not(.is-open)::before {
+.is-placed .is-chip:not(.is-open) > * {
     display: none;
 }
 
 .is-placed .is-chip:not(.is-open)::before {
-    content: attr(data-chip);
-    display: block;
-    text-align: center;
-    font: 600 9px/13px var(--font-mono);
-    color: var(--text-muted);
-    opacity: 0.7;
+    content: attr(data-code);
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-.is-placed .is-chip:not(.is-open, .is-label):hover {
-    background: var(--pill-bg);
+/* How much more there is than the line shows. */
+.is-placed .is-chip.is-inline:not(.is-open, [data-more=""])::after {
+    content: attr(data-more);
+    flex: none;
+    font-family: var(--font-sans);
+    font-size: 9px;
+    opacity: 0.75;
+}
+
+.is-placed .is-chip:not(.is-open):hover {
+    color: var(--text-main);
+    box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.is-placed .is-chip.is-selected:not(.is-open) {
+    background: light-dark(#d5e6e8, #24474b);
+    color: var(--text-main);
+}
+
+/* In the left margin, up against the text. */
+.is-placed .is-chip.is-before:not(.is-open) {
+    translate: -100% 0;
+}
+
+.is-placed .wysiwyg-block.is-chip.is-mini:not(.is-open, .is-tagged) {
+    justify-content: center;
+    width: 20px !important;
+    padding: 0;
+}
+
+.is-placed .is-chip.is-mini:not(.is-open)::before {
+    content: attr(data-chip);
+    font-size: 9px;
+}
+
+/* A label on its own line shows in what it labels. */
+.is-placed .wysiwyg-block.is-chip.is-label:not(.is-open, .is-tagged) {
+    width: 20px !important;
+    max-width: none;
+    background: none;
+    box-shadow: none;
+}
+
+.is-placed .is-chip.is-label:not(.is-open)::before {
+    display: none;
 }
 
 .is-placed .is-chip.is-open {
     z-index: 6;
-    padding: 4px;
     border-radius: 6px;
     background: var(--bg-page);
-    box-shadow: 0 0 0 1px var(--pill-border), 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+
+/* A code editor is the whole of what opens. */
+.is-placed .is-chip.is-open > .code-group-box,
+.is-placed .is-chip.is-open > .typ-wasm-block-editor > .code-group-box {
+    margin: 0;
+}
+
+.is-placed .is-chip.is-open:has(.code-group-box) {
+    box-shadow: 0 8px 28px rgba(0, 0, 0, 0.18);
+}
+
+/* One line of code is typed in the chip itself, which stays where it is. */
+.is-placed .wysiwyg-block.is-chip.is-open:not(:has(.code-group-box)) {
+    width: fit-content !important;
+    padding: 0 5px;
+    border-radius: 4px;
+    background: light-dark(#f3f4f5, #2b2e32);
+    box-shadow: 0 0 0 1px var(--accent);
+}
+
+.is-placed .is-chip.is-open:not(:has(.code-group-box)) > .vline {
+    height: auto !important;
+    min-height: 15px;
+    margin: 0 !important;
+    font-size: 10px;
+    line-height: 15px;
+}
+
+.is-placed .is-chip.is-open .src-expanded {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+    font-size: 10px !important;
+    line-height: 15px !important;
 }
 
 .is-placed .is-hole {
@@ -5006,6 +5267,7 @@ button.typ-include-result:focus-visible {
     .main-area,
     .lsp-popup,
     .table-context-menu,
+    .color-pop,
     .status-toast,
     .modal-backdrop {
         display: none !important;
@@ -5834,8 +6096,13 @@ body.ruler-dragging-y * {
     outline-offset: 1px;
 }
 
-.history-view :is(.history-stage, .history-scroller):focus-visible {
+.history-view .history-stage:focus-visible {
     outline-offset: -2px;
+}
+
+/* The marked version shows where the keys go. */
+.history-view .history-scroller:focus-visible {
+    outline: none;
 }
 
 .history-main {
@@ -6326,4 +6593,248 @@ body.ruler-dragging-y * {
     .history-panel-title { padding: 10px 16px 6px; }
     .history-marker-time { display: none; }
     .history-view .btn-export span { display: none; }
+}
+
+/* ---------- Touch ----------
+   Phones and tablets. Everything for fingers is in here, so that nothing of it
+   shows with a mouse; src/touch.js has the gestures. */
+.touch-layer,
+.touch-bar {
+    display: none;
+}
+
+@media (pointer: coarse) {
+    /* --app-h is the window minus the on-screen keyboard. */
+    body {
+        position: relative;
+        height: var(--app-h, 100dvh);
+        overscroll-behavior: none;
+        -webkit-tap-highlight-color: transparent;
+        -webkit-text-size-adjust: 100%;
+        text-size-adjust: 100%;
+    }
+
+    button,
+    [role="menuitem"],
+    [role="tab"] {
+        touch-action: manipulation;
+    }
+
+    /* Safari zooms into fields with smaller text than this. */
+    input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]),
+    select,
+    textarea,
+    .cm-editor {
+        font-size: 16px !important;
+    }
+
+    .app-chrome {
+        padding-top: env(safe-area-inset-top);
+        padding-left: max(6px, env(safe-area-inset-left));
+        padding-right: max(6px, env(safe-area-inset-right));
+    }
+
+    .titlebar { padding-bottom: 2px; }
+    .doc-name-row { height: 30px; }
+    .doc-title-input { height: 30px; }
+    .doc-file-chevron { min-width: 32px; min-height: 30px; }
+
+    .menubar {
+        height: 38px;
+        overscroll-behavior-x: contain;
+    }
+
+    .menubar-btn {
+        height: 36px;
+        padding: 0 11px;
+        font-size: 15px;
+        flex-shrink: 0;
+    }
+
+    .btn.btn-export { height: 40px; }
+    .compiler-badge { min-width: 36px; height: 36px; }
+
+    .formatbar { height: 48px; }
+
+    .formatbar-scroll {
+        overflow-x: auto;
+        overscroll-behavior-x: contain;
+        scrollbar-width: none;
+        border-radius: 999px;
+    }
+
+    .formatbar-scroll::-webkit-scrollbar { display: none; }
+
+    .tb-btn,
+    .tb-btn.tb-btn-sm,
+    .side-icon-btn {
+        min-width: 40px;
+        height: 40px;
+    }
+
+    .tb-btn .ui-icon { width: 20px; height: 20px; }
+    .tb-btn .tb-mini-caret { width: 11px; height: 11px; }
+    .tb-color-bar { left: 11px; right: 11px; bottom: 9px; }
+    .tb-size-input { width: 46px; height: 36px; border-radius: 8px; }
+    .side-btn { height: 40px; padding: 0 14px; font-size: 14px; }
+    .modal-input, .pkg-input { height: 44px; }
+    .sidebar-tab { min-height: 40px; }
+    .outline-item, .file-row { min-height: 42px; font-size: 15px; }
+    .palette-item { min-height: 44px; font-size: 15px; }
+
+    .modal-backdrop {
+        bottom: auto;
+        height: var(--app-h, 100dvh);
+    }
+
+    .palette-backdrop { padding-top: max(12px, env(safe-area-inset-top)); }
+    .palette-list { max-height: calc(var(--app-h, 100dvh) - 90px); }
+
+    /* Menus are lists that scroll; what a submenu holds unfolds in them. */
+    .dropdown-menu:not(.menu-icons-row) {
+        max-height: calc(var(--app-h, 100dvh) - 110px);
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        background: var(--bg-surface);
+    }
+
+    .dropdown-menu:not(.menu-icons-row)::before,
+    .dropdown-menu:not(.menu-icons-row, .menu-doc-files)::after,
+    .dropdown-submenu::before,
+    .dropdown-submenu::after {
+        content: none;
+    }
+
+    .menu-item {
+        flex-shrink: 0;
+        min-height: 44px;
+        padding: 0 12px;
+        font-size: 16px;
+    }
+
+    .menu-kbd { display: none; }
+    .menu-item.has-submenu { flex-wrap: wrap; }
+    .menu-item.has-submenu > .mi { margin-block: 14px; }
+
+    .dropdown-submenu {
+        position: static;
+        flex-basis: 100%;
+        width: 100%;
+        min-width: 0;
+        margin-bottom: 6px;
+        padding: 0 0 0 14px;
+        box-shadow: none;
+        background: none;
+    }
+
+    .menu-item.has-submenu:not(.submenu-open) > .dropdown-submenu { display: none; }
+    .menu-item.submenu-open > .submenu-caret { rotate: 90deg; }
+
+    .table-grid { grid-template-columns: repeat(8, 30px) !important; }
+    .table-grid-cell { width: 30px; height: 30px; border-radius: 5px; }
+    .color-grid { grid-template-columns: repeat(10, 28px); gap: 4px; }
+    .color-cell { width: 28px; height: 28px; border-radius: 6px; }
+    .color-cell[aria-pressed="true"]::after { left: 11px; top: 7px; }
+
+    .status-footer {
+        min-height: 40px;
+        padding-inline: max(12px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+        padding-bottom: env(safe-area-inset-bottom);
+        font-size: 13px;
+    }
+
+    .footer-btn { min-width: 36px; height: 36px; }
+    .footer-page-input { height: 30px; min-width: 30px; }
+    .zoom-field, .zoom-input { height: 32px; }
+    .zoom-input { width: 58px; }
+    .footer-btn.footer-zoom-caret { min-width: 28px; width: 28px; }
+
+    .fab-outline { bottom: calc(56px + env(safe-area-inset-bottom)); }
+
+    .workspace {
+        overscroll-behavior: contain;
+        scrollbar-gutter: auto;
+        -webkit-touch-callout: none;
+    }
+
+    /* Two fingers zoom the page, not the app around it. */
+    .app-chrome,
+    .status-footer,
+    .workspace:not(.source-mode) { touch-action: pan-x pan-y; }
+    .typst-page.is-pinching { will-change: transform; }
+
+    /* The keyboard leaves little room: what is not for typing makes way. */
+    .keyboard-open :is(.status-footer, .fab-outline) { display: none; }
+    .keyboard-tight .titlebar { display: none; }
+
+    .is-placed .wysiwyg-block.is-chip.is-open:not(:has(.code-group-box)) > .vline,
+    .is-placed .is-chip.is-open .src-expanded {
+        font-size: 16px !important;
+        line-height: 24px !important;
+    }
+
+    .touch-layer {
+        position: absolute;
+        inset: 0;
+        z-index: 41;
+        pointer-events: none;
+    }
+
+    .touch-layer.open { display: block; }
+
+    /* As large on the screen at any zoom. The box is for the finger, the dot
+       in it for the eye. */
+    .sel-handle {
+        position: absolute;
+        width: 44px;
+        height: 44px;
+        margin-left: -22px;
+        transform: scale(var(--unscale, 1));
+        transform-origin: 50% 0;
+        pointer-events: auto;
+        touch-action: none;
+    }
+
+    .sel-handle::before {
+        content: "";
+        position: absolute;
+        top: 0;
+        left: 22px;
+        width: 18px;
+        height: 18px;
+        border-radius: 0 999px 999px 999px;
+        background: var(--accent);
+    }
+
+    .sel-handle.is-start::before {
+        left: 4px;
+        border-radius: 999px 0 999px 999px;
+    }
+
+    .touch-bar.open { display: flex; }
+
+    .touch-bar {
+        position: fixed;
+        z-index: 60;
+        padding: 3px;
+        border-radius: 14px;
+        background: var(--bg-surface);
+        box-shadow: var(--shadow-pop);
+        user-select: none;
+        -webkit-user-select: none;
+    }
+
+    .touch-bar button {
+        min-height: 40px;
+        padding: 0 13px;
+        border: 0;
+        border-radius: 11px;
+        background: none;
+        color: var(--text-main);
+        font-size: 15px;
+        font-weight: 500;
+        white-space: nowrap;
+    }
+
+    .touch-bar button:active { background: var(--bg-active); }
 }

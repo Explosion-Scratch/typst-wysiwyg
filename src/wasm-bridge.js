@@ -392,7 +392,47 @@ var LABEL_PROBE = `
 // Every block and snippet of a render asks about the same two texts, so what
 // they share at each end is kept for the last pair (it is the same both ways).
 var sharedEnds = { a: null, b: null, pre: 0, suf: 0 };
-function mapOffset(offset, a, b) {
+// The pieces two texts have in common, line by line and in order, as [offset in
+// a, offset in b]. An edit in one place must not hide what is the same up to
+// the next one.
+function sharedChunks(a, b) {
+  var linesIn = function(text) {
+    var at = 0;
+    return text.split('\n').map(function(line) {
+      var start = at;
+      at += line.length + 1;
+      return { text: line, start: start };
+    });
+  };
+  if (!a || !b) return [];
+  var from = linesIn(a);
+  var to = linesIn(b);
+  var chunks = [];
+  if (from.length === to.length) {
+    from.forEach(function(line, i) {
+      var other = to[i];
+      var max = Math.min(line.text.length, other.text.length);
+      var end = 0;
+      while (end < max && line.text.charCodeAt(line.text.length - 1 - end) === other.text.charCodeAt(other.text.length - 1 - end)) end++;
+      chunks.push([line.start, other.start]);
+      if (end < line.text.length || end < other.text.length) chunks.push([line.start + line.text.length - end, other.start + other.text.length - end]);
+    });
+    return chunks;
+  }
+  var next = 0;
+  from.forEach(function(line) {
+    if (line.text.trim().length < 3) return;
+    for (var k = next; k < to.length && k < next + 60; k++) {
+      if (to[k].text !== line.text) continue;
+      chunks.push([line.start, to[k].start]);
+      next = k + 1;
+      return;
+    }
+  });
+  return chunks;
+}
+
+export function mapOffset(offset, a, b) {
   if (a === b) return offset;
   var known = (sharedEnds.a === a && sharedEnds.b === b) || (sharedEnds.a === b && sharedEnds.b === a);
   if (!known) {
@@ -401,13 +441,24 @@ function mapOffset(offset, a, b) {
     while (n < max && a.charCodeAt(n) === b.charCodeAt(n)) n++;
     var m = 0;
     while (m < max - n && a.charCodeAt(a.length - 1 - m) === b.charCodeAt(b.length - 1 - m)) m++;
-    sharedEnds = { a: a, b: b, pre: n, suf: m };
+    sharedEnds = { a: a, b: b, pre: n, suf: m, chunks: sharedChunks(a.slice(n, a.length - m), b.slice(n, b.length - m)) };
   }
   var pre = sharedEnds.pre;
   var suf = sharedEnds.suf;
   if (offset <= pre) return offset;
   if (offset >= a.length - suf) return offset + b.length - a.length;
-  return Math.min(offset, b.length - suf);
+  // Between two edits: from the closest text above that is in both.
+  var isSwapped = sharedEnds.a !== a;
+  var from = isSwapped ? 1 : 0;
+  var at = offset - pre;
+  var to = at;
+  var limit = b.length - suf - pre;
+  for (var i = 0; i < sharedEnds.chunks.length; i++) {
+    var chunk = sharedEnds.chunks[i];
+    if (chunk[from] > at) { limit = Math.min(limit, chunk[1 - from]); break; }
+    to = chunk[1 - from] + at - chunk[from];
+  }
+  return pre + Math.min(to, limit);
 }
 
 var TypstWasmBridge = {
@@ -2467,7 +2518,7 @@ var TypstWasmBridge = {
         self._checkNodes = astNodes;
         self._checkHealing(cb);
       });
-    }, self._layoutPending ? 0 : Math.max(EditorConfig.timing.fastDiagDebounceMs, Math.min(4000, Math.round((self.lastCompileMs || 0) * 0.5))));
+    }, self._layoutPending ? 0 : Math.max(self._docWorker ? EditorConfig.timing.workerProbeDebounceMs : EditorConfig.timing.fastDiagDebounceMs, Math.min(4000, Math.round((self.lastCompileMs || 0) * 0.5))));
   },
 
   // Compile a source that is not the open document (an earlier version, a

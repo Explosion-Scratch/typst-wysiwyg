@@ -23,7 +23,7 @@ import { noteEdit } from './history-store.js';
 import { recallCursor, saveSession } from './session-store.js';
 import { lightSvg } from './svg-light.js';
 import { isDarkColor, themeCssColors, themeSvgColors } from './theme.js';
-import { coveredBy } from './view-insets.js';
+import { coveredBy, isTouch, mayFocusText } from './view-insets.js';
 
 TypstBidirectionalCursor.wasmBridge = TypstWasmBridge;
 
@@ -520,8 +520,16 @@ TypstWYSIWYGEditor.prototype.applyPageSetRule = function(pageRules) {
   this.applyPageDimensionsFromConfig();
 };
 
+// Removing what has the focus closes the on-screen keyboard. The hidden field
+// takes over before code that is being edited goes.
+TypstWYSIWYGEditor.prototype.holdKeyboard = function() {
+  if (!isTouch() || this.viewMode !== 'wysiwyg' || !this._activeInlineCm) return;
+  if (this._activeInlineCm.hostEl.contains(document.activeElement)) this.hiddenInput.focus({ preventScroll: true });
+};
+
 TypstWYSIWYGEditor.prototype.destroyActiveInlineCm = function() {
   if (this._activeInlineCm) {
+    this.holdKeyboard();
     try {
       this._activeInlineCm.instance.destroy();
     } catch (_) {}
@@ -532,6 +540,7 @@ TypstWYSIWYGEditor.prototype.destroyActiveInlineCm = function() {
 TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
   var nextMode = (mode === 'source' || mode === 'svg') ? mode : 'wysiwyg';
   if (this.viewMode === nextMode) return;
+  var focusText = mayFocusText();
   // Switching back and forth without scrolling returns to the same place.
   var seen = this.captureScrollPlace();
   var place = this._scrollPlace && this._scrollPlace.seen === seen ? this._scrollPlace.offset : seen;
@@ -572,14 +581,15 @@ TypstWYSIWYGEditor.prototype.setViewMode = function(mode) {
       this._sourceCm.setFileUri(TypstVFS.activeFile);
       this._sourceCm.setValue(this.rawSource, cur.anchor, cur.head);
       this.syncSourceDiagnostics();
-      this._sourceCm.focus();
+      if (focusText) this._sourceCm.focus();
     }
   }
 
   this.render(true);
   this.updateResponsiveScale();
   if (this.scheduleRulerUpdate) this.scheduleRulerUpdate();
-  if (nextMode === 'wysiwyg' && this.hiddenInput) this.hiddenInput.focus({ preventScroll: true });
+  if (nextMode === 'wysiwyg' && this.hiddenInput && focusText) this.hiddenInput.focus({ preventScroll: true });
+  if (nextMode === 'svg' && isTouch()) this.hiddenInput.blur();
   this.scheduleSessionSave();
   // Again after the browser has laid the new view out (CodeMirror measures
   // its lines in a frame of its own).
@@ -805,7 +815,19 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
     self.cursors = [{ anchor: clamped, head: clamped, preferredX: null }];
     self.render(true);
     self.scrollCursorIntoView();
-    self.hiddenInput.focus({ preventScroll: true });
+    // Straight on into other code: its editor has the focus.
+    if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
+  };
+
+  // To the source line above or below, at the same distance from the left.
+  var exitToLine = function(dir) {
+    var view = cmStateRef.instance.view;
+    var coords = view.coordsAtPos(view.state.selection.main.head);
+    var x = coords ? self.cursorEngine.clientToModel(coords.left, coords.top).x : 0;
+    var target = self.offsetInLineBeside(cmStateRef.start, cmStateRef.end, dir, x);
+    if (target === null) return;
+    exitBlock(target);
+    if (self.cursors[0] && !self._activeInlineCm) self.cursors[0].preferredX = x;
   };
 
   cmStateRef.instance = createTypstCodeEditor({
@@ -839,16 +861,8 @@ TypstWYSIWYGEditor.prototype.mountOrUpdateInlineCm = function(blockEl, cmCfg) {
       self.updateFooterStats();
       self.updateDebugInspector();
     },
-    onExitUp: function() {
-      if (cmStateRef.start > 0) {
-        exitBlock(cmStateRef.start - 1);
-      }
-    },
-    onExitDown: function() {
-      if (cmStateRef.end < self.rawSource.length) {
-        exitBlock(cmStateRef.end + 1);
-      }
-    },
+    onExitUp: function() { exitToLine(-1); },
+    onExitDown: function() { exitToLine(1); },
     onExitLeft: function() {
       if (cmStateRef.start > 0) {
         exitBlock(cmStateRef.start - 1);
@@ -1306,6 +1320,7 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
 
   var keep = new Set(nextEls);
   if (changed) {
+    if (activeBlockEl && !keep.has(activeBlockEl)) this.holdKeyboard();
     Array.prototype.slice.call(container.children).forEach(function(child) {
       if (keep.has(child) || (prevBlocks.length && isPageDecoration(child))) return;
       container.removeChild(child);
@@ -1534,13 +1549,18 @@ TypstWYSIWYGEditor.prototype.scrollCursorIntoView = function() {
     };
   }
   if (!caretRect || (caretRect.height <= 0 && caretRect.width <= 0)) return;
+  this.scrollIntoView(caretRect);
+};
+
+TypstWYSIWYGEditor.prototype.scrollIntoView = function(caretRect) {
   var view = this.visibleRect();
   if (view.width <= 0 && view.height <= 0) return;
   var viewLeft = view.left;
   var viewRight = view.right;
   var viewTop = view.top;
   var viewBottom = view.bottom;
-  var padX = Math.min(28, Math.floor(view.width * 0.25));
+  // Phones show the text up to the edges of the screen.
+  var padX = Math.min(isTouch() ? 4 : 28, Math.floor(view.width * 0.25));
   var padY = Math.min(28, Math.floor(view.height * 0.25));
 
   if (caretRect.left < viewLeft + padX) {
@@ -1994,6 +2014,13 @@ TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffs
   return out;
 };
 
+// A table is edited in its cells. Its code opens from around them (the `#table`
+// chip, or the caret going there) and stays open for as long as the caret is in it.
+TypstWYSIWYGEditor.prototype.isTableCodeOpen = function(n, start, end) {
+  if (this._activeInlineCm && this._activeInlineCm.key === 'wb:' + start) return this.isCodeBlockFocused(start, end);
+  return this.isCodeBlockFocused(start, Math.max(n.callStart, n.headerEnd - 1)) || this.isCodeBlockFocused(n.end - 1, end);
+};
+
 TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
   var blocks = [];
   var enumCounter = 1;
@@ -2005,7 +2032,8 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
     }
 
     var cmConfig = null;
-    // Lines being typed below a rendered block, see absorbOpenCode.
+    // Lines being typed around a rendered block, see absorbOpenCode.
+    var editStart = n.leadStart !== undefined ? n.leadStart : n.callStart;
     var editEnd = n.tailEnd || n.end;
     var html = '';
 
@@ -2082,6 +2110,18 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       if (dFocused) {
         cmConfig = { key: 'dir:' + dStart, start: dStart, end: n.end };
       }
+    } else if (n.type === 'table-block' && this.isTableCodeOpen(n, editStart, editEnd)) {
+      this._tableCodeOpen = true;
+      var tableHtml = this.renderBlockNodes([n], scope, null, enumCounter).html;
+      this._tableCodeOpen = false;
+      var tableErr = this.getRegionError(n.callStart, n.end);
+      this._lastDrawing = { file: TypstVFS.activeFile, at: n.callStart, html: tableHtml };
+      html =
+        '<div class="typ-wasm-block-editor">' +
+          '<div class="typ-wasm-live-preview" data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + tableHtml + '</div>' +
+          this.renderCodeEditorBox(editStart, editEnd, '#', true, scope, Boolean(tableErr), tableErr) +
+        '</div>';
+      cmConfig = { key: 'wb:' + editStart, start: editStart, end: editEnd, previewHtml: tableHtml, isError: Boolean(tableErr), errorObj: tableErr };
     } else if (n.type === 'typst-wasm-block') {
       var wbRaw = this.rawSource.slice(n.callStart, n.end);
       var wbSlotKey = this.nextSlotKey('block-typst:' + (n.fnName || 'block'));
@@ -2096,7 +2136,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
             : this.renderTypstBlockSvgState(wbRaw, n.fnName, wbSlotKey, n.callStart);
       var wbHasVisibleSvg = Boolean(wbState.svg && this.isVisibleSvg(wbState.svg));
       var wbSvgHtml = wbHasVisibleSvg ? wbState.html : '';
-      var cmOnThisBlock = Boolean(this._activeInlineCm && this._activeInlineCm.start === n.callStart);
+      var cmOnThisBlock = Boolean(this._activeInlineCm && this._activeInlineCm.start === editStart);
       var dismissed = Boolean(
         this._dismissedBlockAt !== null &&
         this._dismissedBlockAt >= n.callStart && this._dismissedBlockAt <= n.end &&
@@ -2106,8 +2146,13 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         this.cursors[0].anchor === this.cursors[0].head &&
         this.cursors[0].head === this._dismissedBlockAt
       );
-      var wbFocused = !dismissed && this.isRangeFocused(n.callStart, editEnd, true);
+      var wbFocused = !dismissed && this.isRangeFocused(editStart, editEnd, true);
       var wbHasRenderError = Boolean(n.healed || (!n.awaitingBody && n.incomplete) || (wbState.error && !wbHasVisibleSvg));
+      // While its code is broken a block looks as it last did, so that nothing
+      // below it moves.
+      var wbLast = this._lastDrawing;
+      if (wbFocused && wbHasVisibleSvg) this._lastDrawing = { file: TypstVFS.activeFile, at: n.callStart, html: extractSvgPlaceholders(wbState.svg) };
+      else if (wbFocused && !wbState.svg && wbLast && wbLast.at === n.callStart && wbLast.file === TypstVFS.activeFile) wbSvgHtml = wbLast.html;
       var wbIncludeData = n.includePath
         ? ' data-include-file="' + escapeHtml(n.includePath) + '" aria-label="Open included file: ' + escapeHtml(n.includePath) + '" title="Open included file: ' + escapeHtml(n.includePath) + '"'
         : '';
@@ -2126,11 +2171,11 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         html =
           '<div class="typ-wasm-block-editor">' +
             (wbSvgHtml ? (wbPreviewOpen + ' data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + wbSvgHtml + wbPreviewClose) : '') +
-            this.renderCodeEditorBox(n.callStart, editEnd, '#', true, scope, wbHasRenderError, wbState.error) +
+            this.renderCodeEditorBox(editStart, editEnd, '#', true, scope, wbHasRenderError, wbState.error) +
           '</div>';
         cmConfig = {
-          key: 'wb:' + n.callStart,
-          start: n.callStart,
+          key: 'wb:' + editStart,
+          start: editStart,
           end: editEnd,
           previewHtml: wbSvgHtml || undefined,
           includePath: n.includePath,
@@ -2148,11 +2193,12 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         html = this.renderCodeEditorBox(n.callStart, n.end, '#', false, scope, wbHasRenderError, wbState.error);
       }
     } else if (n.type === 'codeblock') {
-      var cbFocused = this.isCodeBlockFocused(n.start, editEnd);
+      var codeStart = n.leadStart !== undefined ? n.leadStart : n.start;
+      var cbFocused = this.isCodeBlockFocused(codeStart, editEnd);
       var cbRaw = this.rawSource.slice(n.start, n.end);
       if (cbFocused) {
-        html = this.renderCodeEditorBox(n.start, editEnd, '```', true, scope);
-        cmConfig = { key: 'cb:' + n.start, start: n.start, end: editEnd };
+        html = this.renderCodeEditorBox(codeStart, editEnd, '```', true, scope);
+        cmConfig = { key: 'cb:' + codeStart, start: codeStart, end: editEnd };
       } else {
         var cbSvg = this.renderTypstBlockSvgHtml(cbRaw, 'raw', this.nextSlotKey('codeblock'), n.start);
         if (cbSvg && cbSvg.indexOf('<svg') !== -1) {
@@ -2167,20 +2213,20 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         }
       }
     } else if (n.type === 'block-math') {
-      var bmActive = this.isCodeBlockFocused(n.callStart, editEnd);
+      var bmActive = this.isCodeBlockFocused(editStart, editEnd);
       var fullBlockMathRaw = this.rawSource.slice(n.callStart, n.end);
       var bmSlotKey = this.nextSlotKey('block-math');
       var renderedBlockSvg = this.renderMathSnippetState(fullBlockMathRaw, n.mathSrc, scope, true, bmSlotKey, n.callStart).html;
       if (bmActive) {
-        if (fullBlockMathRaw.indexOf('\n') !== -1) {
+        if (this.rawSource.slice(editStart, editEnd).indexOf('\n') !== -1) {
           html =
             '<div class="math-wrapper typ-math-block">' +
               '<div class="math-live-tooltip">' + renderedBlockSvg + '</div>' +
-              this.renderCodeEditorBox(n.callStart, editEnd, '$', true, scope) +
+              this.renderCodeEditorBox(editStart, editEnd, '$', true, scope) +
             '</div>';
           cmConfig = {
-            key: 'bm:' + n.callStart,
-            start: n.callStart,
+            key: 'bm:' + editStart,
+            start: editStart,
             end: editEnd,
             previewHtml: renderedBlockSvg,
           };
@@ -2237,7 +2283,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
     }
 
     blocks.push({
-      start: n.callStart !== undefined ? n.callStart : n.start,
+      start: editStart !== undefined ? editStart : n.start,
       end: editEnd,
       html: html,
       cmConfig: cmConfig,
@@ -2394,7 +2440,7 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       this.tableRegistry.push(n);
       var tblOwnerId = 'own-b' + n.callStart;
       var tblClosePos = n.end - 1;
-      var tblHeaderFocused = this.isHeaderFocused(n.callStart, Math.max(n.callStart, n.headerEnd - 1)) || this.isHeaderFocused(tblClosePos, n.end);
+      var tblHeaderFocused = !this._tableCodeOpen && (this.isHeaderFocused(n.callStart, Math.max(n.callStart, n.headerEnd - 1)) || this.isHeaderFocused(tblClosePos, n.end));
 
       var cellTdStyle = [];
       if (n.parsedArgs && n.parsedArgs.inset) {
@@ -2566,6 +2612,8 @@ TypstWYSIWYGEditor.prototype.checkMarker = function(n) {
   if (!svg) return null;
   var marker = markerOf(svg);
   noteCheckbox(this.rawSource, state, Boolean(marker));
+  // Drawn in advance, so that it changes at once when it is clicked.
+  if (marker) TypstWasmBridge.getSnippetRenderState(sampleItem(state === 'x' ? ' ' : 'x'), this.rawSource, 'inline-typst', 'check-next:' + n.markerStart, null, n.start);
   if (!marker || this.isRangeFocused(n.markerEnd, n.markerEnd + 3, true)) return null;
   return Object.assign({ state: state }, marker);
 };
@@ -2886,7 +2934,7 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
       var mathState = this.renderMathSnippetState('$' + tok.mathSrc + '$', tok.mathSrc, scope, false, mSlotKey, tok.start);
       if (mActive) {
         out +=
-          '<span class="math-wrapper">' +
+          '<span class="math-wrapper" data-shown="' + escapeHtml(this._placed && mathState.svg ? lineTextOf(mathState.svg, -Infinity, Infinity) : '') + '">' +
             '<span class="math-live-tooltip">' + mathState.html + '</span>' +
             '<span class="src-expanded">' +
               TypstSyntaxHighlighter.renderSyntaxSpan(rawMathFull, tok.start, 'chip-inner', scope) +
@@ -2930,9 +2978,9 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
 // Citations render through Typst only when every cited key exists in a
 // bibliography file. References to labels show the words the full compile
 // reported for them; anything unresolved stays a source chip.
-TypstWYSIWYGEditor.prototype.renderCiteToken = function(tok, scope) {
+TypstWYSIWYGEditor.prototype.renderCiteToken = function(tok, scope, isClosed) {
   var raw = this.rawSource.slice(tok.start, tok.end);
-  var focused = this.isInlinePillFocused(tok.start, tok.end);
+  var focused = !isClosed && this.isInlinePillFocused(tok.start, tok.end);
   var segAttrs = ' data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + Math.min(tok.end, tok.start + 1) + '"';
   var title = '';
 
@@ -2953,7 +3001,9 @@ TypstWYSIWYGEditor.prototype.renderCiteToken = function(tok, scope) {
       }
       cursor = it.end;
     }
-    return '<span class="src-expanded typ-cite typ-cite-src">' + parts + '</span>';
+    // What it prints tells which of Typst's lines it is on.
+    var printed = this.renderCiteToken(tok, scope, true).replace(/<svg[\s\S]*?<\/svg>|<[^>]*>/g, '');
+    return '<span class="src-expanded typ-cite typ-cite-src" data-shown="' + printed.replace(/"/g, '&quot;') + '">' + parts + '</span>';
   }
 
   var source = this.rawSource;

@@ -12,11 +12,13 @@ import { TypstScopeEvaluator } from './scope.js';
 import { closeFileViewer, isActionAllowed, isViewerFile, openFileViewer } from './file-viewer.js';
 import { rememberCursor, saveDirectoryHandle } from './session-store.js';
 import { icon } from './icons.js';
+import { openColorPicker, withFill } from './color-picker.js';
 import { capture as captureVersion, renameHistory } from './history-store.js';
 import { leadingEntries, topLevelStatements } from './preamble.js';
 import { setTheme, themeSvgColors } from './theme.js';
 import { classifyTypstOffset } from './typst-mode.js';
 import { blankInert } from './doc-context.js';
+import { isTouch } from './view-insets.js';
 
 TypstWYSIWYGEditor.prototype.promptImagePasteUpload = function(fileOrBlob) {
   var self = this;
@@ -481,7 +483,7 @@ TypstWYSIWYGEditor.prototype.fillThumbnails = function(pane) {
         '<div class="thumb-preview thumb-loading" style="aspect-ratio:' + ratio + '">' + spinner + '</div>' +
         '<div class="thumb-label">' + (p + 1) + '</div>' +
       '</div>';
-    }).join('');
+    }).join('') + '<button type="button" class="thumb-new-page" data-new-page style="aspect-ratio:' + ratio + '" data-tooltip="New page" aria-label="New page">' + icon('plus') + '</button>';
   }
   var step = function() {
     var now = TypstWasmBridge.pageBodies;
@@ -555,8 +557,6 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
         }
         oHtml += '</nav>';
       }
-      var pageRatio = (TypstWasmBridge.pageWidthPt || 595) + ' / ' + (TypstWasmBridge.pageHeightPt || 842);
-      oHtml += '<button type="button" class="outline-new-page" data-new-page style="aspect-ratio:' + pageRatio + '" data-tooltip="New page" aria-label="New page">' + icon('plus') + '</button>';
       outlinePane.innerHTML = oHtml;
     } else {
       var existingItems = outlinePane.querySelectorAll('.outline-item[data-outline-offset]');
@@ -772,7 +772,11 @@ TypstWYSIWYGEditor.prototype.updateResponsiveScale = function() {
   var wsClientW = this.workspaceEl.clientWidth;
   if (wsClientW <= 0) return;
   var pageBaseW = EditorConfig.page.widthPx;
-  var scaleKey = wsClientW + '|' + pageBaseW + '|' + (this.zoomFactor === null ? 'fit' : this.zoomFactor) + '|' + this.viewMode;
+  // On a phone the text fills the screen; its margins are a swipe away.
+  var pg = EditorConfig.page;
+  var isPhone = isTouch() && wsClientW < 600;
+  var margin = isPhone ? Math.max(0, Math.min(pg.paddingH, pg.paddingRight != null ? pg.paddingRight : pg.paddingH) - 14) : 0;
+  var scaleKey = wsClientW + '|' + pageBaseW + '|' + margin + '|' + (this.zoomFactor === null ? 'fit' : this.zoomFactor) + '|' + this.viewMode;
   if (this._lastScaleKey === scaleKey) {
     this.syncScaleStageHeight();
     return;
@@ -783,15 +787,19 @@ TypstWYSIWYGEditor.prototype.updateResponsiveScale = function() {
   var availW = Math.max(120, wsClientW - workspaceGutter);
   this.pageEl.style.width = pageBaseW + 'px';
 
-  var fitScale = availW < pageBaseW
-    ? Math.max(EditorConfig.page.minScale, +(availW / pageBaseW).toFixed(3))
+  var shownW = pageBaseW - 2 * margin;
+  var fitScale = availW < shownW
+    ? Math.max(EditorConfig.page.minScale, +(availW / shownW).toFixed(3))
     : 1;
+  this._fitScale = fitScale;
+  this._fitLeft = isPhone ? margin * fitScale : null;
   var scale = this.zoomFactor !== null ? this.zoomFactor : fitScale;
   this.cursorEngine.scale = scale;
 
   this.scaleStageEl.style.width = Math.round(pageBaseW * scale) + 'px';
   this.pageEl.style.transform = scale !== 1 ? ('scale(' + scale + ')') : 'none';
   this.syncScaleStageHeight();
+  if (isPhone && this.zoomFactor === null) this.workspaceEl.scrollLeft = margin * scale;
 
   var zoomInput = document.getElementById('zoomInput');
   if (zoomInput && document.activeElement !== zoomInput) zoomInput.value = Math.round(scale * 100) + '%';
@@ -951,10 +959,12 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
   var textCall = this.findEnclosingFuncCall('text', head);
   var textFillActive = false;
   var activeFontSize = '';
+  var fillNow = (textRules.fill && textRules.fill.hex) ? textRules.fill : null;
   if (textCall && textCall.hasArgs) {
     var tcArgs = TypstScopeEvaluator.parseArgsAndCells(textCall.argsStr, textCall.argsStart + 1, scope);
     if (tcArgs.fill || tcArgs._pos.some(function(p) { return p.type === 'color'; })) {
       textFillActive = true;
+      fillNow = tcArgs.fill || tcArgs._pos.find(function(p) { return p.type === 'color'; });
     }
     if (tcArgs.size && tcArgs.size.css) {
       activeFontSize = tcArgs.size.css;
@@ -963,6 +973,15 @@ TypstWYSIWYGEditor.prototype.updateToolbarActiveStates = function() {
       if (lenPos) activeFontSize = lenPos.css;
     }
   }
+  var markCall = this.findEnclosingFuncCall('highlight', head);
+  var markArgs = markCall && markCall.hasArgs ? TypstScopeEvaluator.parseArgsAndCells(markCall.argsStr, markCall.argsStart + 1, scope) : {};
+  // The bars under the two colour buttons, and what is marked in the palette.
+  this._shownColors = { text: (fillNow && fillNow.hex) || '', highlight: (markArgs.fill && markArgs.fill.hex) || '' };
+  var shownColors = this._shownColors;
+  Object.keys(shownColors).forEach(function(name) {
+    var bar = document.querySelector('.tb-btn[data-action="' + name + '-color"] .tb-color-bar');
+    if (bar) bar.style.background = shownColors[name];
+  });
   if (!activeFontSize && here) activeFontSize = +here.size.toFixed(1) + 'pt';
   if (!activeFontSize && textRules.size && textRules.size.css) {
     activeFontSize = textRules.size.css;
@@ -1778,20 +1797,26 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
   }
 
   if (action === 'text-color' || action === 'highlight-color') {
-    var colorPicker = document.getElementById('colorPickerInput');
-    if (colorPicker) {
-      var fnNameColor = action === 'text-color' ? 'text' : 'highlight';
-      var activeColorCall = this.findEnclosingFuncCall(fnNameColor, from);
-      var existingHexMatch = activeColorCall && activeColorCall.argsStr ? activeColorCall.argsStr.match(/#([0-9a-fA-F]{6})/) : null;
-      colorPicker.value = existingHexMatch ? ('#' + existingHexMatch[1]) : (action === 'text-color' ? '#1d4ed8' : '#fef08a');
-      colorPicker.onchange = function() {
-        var hex = colorPicker.value;
+    var fnNameColor = action === 'text-color' ? 'text' : 'highlight';
+    var activeColorCall = this.findEnclosingFuncCall(fnNameColor, from);
+    var rawAtOpen = this.rawSource;
+    var colorButton = document.querySelector('.tb-btn[data-action="' + action + '"]');
+    // The toolbar may be hidden, or have no room for it.
+    var colorAnchor = colorButton && colorButton.offsetWidth ? colorButton : (this.cursorEngine._caretEls[0] || this.pageEl);
+    openColorPicker({
+      anchor: colorAnchor,
+      label: action === 'text-color' ? 'Text color' : 'Highlight color',
+      value: this._shownColors && this._shownColors[fnNameColor],
+      onClose: function() {
+        if (self._activeInlineCm && self._activeInlineCm.instance) self._activeInlineCm.instance.focus();
+        else if (self.viewMode === 'wysiwyg') self.hiddenInput.focus({ preventScroll: true });
+      },
+      onPick: function(hex) {
+        // The document may have changed while the palette was open.
+        if (self.rawSource !== rawAtOpen) return;
         self.pushUndo();
         if (activeColorCall && activeColorCall.hasBody) {
-          var argsOld = activeColorCall.hasArgs ? activeColorCall.argsStr : '';
-          var argsNew = /\bfill\s*:/.test(argsOld)
-            ? argsOld.replace(/(\bfill\s*:\s*)(?:rgb\([^)]*\)|#[0-9a-fA-F]+|[a-zA-Z_-]+)/, '$1rgb("' + hex + '")')
-            : (argsOld.trim() ? ('fill: rgb("' + hex + '"), ' + argsOld) : ('fill: rgb("' + hex + '")'));
+          var argsNew = withFill(activeColorCall.hasArgs ? activeColorCall.argsStr : '', hex);
           var bodySlice = self.rawSource.slice(activeColorCall.bodyStart - 1, activeColorCall.end);
           var repCall = '#' + fnNameColor + '(' + argsNew + ')' + bodySlice;
           self.rawSource = self.rawSource.slice(0, activeColorCall.start) + repCall + self.rawSource.slice(activeColorCall.end);
@@ -1818,9 +1843,8 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
         var sOff = cFrom + snippet.indexOf('[') + 1;
         self.cursors = [{ anchor: sOff, head: sOff + inner.length, preferredX: null }];
         self.render();
-      };
-      colorPicker.click();
-    }
+      },
+    });
     return;
   }
 

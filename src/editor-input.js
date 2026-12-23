@@ -7,6 +7,10 @@ import { TypstWYSIWYGEditor } from './editor.js';
 import { isCheckbox } from './doc-context.js';
 import { captionKey, clampToCaption, openCaptionAt, setupImageTools } from './figure-tools.js';
 import { fitOpenCode } from './placed-layout.js';
+import { openColorPicker } from './color-picker.js';
+import { completesMk } from './typst-mode.js';
+import { isTouch, windowHeight } from './view-insets.js';
+import { chipNear, setupTouch, takeTyped } from './touch.js';
 
 /*************************************************************************
  * 11. CONTEXT-AWARE AUTOCOMPLETE, LOSSLESS TABLES & INPUT HANDLERS
@@ -73,7 +77,7 @@ TypstWYSIWYGEditor.prototype.updateLspPopup = function(manual, allowAutoOpen) {
     var caretTop = pos.clientY;
     var caretHeight = (pos.height || EditorConfig.hitTest.defaultLineHeightPx) * scale;
     var caretBottom = caretTop + caretHeight;
-    var spaceBelow = Math.max(0, window.innerHeight - margin - (caretBottom + gap));
+    var spaceBelow = Math.max(0, windowHeight() - margin - (caretBottom + gap));
     var spaceAbove = Math.max(0, (caretTop - gap) - margin);
 
     popup.style.maxHeight = '300px';
@@ -286,17 +290,9 @@ TypstWYSIWYGEditor.prototype.navigateTableCellVertical = function(ctx, lineDelta
 
   // First/last row: leave the table entirely
   if (!targetCell) {
-    var wrapEl = this.contentEl.querySelector('.typ-table-wrap[data-table-idx="' + ctx.tableIdx + '"]');
-    if (!wrapEl) return false;
-    var wrapRect = wrapEl.getBoundingClientRect();
-    var exitY = lineDelta < 0 ? wrapRect.top - 8 : wrapRect.bottom + 8;
-    var exitPt = this.cursorEngine.modelToClient(cur.preferredX, 0);
-    var exitOff = this.cursorEngine.visualToSourcePosition(exitPt.x, exitY);
-    if (exitOff >= ctx.table.callStart && exitOff <= ctx.table.end) {
-      exitOff = lineDelta < 0 ? ctx.table.headerEnd : ctx.table.end;
-    }
+    var exitOff = this.offsetInLineBeside(ctx.table.callStart, ctx.table.end, lineDelta, cur.preferredX);
+    if (exitOff === null) exitOff = lineDelta < 0 ? ctx.table.headerEnd : ctx.table.end;
     cur.head = cur.anchor = exitOff;
-    cur.preferredX = null;
     return true;
   }
 
@@ -514,6 +510,83 @@ TypstWYSIWYGEditor.prototype.getWordBoundsAt = function(offset) {
   return { start: start, end: end };
 };
 
+// Up and down keep to the lines on the page within a block, and go to the next
+// line of the source at its edges: a blank line or closed code is not skipped.
+var CODE_INDENT = 30; // where the text of a code editor starts, in px
+var CODE_CHAR = 6.9;
+
+// Of a blank line, `end` is behind its line break.
+function blockEnd(raw, block) {
+  return block.end > block.start && raw[block.end - 1] === '\n' ? block.end - 1 : block.end;
+}
+
+// The rows of a block on the page, from top to bottom.
+function rowsOf(editor, start, end) {
+  return editor.cursorEngine.visualLines.filter(function(line) { return line.start >= start && line.end <= end; });
+}
+
+// The place closest to `x` in `row`, or in one beside it: the cells of a table.
+function offsetOnRow(editor, rows, row, x) {
+  var off = function(r) { return Math.max(r.left - x, x - r.right, 0); };
+  rows.forEach(function(other) {
+    if (row.region && other.region.key !== row.region.key) return;
+    if (Math.abs(other.midY - row.midY) <= EditorConfig.hitTest.lineGroupToleranceY && off(other) < off(row)) row = other;
+  });
+  var point = editor.cursorEngine.modelToClient(x, row.midY);
+  return Math.max(row.start, Math.min(row.end, editor.cursorEngine.visualToSourcePosition(point.x, point.y)));
+}
+
+// The place in the source line above (`dir` -1) or below what is between `start`
+// and `end` that is closest to `x`. Null at the edges of the file.
+TypstWYSIWYGEditor.prototype.offsetInLineBeside = function(start, end, dir, x) {
+  var raw = this.rawSource;
+  var edge = dir > 0 ? raw.indexOf('\n', end) : start > 0 ? raw.lastIndexOf('\n', start - 1) : -1;
+  if (edge === -1) return null;
+  var lineStart = dir > 0 ? edge + 1 : edge > 0 ? raw.lastIndexOf('\n', edge - 1) + 1 : 0;
+  var lineEnd = dir > 0 ? raw.indexOf('\n', lineStart) : edge;
+  if (lineEnd === -1) lineEnd = raw.length;
+  if (lineStart === lineEnd) return lineStart;
+
+  // Text is met at its first or last row, wherever its source line is broken.
+  var nodes = this.lastCompile ? this.lastCompile.astNodes : [];
+  var on = (this._renderedBlocks || []).map(function(block, i) { return { start: block.start, end: blockEnd(raw, block), node: nodes[i] || {} }; })
+    .filter(function(block) { return block.start <= lineEnd && block.end >= lineStart; });
+  var block = on[dir > 0 ? 0 : on.length - 1];
+  if (block && /^(?:paragraph|heading|list-item|table-block)$/.test(block.node.type)) {
+    var rows = rowsOf(this, block.start, block.end);
+    if (rows.length) {
+      return offsetOnRow(this, rows, rows[dir > 0 ? 0 : rows.length - 1], x);
+    }
+  }
+  var column = Math.max(0, Math.round((x - EditorConfig.page.paddingH - CODE_INDENT) / CODE_CHAR));
+  return Math.min(lineEnd, lineStart + column);
+};
+
+TypstWYSIWYGEditor.prototype.moveByLine = function(head, dir, x) {
+  var raw = this.rawSource;
+  var engine = this.cursorEngine;
+  var start = raw.lastIndexOf('\n', head - 1) + 1;
+  if (head === 0) start = 0;
+  var end = raw.indexOf('\n', head);
+  if (end === -1) end = raw.length;
+  var block = (this._renderedBlocks || []).find(function(b) { return head >= b.start && head <= blockEnd(raw, b); });
+  if (block) {
+    start = block.start;
+    end = blockEnd(raw, block);
+    var rows = rowsOf(this, start, end);
+    var row = engine.visualLines[engine.sourceToVisualPosition(head).vlineIndex];
+    var at = rows.indexOf(row);
+    for (var i = at + dir; at !== -1 && rows[i]; i += dir) {
+      var isOther = row.region && rows[i].region.key !== row.region.key;
+      if (!isOther && (rows[i].midY - row.midY) * dir <= EditorConfig.hitTest.lineGroupToleranceY) continue;
+      // The same distance into another column.
+      return offsetOnRow(this, rows, rows[i], isOther ? x + rows[i].region.left - row.region.left : x);
+    }
+  }
+  var beside = this.offsetInLineBeside(start, end, dir, x);
+  return beside === null ? (dir > 0 ? raw.length : 0) : beside;
+};
+
 TypstWYSIWYGEditor.prototype.moveByWordOffset = function(offset, dir) {
   var src = this.rawSource;
   var len = src.length;
@@ -559,6 +632,40 @@ TypstWYSIWYGEditor.prototype.getParagraphBoundsAt = function(offset) {
   var lineEnd = src.indexOf('\n', offset);
   if (lineEnd === -1) lineEnd = src.length;
   return { start: lineStart, end: lineEnd };
+};
+
+// Typing "mk" starts an equation. The word itself is a step of its own in the
+// history, so undo brings it back, like Backspace in the empty equation does.
+TypstWYSIWYGEditor.prototype.startMkEquation = function() {
+  var c = this.cursors[0];
+  if (this.cursors.length !== 1 || c.anchor !== c.head || !completesMk(this.rawSource, c.head)) return false;
+  var at = c.head - 1;
+  var put = function(editor, text, caret) {
+    editor.pushUndo();
+    editor.rawSource = editor.rawSource.slice(0, at) + text + editor.rawSource.slice(editor.cursors[0].head);
+    editor.cursors = [{ anchor: at + caret, head: at + caret, preferredX: null }];
+  };
+  put(this, 'mk', 2);
+  put(this, '$$', 1);
+  this._mkEquation = { file: TypstVFS.activeFile, at: at };
+  this._justTyped = true;
+  this.render();
+  this.scrollCursorIntoView();
+  return true;
+};
+
+TypstWYSIWYGEditor.prototype.undoMkEquation = function() {
+  var mk = this._mkEquation;
+  var c = this.cursors[0];
+  if (!mk || mk.file !== TypstVFS.activeFile || this.cursors.length !== 1 || c.anchor !== c.head || c.head !== mk.at + 1) return false;
+  if (this.rawSource.slice(mk.at, mk.at + 2) !== '$$') return false;
+  this._mkEquation = null;
+  this.pushUndo();
+  this.rawSource = this.rawSource.slice(0, mk.at) + 'mk' + this.rawSource.slice(mk.at + 2);
+  this.cursors = [{ anchor: mk.at + 2, head: mk.at + 2, preferredX: null }];
+  this.render();
+  this.scrollCursorIntoView();
+  return true;
 };
 
 TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
@@ -759,7 +866,7 @@ TypstWYSIWYGEditor.prototype.handleEnterKey = function(e) {
   // in it opens one, which stays until something other than code is typed.
   var self = this;
   var comment = this.cursors.length === 1 && !this.hasActiveRangeSelection() && this.lastCompile && this.lastCompile.astNodes.find(function(n) {
-    return n.type === 'comment-line' && head > n.callStart && self.isCodeBlockFocused(n.callStart, n.end);
+    return n.type === 'comment-line' && head >= n.callStart && self.isCodeBlockFocused(n.callStart, n.end);
   });
   if (comment) this._enteredCode = { start: comment.callStart, end: comment.end + 1 };
 
@@ -796,12 +903,24 @@ TypstWYSIWYGEditor.prototype.openIncludeTarget = function(path, at) {
   this.hiddenInput.focus({ preventScroll: true });
 };
 
+// The place in a chip's code that was pressed. Its first line is shown as it is
+// written, in letters of one width.
+function offsetInChip(editor, chip, clientX) {
+  var start = chip._blockStart;
+  if (chip.classList.contains('is-mini')) return start + 1;
+  var line = editor.rawSource.slice(start, start + (chip._chipLength || 1)).split('\n')[0].trimEnd();
+  var lead = line.length - line.trimStart().length;
+  var x = (clientX - chip.getBoundingClientRect().left) / (editor.cursorEngine.scale || 1) - 5;
+  return start + Math.min(line.length, lead + Math.max(1, Math.round(x / 6)));
+}
+
 TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
   var self = this;
   var tableMenuEl = document.getElementById('tableContextMenu');
 
   this.setupHoverDelegation();
   setupImageTools(this);
+  setupTouch(this);
 
   var lspPopupEl = document.getElementById('lspPopup');
   if (lspPopupEl) {
@@ -888,6 +1007,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (checkEl) {
       e.preventDefault();
       var checkAt = parseInt(checkEl.getAttribute('data-focus-offset'), 10);
+      // Only ever what is between the brackets of a list item.
+      if (!/(?:^|\n)[ \t]*-[ \t]+\[$/.test(self.rawSource.slice(Math.max(0, checkAt - 200), checkAt)) || self.rawSource[checkAt + 1] !== ']') return;
       self.pushUndo();
       self.rawSource = self.rawSource.slice(0, checkAt) + (checkEl.getAttribute('data-check') === 'x' ? ' ' : 'x') + self.rawSource.slice(checkAt + 1);
       self.render();
@@ -896,12 +1017,41 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     }
 
     var chipEl = self._placed && e.target.closest ? e.target.closest('.wysiwyg-block.is-chip:not(.is-open)') : null;
+    if (!chipEl && self._placed && isTouch()) chipEl = chipNear(self, e);
     if (chipEl) {
       e.preventDefault();
       e.stopPropagation();
-      self.cursors = [{ anchor: chipEl._blockStart + 1, head: chipEl._blockStart + 1, preferredX: null }];
+      var inChip = offsetInChip(self, chipEl, e.clientX);
+      self._dismissedBlockAt = null;
+      self.cursors = [{ anchor: inChip, head: inChip, preferredX: null }];
       self.render(true);
-      if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
+      var opened = self._activeInlineCm;
+      if (!opened) { self.hiddenInput.focus({ preventScroll: true }); return; }
+      // Dragging on from here selects, in the code or out of it.
+      var openedBox = opened.hostEl.getBoundingClientRect();
+      if (e.clientY >= openedBox.top && e.clientY <= openedBox.bottom) {
+        self._cmDrag = { anchor: inChip };
+        self.mouseDownClientX = e.clientX;
+        self.mouseDownClientY = e.clientY;
+      }
+      return;
+    }
+    // The chip of a table opens its code, wherever on it the press is.
+    var tableChip = e.target.closest ? e.target.closest('.typ-table-hover-chip') : null;
+    if (tableChip) {
+      e.preventDefault();
+      e.stopPropagation();
+      var tableAt = parseInt(tableChip.getAttribute('data-seg-start'), 10) + 1;
+      self.selectedTableCells = null;
+      self.cursors = [{ anchor: tableAt, head: tableAt, preferredX: null }];
+      self._pointerEditClick = true;
+      self.render(true);
+      self._pointerEditClick = false;
+      if (self._activeInlineCm) {
+        self.scrollCursorIntoView();
+        if (self._placed) fitOpenCode(self);
+        self._activeInlineCm.instance.focus();
+      } else self.hiddenInput.focus({ preventScroll: true });
       return;
     }
     if (self._placed && e.detail < 2 && !e.shiftKey && pressOnPage(self, e)) {
@@ -984,28 +1134,32 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       var cVarName = swatchEl.getAttribute('data-color-varname') || '';
       var curHex = swatchEl.getAttribute('data-color-hex') || '#2563eb';
       var alphaSuffix = curHex.length === 9 ? curHex.slice(7, 9) : '';
-      var picker = document.getElementById('colorPickerInput');
-      picker.value = curHex.slice(0, 7);
-      picker.onchange = function() {
-        self.pushUndo();
-        var chosenHex = picker.value + alphaSuffix;
-        if (cMode === 'var' && cVarName) {
-          var varDefRe = new RegExp('(#let\\s+' + cVarName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '\\s*=\\s*)([^\\n]+)');
-          if (varDefRe.test(self.rawSource)) {
-            self.rawSource = self.rawSource.replace(varDefRe, '$1rgb("' + chosenHex + '")');
-            self.render();
-            return;
+      var tokenAtOpen = self.rawSource.slice(cStart, cEnd);
+      openColorPicker({
+        anchor: swatchEl,
+        value: curHex,
+        onClose: function() { self.hiddenInput.focus({ preventScroll: true }); },
+        onPick: function(hex) {
+          // The document may have changed while the palette was open.
+          if (self.rawSource.slice(cStart, cEnd) !== tokenAtOpen) return;
+          self.pushUndo();
+          var chosenHex = hex + alphaSuffix;
+          if (cMode === 'var' && cVarName) {
+            var varDefRe = new RegExp('(#let\\s+' + cVarName.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&') + '\\s*=\\s*)([^\\n]+)');
+            if (varDefRe.test(self.rawSource)) {
+              self.rawSource = self.rawSource.replace(varDefRe, '$1rgb("' + chosenHex + '")');
+              self.render();
+              return;
+            }
           }
-        }
-        var existingToken = self.rawSource.slice(cStart, cEnd);
-        var hasLeadingHash = existingToken.startsWith('#') && cMode === 'expr';
-        var newColorStr = cMode === 'expr'
-          ? ((hasLeadingHash ? '#' : '') + 'rgb("' + chosenHex + '")')
-          : chosenHex;
-        self.rawSource = self.rawSource.slice(0, cStart) + newColorStr + self.rawSource.slice(cEnd);
-        self.render();
-      };
-      picker.click();
+          var hasLeadingHash = tokenAtOpen.startsWith('#') && cMode === 'expr';
+          var newColorStr = cMode === 'expr'
+            ? ((hasLeadingHash ? '#' : '') + 'rgb("' + chosenHex + '")')
+            : chosenHex;
+          self.rawSource = self.rawSource.slice(0, cStart) + newColorStr + self.rawSource.slice(cEnd);
+          self.render();
+        },
+      });
       return;
     }
 
@@ -1060,7 +1214,10 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       e.preventDefault();
       var pStart = parseInt(livePreviewEl.getAttribute('data-preview-start'), 10);
       var pEnd = parseInt(livePreviewEl.getAttribute('data-preview-end'), 10);
-      clickedOffset = self.cursorEngine.mapClickInsidePillToSource(livePreviewEl, pStart, pEnd, e.clientX, e.clientY, self.rawSource);
+      var shownCell = e.target.closest('td[data-cell-start]');
+      clickedOffset = shownCell
+        ? parseInt(shownCell.getAttribute('data-cell-start'), 10)
+        : self.cursorEngine.mapClickInsidePillToSource(livePreviewEl, pStart, pEnd, e.clientX, e.clientY, self.rawSource);
       self.cursors = [{ anchor: clickedOffset, head: clickedOffset, preferredX: null }];
       if (self._activeInlineCm) {
         var localOff = Math.max(0, clickedOffset - self._activeInlineCm.start);
@@ -1338,7 +1495,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       }
     }
 
-    var dragOffset = clampToCaption(self, self.cursorEngine.visualToSourcePosition(e.clientX, e.clientY));
+    var dragOffset = clampToCaption(self, self.cursorEngine.dragTarget(e.clientX, e.clientY, e.target));
     var primary = self.cursors[self.cursors.length - 1];
     var dragModelX = self.cursorEngine.clientToModel(e.clientX, e.clientY).x;
 
@@ -1701,7 +1858,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
         if (cObj.preferredX === null) {
           cObj.preferredX = self.cursorEngine.sourceToVisualPosition(cObj.head).x;
         }
-        var newOff = self.cursorEngine.moveByVisualLine(cObj.head, lineDelta, cObj.preferredX);
+        var newOff = self.moveByLine(cObj.head, lineDelta, cObj.preferredX);
         var crossed = e.shiftKey && self.cursorEngine.pillAround(newOff);
         cObj.head = crossed ? (lineDelta > 0 ? crossed.end : crossed.start) : newOff;
         if (!e.shiftKey) cObj.anchor = newOff;
@@ -1713,7 +1870,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
 
     if (e.key === 'Backspace') {
       e.preventDefault();
-      self.deleteAtCursors(-1, e);
+      if (!self.undoMkEquation()) self.deleteAtCursors(-1, e);
       return;
     }
 
@@ -1724,10 +1881,12 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     }
   });
 
-  this.hiddenInput.addEventListener('input', function() {
+  this.hiddenInput.addEventListener('input', function(e) {
+    if (isTouch()) { takeTyped(self, e); return; }
     var val = self.hiddenInput.value;
     if (val) {
       self.hiddenInput.value = '';
+      if (val === 'k' && self.startMkEquation()) return;
       self.insertTextAtCursors(val);
     }
   });

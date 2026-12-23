@@ -17,6 +17,7 @@ import {
   history,
   historyKeymap,
   indentWithTab,
+  isolateHistory,
   undo as cmUndo,
   redo as cmRedo,
 } from '@codemirror/commands';
@@ -41,6 +42,8 @@ import { coveredBy } from './view-insets.js';
 import { parsePastedLinkUrl, createTypstLink } from './config.js';
 import { TypstSyntaxHighlighter, semanticRanges, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
+import { openColorPicker } from './color-picker.js';
+import { completesMk } from './typst-mode.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 import { referenceAt, referenceCardHtml } from './references.js';
@@ -577,19 +580,22 @@ class ColorSwatchWidget extends WidgetType {
     span.addEventListener('mousedown', (e) => {
       e.preventDefault();
       e.stopPropagation();
-      const picker = document.getElementById('colorPickerInput');
-      if (!picker) return;
       const alphaSuffix = this.hex.length === 9 ? this.hex.slice(7, 9) : '';
-      picker.value = this.hex.slice(0, 7);
-      picker.onchange = () => {
-        const chosen = picker.value + alphaSuffix;
-        const replacement = this.mode === 'expr' ? ('rgb("' + chosen + '")') : chosen;
-        view.dispatch({
-          changes: { from: this.start, to: this.end, insert: replacement },
-        });
-        view.focus();
-      };
-      picker.click();
+      const token = view.state.sliceDoc(this.start, this.end);
+      openColorPicker({
+        anchor: span,
+        value: this.hex,
+        onClose: () => view.focus(),
+        onPick: (hex) => {
+          // The code may have changed while the palette was open.
+          if (view.state.sliceDoc(this.start, this.end) !== token) return;
+          const chosen = hex + alphaSuffix;
+          const replacement = this.mode === 'expr' ? ((token.startsWith('#') ? '#' : '') + 'rgb("' + chosen + '")') : chosen;
+          view.dispatch({
+            changes: { from: this.start, to: this.end, insert: replacement },
+          });
+        },
+      });
     });
     return span;
   }
@@ -922,7 +928,47 @@ export function createTypstCodeEditor(opts) {
     },
   });
 
+  // "mk" in prose starts an equation here too (see startMkEquation).
+  let mkAt = null;
+  const inEmptyMk = (s) => mkAt !== null && s.selection.ranges.length === 1 && s.selection.main.empty &&
+    s.selection.main.head === mkAt + 1 && s.sliceDoc(mkAt, mkAt + 2) === '$$';
+  const mkInput = EditorView.inputHandler.of((cmView, from, to, text) => {
+    const s = cmView.state;
+    // The equation's own end is there already.
+    if (text === '$' && from === to && mkAt !== null && s.sliceDoc(from, from + 1) === '$' &&
+        s.sliceDoc(mkAt, mkAt + 1) === '$' && from > mkAt + 1 && !s.sliceDoc(mkAt + 1, from).includes('$')) {
+      mkAt = null;
+      cmView.dispatch({ selection: { anchor: from + 1 } });
+      return true;
+    }
+    if (text !== 'k' || from !== to || s.selection.ranges.length !== 1) return false;
+    const base = isFullSource ? 0 : getBlockStart();
+    if (!completesMk(isFullSource ? s.doc.toString() : getRawSource(), base + from)) return false;
+    cmView.dispatch({ changes: { from, insert: 'k' }, selection: { anchor: from + 1 }, userEvent: 'input' });
+    mkAt = from - 1;
+    cmView.dispatch({
+      changes: { from: mkAt, to: mkAt + 2, insert: '$$' },
+      selection: { anchor: mkAt + 1 },
+      annotations: isolateHistory.of('full'),
+    });
+    return true;
+  });
+
   const extraKeymaps = [
+    {
+      key: 'Backspace',
+      run: (cmView) => {
+        if (!inEmptyMk(cmView.state)) return false;
+        const at = mkAt;
+        mkAt = null;
+        cmView.dispatch({
+          changes: { from: at, to: at + 2, insert: 'mk' },
+          selection: { anchor: at + 2 },
+          annotations: isolateHistory.of('full'),
+        });
+        return true;
+      },
+    },
     ...headingKeymaps,
     extendOut('Shift-ArrowUp', -1, (s, head) => s.doc.lineAt(head).number === 1),
     extendOut('Shift-ArrowLeft', -1, (_s, head) => head === 0),
@@ -1012,6 +1058,7 @@ export function createTypstCodeEditor(opts) {
     highlightActiveLine(),
     highlightSelectionMatches(),
     colorSwatchPlugin,
+    mkInput,
     EditorView.domEventHandlers({
       paste(event) {
         if (!isFullSource) return false;
@@ -1168,6 +1215,7 @@ export function createTypstCodeEditor(opts) {
       const pos = Math.max(0, Math.min(view.state.doc.length, offset));
       view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: pos ? 0 : 20 }) });
     },
+    revealCursor: () => view.dispatch({ effects: EditorView.scrollIntoView(view.state.selection.main.head, { yMargin: 28 }) }),
     setDiagnostics: (items) => {
       if (!isFullSource) return;
       const doc = view.state.doc;

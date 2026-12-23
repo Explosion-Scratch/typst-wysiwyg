@@ -10,6 +10,8 @@ import { TypstWasmBridge } from './wasm-bridge.js';
 // between the resulting lines.
 
 var EDITING = '.src-expanded, .math-wrapper, .cm-editor, .typ-inline-quote, .typ-inline-footnote';
+// What is opened for editing within a line that is still set like the others.
+var OPENED = '.typ-cite-src, .math-wrapper';
 var ATOMIC = '.code-chip, .typ-label-chip, .typ-inline-rect, .var-substituted, .typ-ref-rendered, .typ-cite-word';
 var WIDTH_CACHE_MAX = 20000;
 
@@ -49,7 +51,8 @@ function inlineWidth(el) {
 // text spans that may be broken, and objects that may not. Null when the line
 // is being edited or holds something that cannot be measured this way.
 function readLine(line) {
-  if (line.querySelector(EDITING)) return null;
+  var isOther = function(el) { return !el.closest(OPENED); };
+  if (Array.prototype.some.call(line.querySelectorAll(EDITING), isOther)) return null;
   var k = line.offsetWidth ? line.getBoundingClientRect().width / line.offsetWidth : 1;
   var cs = getComputedStyle(line);
   var width = line.clientWidth - px(cs.paddingLeft) - px(cs.paddingRight);
@@ -61,7 +64,7 @@ function readLine(line) {
     var s = getComputedStyle(el);
     var font = [s.fontStyle, s.fontVariantCaps === 'small-caps' ? 'small-caps' : 'normal', s.fontWeight, s.fontSize, s.fontFamily].join(' ');
     var letterSpacing = s.letterSpacing === 'normal' ? '0px' : s.letterSpacing;
-    var noHyphens = Boolean(el.closest('.t-code'));
+    var noHyphens = Boolean(el.closest('.t-code, .src-expanded'));
     var key = font + '|' + letterSpacing + '|' + noHyphens;
     if (!runIndex.has(key)) {
       var run = { fontKey: key, font: font, letterSpacing: letterSpacing, ratioAtMax: 1, ratioAtMin: 1, noHyphens: noHyphens };
@@ -101,12 +104,20 @@ function readLine(line) {
         var ns = getComputedStyle(node);
         var lead = px(ns.paddingLeft) + px(ns.borderLeftWidth) + px(ns.marginLeft);
         var trail = px(ns.paddingRight) + px(ns.borderRightWidth) + px(ns.marginRight);
+        var first = leaves.length;
         if (lead) leaves.push({ edge: { startEdge: { advancePx: lead } } });
         walk(node);
         if (trail) segments[segments.length - 1].push({ edge: { endEdge: { advancePx: trail } } });
+        if (node.matches(OPENED)) leaves.slice(first).forEach(function(leaf) { leaf.open = node; });
       } else {
         var os = getComputedStyle(node);
-        leaves.push({ el: node, atomic: true, width: inlineWidth(node) / k + px(os.marginLeft) + px(os.marginRight) });
+        var object = { el: node, atomic: true, width: inlineWidth(node) / k + px(os.marginLeft) + px(os.marginRight) };
+        if (node.matches(OPENED)) {
+          object.open = node;
+          // Long code has to wrap.
+          if (object.width > width * 0.7) ok = false;
+        }
+        leaves.push(object);
       }
     }
   };
@@ -263,6 +274,10 @@ function linesAsShown(content, shown) {
     var wordsAhead = /\s$/.test(shown[n].slice(0, letters.at[skipped])) ? ahead.length : Math.max(0, ahead.length - 1);
     at = found;
     var pos = { leaf: from[at].leaf, char: from[at].char };
+    if (leaves[pos.leaf].open && pos.char > 0) {
+      lines.push({ start: { leaf: pos.leaf, char: 0 }, spacing: 0, hyphenated: false, inside: true });
+      continue;
+    }
     var ends = shown[n - 1].replace(/\s+$/, '').slice(-1);
     var prev = before(pos);
     var hyphenated = false;
@@ -287,9 +302,100 @@ function linesAsShown(content, shown) {
   return verbatim ? { leaves: leaves, lines: lines } : null;
 }
 
+// The leaves from one position up to another.
+function leavesBetween(leaves, from, to) {
+  return leaves.slice(from.leaf, to ? to.leaf + (to.char > 0 ? 1 : 0) : leaves.length).map(function(leaf, i, all) {
+    var start = i === 0 ? from.char : 0;
+    var isCut = Boolean(to && to.char > 0 && i === all.length - 1);
+    if (leaf.text === undefined || (!start && !isCut)) return leaf;
+    return Object.assign({}, leaf, { text: leaf.text.slice(start, isCut ? to.char : undefined) });
+  });
+}
+
+// Whether these leaves make a full line, give or take what spaces can.
+function fillsLine(leaves, runs, width) {
+  var end = leaves.length;
+  while (end > 0 && (leaves[end - 1].edge ? !leaves[end - 1].open : !leaves[end - 1].atomic && !leaves[end - 1].text.trim())) end--;
+  var spaces = 0;
+  var natural = 0;
+  leaves.slice(0, end).forEach(function(leaf, i) {
+    if (leaf.edge) { natural += (leaf.edge.startEdge || leaf.edge.endEdge).advancePx; return; }
+    if (leaf.atomic) { natural += leaf.width; return; }
+    var text = i === end - 1 ? leaf.text.replace(/\s+$/, '') : leaf.text;
+    natural += textWidth(text, runs[leaf.run]) + (leaf.after || 0);
+    spaces += (text.match(/ /g) || []).length * runs[leaf.run].space.width;
+  });
+  var slack = width - natural;
+  return slack > -0.45 * spaces && slack < 0.9 * spaces;
+}
+
+// The lines as Typst set them, with something in them opened for editing, which
+// is wider or narrower than what it prints. Only the lines from there on that
+// have to are broken anew: as few as will take up the difference.
+function linesAroundOpened(content, shown, hyphenate) {
+  var source = content.segments[0];
+  var closed = [];
+  source.forEach(function(leaf) {
+    var last = closed[closed.length - 1];
+    if (!leaf.open) closed.push(leaf);
+    else if (last && last.open === leaf.open) last.members.push(leaf);
+    else closed.push({ el: leaf.open, atomic: true, open: leaf.open, members: [leaf] });
+  });
+  var known = linesAsShown(closed, shown);
+  if (!known) return null;
+  var leaves = [];
+  var places = known.leaves.map(function(leaf) {
+    var place = leaves.length;
+    leaves = leaves.concat(leaf.open ? leaf.members : leaf);
+    return place;
+  });
+  var starts = known.lines.map(function(l) { return { leaf: places[l.start.leaf], char: l.start.char }; });
+  var total = starts.length;
+  var isInside = function(n) { return n < total && known.lines[n].inside; };
+
+  // Lines n up to m, broken anew. Null when line m cannot stay as it is.
+  var setAnew = function(n, m) {
+    var indent = n === 0 ? content.indent : 0;
+    var lines = breakSegment(leavesBetween(leaves, starts[n], starts[m]), content.runs, content.width, indent, hyphenate, m - n);
+    if (!lines || !lines.length || lines.some(function(l) { return !l.start; })) return null;
+    lines = lines.map(function(l) {
+      return { start: { leaf: l.start.leaf + starts[n].leaf, char: l.start.char + (l.start.leaf === 0 ? starts[n].char : 0) }, spacing: l.spacing, hyphenated: l.hyphenated };
+    });
+    var isVerbatim = lines.every(function(l, i) {
+      var leaf = leaves[l.start.leaf];
+      return i === 0 || !l.start.char || leaf.cite || Number(leaf.el.getAttribute('data-seg-end')) - Number(leaf.el.getAttribute('data-seg-start')) === leaf.text.length;
+    });
+    if (!isVerbatim) return null;
+    if (m === total) return lines;
+    var last = lines[lines.length - 1];
+    if (lines.length !== m - n || !fillsLine(leavesBetween(leaves, last.start, starts[m]), content.runs, content.width - (lines.length === 1 ? indent : 0))) return null;
+    last.hyphenated = known.lines[m - 1].hyphenated;
+    return lines;
+  };
+
+  var lines = [];
+  for (var n = 0; n < total;) {
+    var m = n + 1;
+    var isOpen = isInside(m) || leavesBetween(leaves, starts[n], starts[m]).some(function(leaf) { return leaf.open; });
+    var set = isOpen ? null : [{ start: starts[n], spacing: 0, hyphenated: known.lines[n].hyphenated }];
+    while (!set) {
+      if (!isInside(m)) set = setAnew(n, m);
+      if (!set && ++m > total) return null;
+    }
+    lines = lines.concat(set);
+    n = m;
+  }
+  return { leaves: leaves, lines: lines, extra: lines.length - total };
+}
+
 function planLine(line, hyphenate, wanted, shown) {
   var content = readLine(line);
   if (!content) return null;
+  if (shown && content.segments.length === 1 && content.segments[0].some(function(leaf) { return leaf.open; })) {
+    var around = linesAroundOpened(content, shown, hyphenate);
+    if (around) return Object.assign([around], { asShown: around.extra === 0, extra: around.extra });
+    shown = null;
+  }
   if (shown && content.segments.length === 1) {
     var known = linesAsShown(content.segments[0], shown);
     if (known) return Object.assign([known], { asShown: true });
@@ -383,6 +489,8 @@ function justifyLine(line, plan) {
       }
       var br = document.createElement('br');
       br.className = 'just-br';
+      // The frame of what is opened goes to the new line with it.
+      if (leaf.open && (!el || el === leaf.open.firstElementChild)) el = leaf.open;
       el.before(br);
       state.breaks.unshift(br);
     }
@@ -591,6 +699,18 @@ export function layoutParagraphs(editor) {
   var blocks = Array.prototype.filter.call(editor.contentEl.children, function(el) { return el._blockStart !== undefined; });
   var justify = [];
   var previous = null; // last block that is not a blank line
+  // Blank lines on a page of their own: the first is open, for typing there.
+  var nodes = editor._placed && editor.lastCompile.astNodes.length === blocks.length ? editor.lastCompile.astNodes : [];
+  var isEmptyPage = function(i) {
+    var beside = function(at, step) {
+      while (nodes[at] && /^(?:empty-line|directive|comment-line|code-group)$/.test(nodes[at].type)) at += step;
+      return nodes[at];
+    };
+    if (!nodes[i] || (nodes[i - 1] && nodes[i - 1].type === 'empty-line')) return false;
+    var before = beside(i, -1);
+    var after = beside(i, 1);
+    return Boolean(before && before.type === 'pagebreak' && (!after || after.type === 'pagebreak'));
+  };
 
   blocks.forEach(function(block, i) {
     var line = lineOf(block);
@@ -602,8 +722,10 @@ export function layoutParagraphs(editor) {
       while (blocks[after] && lineOf(blocks[after]) && lineOf(blocks[after]).classList.contains('empty-vline')) after++;
       var next = blocks[after] && lineOf(blocks[after]);
       var spaces = line.textContent.length;
-      var hasCaret = cursors.some(function(c) { return c.head >= block._blockStart && c.head <= block._blockStart + spaces; });
-      line.classList.toggle('is-gap', (editor._placed || (isProse(previous) && isProse(next))) && !hasCaret);
+      // Behind the last line break of the file, the caret is on its last line.
+      var lineEnd = block._blockStart + spaces + (i === blocks.length - 1 ? 1 : 0);
+      var hasCaret = cursors.some(function(c) { return c.head >= block._blockStart && c.head <= lineEnd; });
+      line.classList.toggle('is-gap', (editor._placed || (isProse(previous) && isProse(next))) && !hasCaret && !isEmptyPage(i));
       return;
     }
     if (/\bheading-\d/.test(line.className)) {
@@ -654,8 +776,9 @@ export function layoutParagraphs(editor) {
   todo.forEach(function(job) {
     try {
       job.plan = planLine(job.line, job.hyphenate, job.wanted, job.shown);
-      if (job.ragged && job.plan && !job.plan.asShown) job.plan = null;
+      if (job.ragged && job.plan && !job.plan.asShown && job.plan.extra === undefined) job.plan = null;
       job.block._asShown = Boolean(job.plan && job.plan.asShown);
+      job.block._extraLines = job.plan && job.plan.extra !== undefined ? job.plan.extra : null;
     } catch (err) {
       console.warn('Paragraph could not be justified:', err);
     }
@@ -676,10 +799,11 @@ export function layoutParagraphs(editor) {
       return unjustifyLine(job.line);
     }
     if (job.ragged) job.fixes = job.fixes.filter(function(fix) { return fix.fits && fix.spacing < 0; });
-    else if (job.plan.asShown && job.fixes.some(function(fix) { return !fix.fits; })) {
+    else if ((job.plan.asShown || job.plan.extra !== undefined) && job.fixes.some(function(fix) { return !fix.fits; })) {
       // Not the lines after all: break them here.
       job.block._shownLines.bad = true;
       job.block._asShown = false;
+      job.block._extraLines = null;
       unjustifyLine(job.line);
       var plan = planLine(job.line, job.hyphenate, job.wanted);
       if (!plan) return;
@@ -710,8 +834,9 @@ function visualLineStarts(line) {
   if (line._justified) {
     line._justified.breaks.forEach(function(br) {
       var el = br.nextElementSibling;
-      while (el && !el.hasAttribute('data-seg-start')) el = el.nextElementSibling; // an earlier page break
-      if (el) starts.push({ el: el, char: 0, offset: Number(el.getAttribute('data-seg-start')) });
+      while (el && !el.hasAttribute('data-seg-start') && !el.matches(OPENED)) el = el.nextElementSibling; // an earlier page break
+      var seg = el && (el.hasAttribute('data-seg-start') ? el : el.querySelector('[data-seg-start]'));
+      if (seg) starts.push({ el: el, char: 0, offset: Number(seg.getAttribute('data-seg-start')) });
     });
     return starts;
   }

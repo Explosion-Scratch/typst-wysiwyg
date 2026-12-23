@@ -36,11 +36,16 @@ export function editShownText(editor, offset, run, page, point) {
   caretTo(editor, offset);
 }
 
+// What is written in a shape is edited in the shape's code.
+var SHAPES = /^(rect|square|circle|ellipse)$/;
+
 // Text in what a call draws, like a cell of a table, is edited where it is.
 function pressInDrawing(editor, e, block) {
+  // Its code is open already: one place to edit is enough.
+  if (block === editor.cursorEngine.openBlock) return false;
   var raw = editor.rawSource;
   var item = (editor._placedItems || []).find(function(it) { return it.el === block; });
-  if (!item || item.node.type !== 'typst-wasm-block' || item.node.includePath || TypstWasmBridge._probeSource !== raw) return false;
+  if (!item || item.node.type !== 'typst-wasm-block' || SHAPES.test(item.node.fnName) || item.node.includePath || TypstWasmBridge._probeSource !== raw) return false;
   var at = pagePointAt(editor, e.clientX, e.clientY);
   var hit = sourceOfPoint(TypstWasmBridge.pageDrawing(at.page), at.x, at.y, [TypstVFS.activeFile]);
   if (!hit || !hit.file || hit.offset < item.start || hit.offset > item.end) return false;

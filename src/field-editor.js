@@ -68,8 +68,8 @@ export function openField(editor, offset, run, number, point, isCell) {
   el.addEventListener('keydown', function(e) {
     if ((e.key === 'Enter' && !e.isComposing) || e.key === 'Escape') {
       e.preventDefault();
-      closeField(editor);
       editor.hiddenInput.focus({ preventScroll: true });
+      closeField(editor);
     }
     if (!((e.metaKey || e.ctrlKey) && e.key === 's')) e.stopPropagation();
   });

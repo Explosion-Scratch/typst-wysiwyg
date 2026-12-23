@@ -42,6 +42,21 @@ export function initViewInsets(onChange) {
   [header, footer, sidebar, drawer].forEach(function(el) { if (el) observer.observe(el); });
 }
 
+// Whether the page is worked on with fingers: phones and tablets.
+var fingers = typeof window !== 'undefined' && window.matchMedia ? window.matchMedia('(pointer: coarse)') : null;
+export function isTouch() { return Boolean(fingers && fingers.matches); }
+
+// Whether text may take the focus unasked. With fingers that would bring up the
+// keyboard on someone who is reading.
+export function mayFocusText() {
+  return !isTouch() || document.documentElement.classList.contains('keyboard-open');
+}
+
+// The height of the window above the on-screen keyboard.
+export function windowHeight() {
+  return isTouch() && window.visualViewport ? window.visualViewport.height : window.innerHeight;
+}
+
 // How much of a workspace is covered on each side, in px.
 export function coveredBy(workspace) {
   var style = workspace && typeof getComputedStyle === 'function' ? getComputedStyle(workspace) : {};

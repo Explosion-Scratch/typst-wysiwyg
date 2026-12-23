@@ -10,14 +10,17 @@ var supported = /\bChrome\//.test(navigator.userAgent) && typeof ResizeObserver 
 // bezel: width of the bent rim; depth: how far it reaches inwards (both px).
 // edges: the sides that have a rim, for bars that run off the window.
 var PANES = [
-  ['.app-chrome, .history-chrome', { edges: 'b', bezel: 18, depth: 22 }],
-  ['.status-footer', { edges: 't', bezel: 12, depth: 14 }],
-  ['.ruler-h', { edges: 'b', bezel: 8, depth: 8 }],
-  ['.ruler-v', { edges: 'r', bezel: 8, depth: 8 }],
-  ['.left-sidebar, .debug-drawer', { bezel: 22, depth: 26 }],
-  ['.formatbar, .sidebar-tabs, .home-head', { bezel: 12, depth: 10 }],
-  ['.dropdown-menu, .dropdown-submenu, .table-context-menu, .ctx-submenu, .side-popover, .lsp-popup, .err-hover-tooltip, .lsp-hover-tooltip, .modal-card, .palette, .fab-outline, .sheet-menu, .home-dialog, .home-drop', { bezel: 14, depth: 16 }],
-  ['.sheet-caption', { bezel: 10, depth: 9 }],
+  // Fades out behind the toolbar (see styles.css), so its rim is at the top.
+  ['.app-chrome', { edges: 'tb', bezel: 48, depth: 46 }],
+  ['.history-chrome', { edges: 'b', bezel: 26, depth: 40 }],
+  // As thick as it is wide: bent all the way to its middle.
+  ['.formatbar', { bezel: 20, depth: 38 }],
+  ['.status-footer', { edges: 't', bezel: 16, depth: 22 }],
+  ['.ruler-v', { edges: 'r', bezel: 10, depth: 14 }],
+  ['.left-sidebar, .debug-drawer', { bezel: 30, depth: 48 }],
+  ['.sidebar-tabs, .home-head', { bezel: 16, depth: 20 }],
+  ['.dropdown-menu, .dropdown-submenu, .table-context-menu, .ctx-submenu, .side-popover, .lsp-popup, .err-hover-tooltip, .lsp-hover-tooltip, .modal-card, .palette, .fab-outline, .sheet-menu, .home-dialog, .home-drop, .color-pop', { bezel: 22, depth: 34 }],
+  ['.sheet-caption', { bezel: 12, depth: 15 }],
 ];
 var SELECTOR = PANES.map(function(p) { return p[0]; }).join(', ');
 var MAX_UNUSED = 24;

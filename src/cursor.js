@@ -336,7 +336,24 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
   var clientY = pageRect.top + EditorConfig.page.paddingV * scale;
   var height = defLineH;
 
-  if (chosen) {
+  // What a closed chip stands for is not drawn, so its place is the chip's own;
+  // one that is not shown at all lends the place of the closest block that is.
+  var chip = chosen && this.regionAt && chosen.block && chosen.block.classList.contains('is-chip') && !chosen.block.classList.contains('is-open') ? chosen.block : null;
+  if (chip) {
+    var shown = function(el) {
+      var r = el.getBoundingClientRect();
+      return r.height > 1 && r.width > 0 ? r : null;
+    };
+    var box = shown(chip);
+    var isAfter = offset >= chip._blockStart + (chip._chipLength || 1);
+    for (var up = chip.previousElementSibling; !box && up; up = up.previousElementSibling) { box = shown(up); isAfter = true; }
+    for (var down = chip.nextElementSibling; !box && down; down = down.nextElementSibling) { box = shown(down); isAfter = false; }
+    if (box) {
+      clientX = isAfter ? box.right : box.left;
+      height = Math.min(box.height, defLineH);
+      clientY = isAfter ? box.bottom - height : box.top;
+    }
+  } else if (chosen) {
     var getHostVlineRect = function(el) {
       var vlineHost = el && el.closest ? el.closest('.vline') : null;
       return vlineHost && vlineHost.getBoundingClientRect ? vlineHost.getBoundingClientRect() : null;
@@ -470,6 +487,14 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
   return this.isInsideEscape(offset) ? offset - 1 : offset;
 };
 
+// The code shown as one line on the page, as { el, start, end }.
+TypstBidirectionalCursor.prototype.closedChips = function() {
+  if (!this.regionAt) return [];
+  return Array.from(this.contentEl.querySelectorAll(':scope > .is-chip:not(.is-open)')).map(function(el) {
+    return { el: el, start: el._blockStart, end: el._blockStart + (el._chipLength || 0) };
+  });
+};
+
 // The drawn thing (an equation, a citation, a call) that `offset` lies inside,
 // as { start, end }. With `touching`, one that is a block of its own counts from
 // edge to edge.
@@ -483,7 +508,8 @@ TypstBidirectionalCursor.prototype.pillAround = function(offset, touching) {
     if (offset > start && offset < end) return { start: start, end: end };
     if (touching && seg.el.tagName === 'DIV' && offset >= start && offset <= end) return { start: start, end: end };
   }
-  return null;
+  var chip = this.closedChips().find(function(c) { return offset > c.start && offset < c.end; });
+  return chip ? { start: chip.start, end: chip.end } : null;
 };
 
 // Drawings are selected whole: anywhere on one maps to a single place in its
@@ -499,6 +525,17 @@ TypstBidirectionalCursor.prototype.snapSelection = function(anchor, head) {
     anchor: from ? (forward ? from.start : from.end) : anchor,
     head: to ? (forward ? to.end : to.start) : head,
   };
+};
+
+// Where a selection dragged to this point ends. Unlike a click it can take in
+// the code on the way, and all there is before the first line.
+TypstBidirectionalCursor.prototype.dragTarget = function(clientX, clientY, target) {
+  var chip = this.regionAt && target && target.closest && target.closest('.is-chip.is-inline:not(.is-open)');
+  if (chip) return chip._blockStart + 1;
+  var first = this.visualLines[0];
+  var at = this.clientToModel(clientX, clientY);
+  if (first && at.y < first.top - 4 && (!this.regionAt || this.regionAt(at.x, at.y).key === first.region.key)) return 0;
+  return this.visualToSourcePosition(clientX, clientY);
 };
 
 TypstBidirectionalCursor.prototype._hitTest = function(clientX, clientY) {
@@ -519,6 +556,14 @@ TypstBidirectionalCursor.prototype._hitTest = function(clientX, clientY) {
     var middle = (column.left + column.right) / 2;
     var over = pool.filter(function(line) { return line.boxLeft <= middle && line.boxRight >= middle; });
     if (over.length) pool = over;
+    // On the page under the pointer, if there is any text there.
+    var here = pool.filter(function(line) { return line.region.key === column.key; });
+    if (here.length) pool = here;
+    // Open code can lie beside the text.
+    var direct = this.visualLines.filter(function(line) {
+      return line.aside && modelPt.x >= line.boxLeft && modelPt.x <= line.boxRight && modelY >= line.top && modelY <= line.bottom;
+    });
+    if (direct.length) pool = direct;
   }
   // A press beside open code is for the text around it, however near.
   if (this.openBlock) {
@@ -1645,6 +1690,12 @@ TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, seg
 
 TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
   this.selectionLayerEl.innerHTML = '';
+  this.closedChips().forEach(function(chip) {
+    var isSelected = (selections || []).some(function(sel) {
+      return sel.anchor !== sel.head && Math.min(sel.anchor, sel.head) < chip.end && Math.max(sel.anchor, sel.head) > chip.start;
+    });
+    if (chip.el.classList.contains('is-selected') !== isSelected) chip.el.classList.toggle('is-selected', isSelected);
+  });
   if (!selections || selections.length === 0) return;
 
   var pageRect = this.pageEl.getBoundingClientRect();
@@ -1976,13 +2027,16 @@ TypstBidirectionalCursor.prototype.moveByVisualLine = function(currentOffset, de
 };
 
 TypstBidirectionalCursor.prototype.moveToVisualLineEdge = function(currentOffset, toEnd) {
+  // A closed chip is a line of its own.
+  var chip = this.closedChips().find(function(c) { return currentOffset >= c.start && currentOffset <= c.end; });
+  if (chip) return toEnd ? chip.end : chip.start;
   if (this.visualLines.length === 0) return currentOffset;
   var curPos = this.sourceToVisualPosition(currentOffset);
   var vl = this.visualLines[curPos.vlineIndex];
   if (!vl) return currentOffset;
   var targetModelX = toEnd ? (vl.right + 500) : (vl.left - 50);
   var liveTarget = this.modelToClient(targetModelX, vl.midY);
-  return this.visualToSourcePosition(liveTarget.x, liveTarget.y);
+  return Math.max(vl.start, Math.min(vl.end, this.visualToSourcePosition(liveTarget.x, liveTarget.y)));
 };
 
 export { TypstBidirectionalCursor };

@@ -94,6 +94,7 @@ export function initHistoryView(editor) {
   var shownKey = '';
   var shown = null;         // { mode, source } of the version on screen
   var places = {};          // scroll position of each mode
+  var autoTop = null;       // where show() scrolled to by itself, null once the reader has a place
   var loadSeq = 0;
   var rendered = new Map(); // pages of each compared pair, null when it cannot be rendered
   var preparing = '';       // the pair being rendered in the background
@@ -543,6 +544,7 @@ export function initHistoryView(editor) {
   // at the top, since lines above it come and go between versions.
   function readPlace() {
     var place = { top: el.stage.scrollTop, source: shown.source, line: 0, offset: 0 };
+    place.moved = autoTop === null || Math.abs(place.top - autoTop) > 2;
     if (shown.mode === 'source' && place.top > 0) {
       var top = el.stage.getBoundingClientRect().top;
       var row = Array.from(el.stage.querySelectorAll('[data-line]')).find(function(node) {
@@ -570,14 +572,17 @@ export function initHistoryView(editor) {
     el.stage.innerHTML = html;
     shown = source === undefined ? null : { mode: mode, source: source };
     var place = shown && places[mode];
-    if (place) restorePlace(place, source);
+    var isKept = Boolean(place && place.moved);
+    if (isKept) restorePlace(place, source);
     else el.stage.scrollTop = 0;
     shownKey = key;
     edits = mode === 'source' ? Array.from(el.stage.querySelectorAll('[data-edit]')) : findRenderedEdits();
-    editAt = -1;
+    // Each version opens at its first change, until the reader scrolls: then
+    // their place is kept.
+    editAt = !isKept && edits.length ? 0 : -1;
+    if (editAt === 0) revealEdit(0);
+    autoTop = isKept ? null : el.stage.scrollTop;
     updateCount();
-    // Open at the first change; after that the reader's place is kept.
-    if (!place && edits.length && edits[0].getBoundingClientRect().top > el.stage.getBoundingClientRect().bottom - 80) revealEdit(0);
   }
 
   // Neighbouring runs of marked text count as one edit.

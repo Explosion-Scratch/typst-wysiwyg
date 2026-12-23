@@ -161,3 +161,11 @@ export function classifyTypstOffset(src, offset) {
     stack: stack,
   };
 }
+
+// Whether a "k" typed at `offset` completes the word "mk" in prose, which
+// starts an equation.
+export function completesMk(src, offset) {
+  if (src[offset - 1] !== 'm') return false;
+  if (/[\p{L}\p{N}_#@\\.-]/u.test(src[offset - 2] || '') || /[\p{L}\p{N}_]/u.test(src[offset] || '')) return false;
+  return classifyTypstOffset(src, offset).mode === 'markup';
+}

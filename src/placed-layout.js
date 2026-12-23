@@ -23,6 +23,12 @@ var PAGE_GAP = 24;
 // Snippets are drawn with this much room above and below them.
 var SNIPPET_PAD_PT = 2;
 var CHIP_TYPES = { 'code-group': '⟨/⟩', 'directive': '#', 'comment-line': '//', 'pagebreak': '⤓', 'vspace': '↕' };
+var DRAWN_TYPES = new Set(['typst-wasm-block', 'table-block', 'codeblock', 'block-math']);
+// Code that prints nothing is one line where the page has room for it.
+var CHIP_HEIGHT = 11.25;
+var CHIP_PITCH = CHIP_HEIGHT + 2;
+var CHIP_GAP = 4; // between two on one line
+var CHIP_MIN_WIDTH = 40; // in a margin; only a sign if there is less
 
 // Decides whether the open file is laid out this way, and on which pages.
 export function syncPlacedMode(editor) {
@@ -69,8 +75,9 @@ function leavePlacedMode(editor) {
     if (el._blockStart === undefined) return;
     clearBreaksIn(el);
     ['left', 'top', 'width'].forEach(function(name) { el.style[name] = ''; });
-    el._split = el._place = el._colW = el._placedAt = null;
-    el.classList.remove('is-chip', 'is-label', 'is-open', 'is-hole', 'has-caret');
+    el._split = el._place = el._colW = el._placedAt = el._slot = el._codeShown = el._heldHeight = el._rowHeights = null;
+    el.classList.remove('is-chip', 'is-label', 'is-open', 'is-hole', 'has-caret', 'is-inline', 'is-before', 'is-mini', 'is-selected');
+    el.removeAttribute('title');
     touchBlock(el);
   });
   editor.contentEl.style.height = '';
@@ -151,6 +158,7 @@ function hasCaretIn(editor, start, end) {
 // What each block is, in document order.
 function readItems(editor) {
   var raw = editor.rawSource;
+  var isFresh = TypstWasmBridge._probeSource === raw;
   var nodes = editor.lastCompile.astNodes;
   var els = Array.prototype.filter.call(editor.contentEl.children, function(el) { return el._blockStart !== undefined; });
   return els.map(function(el, i) {
@@ -162,13 +170,19 @@ function readItems(editor) {
     var line = el.firstElementChild;
     var drawn = el.querySelector('svg, img, .par-line, .vline:not(.code-group-box .vline)');
     var float = TypstWasmBridge.floatOf(raw, block.start, block.end);
+    // Code that is broken for now keeps the room of what it drew last.
+    var isDrawing = DRAWN_TYPES.has(node.type);
+    var isBroken = Boolean(el.querySelector(isDrawing ? '.err-code-box, .typ-render-err-badge' : '.err-code-box'));
+    item.lost = el._heldHeight > 0 && (isBroken || (isDrawing && !drawn && !isFresh));
     if (line && line.classList.contains('empty-vline')) item.kind = 'blank';
     else if (CHIP_TYPES[node.type]) { item.kind = 'chip'; item.icon = CHIP_TYPES[node.type]; }
     else if (node.type === 'paragraph' && /^\s*<[^<>\s]+>\s*$/.test(text)) { item.kind = 'chip'; item.icon = ''; }
     else if (isPlacedHole(editor, node)) { item.kind = 'chip'; item.icon = node.includePath ? '↳' : '#'; }
-    else if (node.type === 'typst-wasm-block' && !drawn) { item.kind = 'chip'; item.icon = '#'; }
-    else if (node.type === 'block-math' && !drawn) item.hidden = !item.caret;
+    else if (node.type === 'typst-wasm-block' && !drawn && !item.lost) { item.kind = 'chip'; item.icon = '#'; }
+    else if (node.type === 'block-math' && !drawn && !item.lost) item.hidden = !item.caret;
     else if (float && float.placement !== 'none') { item.kind = 'float'; item.float = float; }
+    // Only what is open for editing: a selection can start or end in the code.
+    if (item.kind === 'chip') item.caret = editor.isCodeBlockFocused(block.start, block.end);
     item.line = item.kind === 'flow' && line && /\b(?:par-line|list-(?:bullet|enum)|heading-\d)\b/.test(line.className) ? line : null;
     return item;
   });
@@ -206,6 +220,40 @@ function setMarker(item, raw) {
   if (!mark || !mark.text) return;
   if (gutter.getAttribute('data-mark') !== mark.text) gutter.setAttribute('data-mark', mark.text);
   gutter.style.left = ((mark.x - item.anchor.x) * K + (parseFloat(item.indent) || 0) * K).toFixed(2) + 'px';
+  item.el._mark = { text: mark.text, left: gutter.style.left };
+}
+
+// A bullet whose block was drawn again keeps the one it had until the pages
+// are compiled anew, which a document with an error in it never gets to.
+function keepMarker(item) {
+  var mark = item.node.listKind === 'bullet' && item.el._mark;
+  var gutter = mark && item.line.querySelector('.list-marker-gutter');
+  if (!gutter || gutter.classList.contains('typ-check') || gutter.hasAttribute('data-mark')) return;
+  gutter.setAttribute('data-mark', mark.text);
+  gutter.style.left = mark.left;
+}
+
+// Rows as high as Typst has them, which a formula or its settings can change.
+function setRowHeights(item, raw) {
+  var rows = item.el.querySelectorAll('.typ-table tr');
+  var cols = Math.max(1, item.node.columns || 1);
+  if (raw !== null) {
+    var starts = Array.prototype.map.call(rows, function(_row, r) {
+      var cell = item.node.cells[r * cols];
+      return cell && cell.bodyStart < cell.bodyEnd ? anchorIn(cell.bodyStart, cell.bodyEnd, raw) : null;
+    });
+    // Text that is not at the top of its cell says little about the row.
+    var isOnTop = !/\b(?:horizon|bottom|rowspan)\b/.test(raw.slice(item.start, item.end));
+    item.el._rowHeights = starts.map(function(at, r) {
+      var next = starts[r + 1];
+      return isOnTop && at && next && next.p === at.p && next.y > at.y ? ((next.y - at.y) * K).toFixed(2) + 'px' : '';
+    });
+  }
+  (item.el._rowHeights || []).forEach(function(height, r) {
+    if (!rows[r] || rows[r].style.height === height) return;
+    rows[r].style.height = height;
+    touchBlock(item.el);
+  });
 }
 
 // Whether the text of a block runs across columns, as an abstract may.
@@ -222,8 +270,9 @@ function isAcross(item) {
 }
 
 // Where what follows an item starts, if anything of this file does.
-function anchorAfter(items, i, raw) {
+function anchorAfter(items, i, raw, onSamePage) {
   for (var n = i + 1; n < items.length; n++) {
+    if (onSamePage && items[n].node.type === 'pagebreak') return null;
     var next = items[n].kind !== 'float' && anchorIn(items[n].start, items[n].end, raw);
     if (next) return next;
   }
@@ -267,16 +316,25 @@ function linesOf(items, i, raw) {
 // being typed in is left alone: an edit drops these lines, so taking them up
 // again after every compile would make its text move back and forth.
 function readShownLines(items, raw) {
+  var isFresh = TypstWasmBridge._probeSource === raw;
   items.forEach(function(item, i) {
     var el = item.el;
     if (!item.line || item.node.type === 'heading' || item.hidden) return;
     var known = el._shownLines;
     var width = el._colW || 0;
     if (known && known.key === el._relKey && known.width === width) return;
-    if (item.caret && known) return;
+    var text = raw.slice(item.start, item.end);
+    if (known && known.text === text && known.width === width) {
+      // Only something in it was opened or closed.
+      known.key = el._relKey;
+      known.bad = false;
+      el._justKey = null;
+      return;
+    }
+    if (!isFresh || (item.caret && known)) return;
     var shown = linesOf(items, i, raw);
     if (!shown) return;
-    el._shownLines = shown.lines.length ? { key: el._relKey, width: width, lines: shown.lines, at: shown.at } : null;
+    el._shownLines = shown.lines.length ? { key: el._relKey, text: text, width: width, lines: shown.lines, at: shown.at } : null;
     if (el._shownLines) el._justKey = null;
   });
 }
@@ -303,6 +361,172 @@ function coverStrayLines(items, raw, cover) {
   });
 }
 
+// What a closed chip says: its code on one line, and how much there is.
+function labelChip(item, raw) {
+  var el = item.el;
+  el._chipLength = item.end - item.start;
+  var text = raw.slice(item.start, item.end);
+  var key = item.caret ? '' : text;
+  if (el._codeShown === key) return;
+  el._codeShown = key;
+  // No tooltip over the open editor.
+  if (item.caret) { el.removeAttribute('title'); return; }
+  var lines = text.split('\n').filter(function(line) { return line.trim(); });
+  el.setAttribute('data-code', lines.map(function(line) { return line.trim(); }).join('  ').slice(0, 200));
+  el.setAttribute('data-more', lines.length > 1 ? lines.length + ' lines' : '');
+  el.setAttribute('title', lines.slice(0, 12).join('\n') + (lines.length > 12 ? '\n…' : '') + '\n\nClick to edit');
+}
+
+// The page a `#pagebreak(…)` on `page` goes to.
+export function pageAfterBreak(page, code) {
+  var to = page + 1;
+  var side = /\bto\s*:\s*"(odd|even)"/.exec(code);
+  return side && (to % 2 === 1) !== (side[1] === 'odd') ? to + 1 : to;
+}
+
+// Finds the page each break leads to, from where Typst put what follows it.
+// Kept by where the break is in that source, for use while typing goes on.
+function readBreakPages(editor, items, raw) {
+  var last = editor._placed.last;
+  var page = editor._placed.first;
+  var known = editor._breakPages = new Map();
+  items.forEach(function(item, i) {
+    if (item.kind === 'flow' && item.el._place) {
+      var tail = item.tails[item.tails.length - 1];
+      page = tail ? tail.p : Math.floor(item.el._place.region / 100);
+    }
+    if (item.node.type !== 'pagebreak') return;
+    var to = pageAfterBreak(page, raw.slice(item.start, item.end));
+    var next = anchorAfter(items, i, raw, true);
+    var isLast = !items.slice(i + 1).some(function(other) { return other.node.type === 'pagebreak'; });
+    if (next) to = next.p;
+    else if (isLast && TypstWasmBridge.fileEnd) to = TypstWasmBridge.fileEnd.p;
+    item.breakTo = page = Math.min(to, last);
+    known.set(item.node.callStart, page);
+  });
+}
+
+// The page a break led to when the pages were last compiled; undefined for one
+// that has been added since.
+function knownBreakPage(editor, node) {
+  var W = TypstWasmBridge;
+  if (!editor._breakPages || W._probeSource === null) return undefined;
+  var raw = editor.rawSource;
+  var at = W.toProbe(node.callStart, raw);
+  var code = raw.slice(node.callStart, node.end);
+  if (W._probeSource.slice(at, at + code.length) !== code || W.fromProbe(at, raw) !== node.callStart) return undefined;
+  return editor._breakPages.get(at);
+}
+
+function hasLabel(item) { return item.kind === 'chip' && Boolean(item.icon) && (item.caret || !item.node.includePath); }
+
+// How far down the page something is printed in a column, above `lower`.
+function inkAbove(items, region, left, right, lower) {
+  var page = textOfPage(TypstWasmBridge.pageDrawing(Math.floor(region / 100)));
+  var bottom = 6;
+  page.runs.forEach(function(r) {
+    if (r.y < lower && r.x < right && r.x + r.width > left) bottom = Math.max(bottom, r.y + r.size * 0.24);
+  });
+  page.shapes.forEach(function(s) {
+    // A line drawn right at `lower` is what the code goes above.
+    if (s.y < lower - 1 && s.x >= left - 2 && s.x < right) bottom = Math.max(bottom, s.y + 1);
+  });
+  items.forEach(function(item) {
+    // Of text the letters count, which end above its box.
+    if (item.line || !item.height) return;
+    var top = null;
+    if (item.kind === 'float' && Math.floor(region / 100) === item.float.p) {
+      var isBeside = item.float.scope !== 'parent' && columnAt(item.anchor && item.anchor.g, item.float.x) !== region % 100;
+      if (!isBeside) top = item.float.top;
+    } else if (item.kind === 'flow' && item.el._place && item.el._place.region === region) top = item.el._place.top;
+    // The box of what comes next starts a little above its anchor.
+    if (top !== null && top < lower - SNIPPET_PAD_PT * 2) bottom = Math.max(bottom, Math.min(lower, top + item.height));
+  });
+  return bottom;
+}
+
+// Beside the text: in the left margin, or the right one for the last column of
+// several, which has text to its left.
+function marginSlot(geo, region, y) {
+  var isLeft = geo.columns === 1 || region % 100 < geo.columns - 1;
+  var runs = textOfPage(TypstWasmBridge.pageDrawing(Math.floor(region / 100))).runs;
+  // Clear of bullets and of the signs shown before headings.
+  var width = Math.min(150, isLeft ? geo.left - 30 : geo.right - 12);
+  var x = isLeft ? geo.left - 26 - width : geo.width - geo.right + 6;
+  var isTaken = runs.some(function(r) {
+    return r.y > y && r.y - r.size * 0.8 < y + CHIP_HEIGHT && r.x < x + width && r.x + r.width > x;
+  });
+  if (width >= CHIP_MIN_WIDTH && !isTaken) return { region: region, y: y, x: isLeft ? x + width : x, width: width, kind: isLeft ? 'is-before' : '' };
+  return { region: region, y: y, x: isLeft ? Math.max(3, geo.left - 46) : geo.width - geo.right + 4, width: 15, kind: 'is-mini' };
+}
+
+// About how wide a chip is with all of its code showing.
+function chipWidth(item, raw) {
+  var lines = raw.slice(item.start, item.end).split('\n').filter(function(line) { return line.trim(); });
+  return lines.join('  ').length * 4.6 + 9 + (lines.length > 1 ? 32 : 0);
+}
+
+// Where each chip goes. The space Typst left above the text that follows the
+// code is used if a line fits in it, so nothing has to move; at the start of a
+// document that is the top margin. Several share a line when there is not one
+// for each. Without any room they go next to that text.
+function findSlots(items, raw, placed) {
+  var groups = [];
+  var above = null;
+  items.forEach(function(item, i) {
+    if (item.kind === 'flow' && item.el._place) {
+      var tail = item.tails[item.tails.length - 1];
+      above = tail ? regionKey(tail.p, tail.col) : item.el._place.region;
+    }
+    if (hasLabel(item)) {
+      var at = item.node.type === 'pagebreak' ? null : item.anchor || anchorAfter(items, i, raw, true);
+      var heading = at && !item.anchor && items.find(function(other) { return other.anchor === at && other.node.type === 'heading'; });
+      var headingStyle = heading && TypstWasmBridge.styleAt(heading.start, raw, 'heading');
+      var table = at && items.find(function(other) { return other.anchor === at && other.node.type === 'table-block'; });
+      var region = at ? regionKey(at.p, columnAt(at.g, at.x)) : above === null ? regionKey(placed.first, 0) : above;
+      // Headings are known by their baseline, not by the top of their letters.
+      var lower = at ? at.y - (headingStyle ? headingStyle.cap : table ? table.inset || 0 : 0) : null;
+      var last = groups[groups.length - 1];
+      if (last && last.region === region && last.lower === lower) last.items.push(item);
+      else groups.push({ region: region, lower: lower, geo: at ? pageGeometry(at.g) : item.geo, items: [item] });
+    }
+    if (item.breakTo) above = regionKey(item.breakTo, 0);
+  });
+  var used = {};
+  groups.forEach(function(group) {
+    var geo = group.geo;
+    var count = group.items.length;
+    var left = columnLeftPt(geo, group.region % 100);
+    var width = columnWidthPt(geo);
+    var isAtEnd = group.lower === null;
+    // Below the last text there is the bottom margin as well.
+    var end = isAtEnd ? geo.height - geo.bottom + Math.min(20, geo.bottom / 2) : group.lower;
+    var upper = inkAbove(items, group.region, left, left + width, end);
+    // The first line of a page with nothing on it is for typing.
+    if (isAtEnd && upper < geo.top) upper = geo.top + 15;
+    var room = end - upper;
+    var rows = Math.min(count, room >= CHIP_PITCH ? Math.floor(room / CHIP_PITCH) : room >= CHIP_HEIGHT - 1.5 ? 1 : 0);
+    var perRow = rows ? Math.ceil(count / rows) : 0;
+    var most = perRow ? (width - (perRow - 1) * CHIP_GAP) / perRow : 0;
+    if (rows && most >= CHIP_MIN_WIDTH) {
+      var height = Math.ceil(count / perRow) * CHIP_PITCH - 2;
+      var y = isAtEnd ? Math.min(upper + 3, end - height) : end - height - Math.max(0, Math.min(8, (room - height) / 2));
+      var x = left;
+      group.items.forEach(function(item, n) {
+        if (n % perRow === 0) x = left;
+        var top = y + Math.floor(n / perRow) * CHIP_PITCH;
+        item.slot = { region: group.region, y: top, x: x, width: most, kind: 'is-inline', room: upper > 6 ? Math.max(0, top - upper) : Infinity };
+        x += Math.min(most, chipWidth(item, raw)) + CHIP_GAP;
+      });
+      return;
+    }
+    var beside = end - 2;
+    if (used[group.region] !== undefined) beside = Math.max(beside, used[group.region]);
+    group.items.forEach(function(item, n) { item.slot = marginSlot(geo, group.region, beside + n * CHIP_PITCH); });
+    used[group.region] = beside + count * CHIP_PITCH;
+  });
+}
+
 // Before the lines are set: which column a block is in decides its width.
 export function preparePlaced(editor) {
   var placed = editor._placed;
@@ -323,6 +547,7 @@ export function preparePlaced(editor) {
     setClass(el, 'is-hole', item.hidden);
     setClass(el, 'has-caret', item.caret);
     if (chip && el.getAttribute('data-chip') !== item.icon) el.setAttribute('data-chip', item.icon);
+    if (chip) labelChip(item, raw);
     item.anchor = anchorIn(item.start, item.end, raw);
     if (el._wantLines && el._wantLines.squeezed && el._wantLines.key !== el._relKey) el._styleKey = el._wantLines = null;
     var geo = item.anchor ? pageGeometry(item.anchor.g) : placed.geo;
@@ -336,6 +561,7 @@ export function preparePlaced(editor) {
       el.style.width = width.toFixed(3) + 'px';
       touchBlock(el);
     }
+    if (item.node.type === 'table-block') setRowHeights(item, isFresh ? raw : null);
     // Numbers and bullets take the room Typst gives them.
     if (item.line && item.node.type !== 'paragraph' && item.anchor) {
       var indent = item.anchor.x - columnLeftPt(geo, columnAt(item.anchor.g, item.anchor.x));
@@ -346,9 +572,10 @@ export function preparePlaced(editor) {
         touchBlock(el);
       }
       if (isFresh) setMarker(item, raw);
+      else keepMarker(item);
     }
   });
-  if (isFresh) readShownLines(items, raw);
+  readShownLines(items, raw);
   editor._placedItems = items;
 }
 
@@ -384,6 +611,8 @@ function splitParagraphs(editor, items) {
 }
 
 function topOf(item) {
+  // A table is known by where the text of its first cell is.
+  if (item.node.type === 'table-block') return { shift: -(item.inset || 0), base: 0 };
   // Where the block's box goes so that its text lands where Typst has it.
   var style = item.line && TypstWasmBridge.styleAt(item.start, item.raw, item.node.type === 'heading' ? 'heading' : 'text');
   if (!style) return { shift: -SNIPPET_PAD_PT, base: 0 };
@@ -418,7 +647,7 @@ function matchLineCounts(editor, items) {
     var el = pair.item.el;
     var style = TypstWasmBridge.styleAt(pair.item.start, pair.item.raw, 'text');
     if (!style || !el._relKey) return;
-    if (el._asShown) return;
+    if (el._asShown || el._extraLines !== null && el._extraLines !== undefined) return;
     var tried = el._wantLines && el._wantLines.key === el._relKey;
     if (tried && el._wantLines.squeezed) return;
     var pitch = style.cap + style.lead;
@@ -453,6 +682,8 @@ export function placeBlocks(editor) {
   var placed = editor._placed;
   var items = editor._placedItems;
   var fresh = W._probeSource === editor.rawSource;
+  // Pages that were only expected (see below) have been compiled by now.
+  if (W.pageSvgs.length) placed.last = W.pageSvgs.length;
   splitParagraphs(editor, items);
 
   // All reads.
@@ -461,6 +692,10 @@ export function placeBlocks(editor) {
     if (item.kind === 'chip' || item.hidden) return;
     item.height = item.el.offsetHeight / K;
     if (item.line && item.tails.length) item.height = item.line.offsetHeight / K;
+    if (item.lost) item.height = item.el._heldHeight;
+    else item.el._heldHeight = item.height;
+    var firstCell = item.node.type === 'table-block' && item.el.querySelector('.typ-table td');
+    if (firstCell) item.inset = parseFloat(getComputedStyle(firstCell).paddingTop) / K;
     item.tails.forEach(function(t) { t.height = t.tail.offsetHeight / K; });
   });
 
@@ -477,19 +712,29 @@ export function placeBlocks(editor) {
         gap: probedBottom[region] === undefined ? null : top - probedBottom[region],
       };
       probedBottom[region] = top + (item.height || 0);
+      var last = region;
       item.tails.forEach(function(t) {
-        var to = regionKey(t.p, t.col);
+        var to = last = regionKey(t.p, t.col);
         probedBottom[to] = t.y - topOf(item).base + t.height;
       });
+      // Lines there are only while something is open push down what follows.
+      if (item.line && item.el._extraLines) {
+        var style = W.styleAt(item.start, item.raw, 'text');
+        if (style) probedBottom[last] -= item.el._extraLines * (style.cap + style.lead);
+      }
     });
   }
 
   if (fresh && matchLineCounts(editor, items)) return false;
+  items.forEach(function(item) { item.slot = null; });
+  if (fresh) {
+    readBreakPages(editor, items, editor.rawSource);
+    findSlots(items, editor.rawSource, placed);
+  }
 
   var bottoms = {};
   var current = items.reduce(function(found, item) { return found === null && item.el._place ? item.el._place.region : found; }, null);
   if (current === null) current = regionKey(placed.first, 0);
-  var chips = {};
   var covers = {};
   var cover = function(region, top, height, all) {
     var page = Math.floor(region / 100);
@@ -499,30 +744,87 @@ export function placeBlocks(editor) {
     }
   };
 
-  items.forEach(function(item) {
+  // Until Typst has compiled a page break that was just added, what follows it
+  // is moved to a new page here: `shift` pages down from where it was, starting
+  // at the top for the column that was cut in two (`cut`).
+  var shift = 0;
+  var cut = null;
+  var origin = current;
+  var newLast = 0;
+  var chipRows = {};
+  var regionNow = function(region) {
+    return cut && region === cut.from ? cut.to : region + shift * 100;
+  };
+  var passBreak = function(item, i) {
+    var code = item.raw.slice(item.start, item.end);
+    var page = Math.floor(current / 100);
+    var known = fresh ? item.breakTo : knownBreakPage(editor, item.node);
+    var to = known;
+    if (!fresh && known !== undefined) to = known + shift;
+    if (known === undefined) {
+      var isUsed = Object.keys(bottoms).some(function(region) { return Math.floor(region / 100) === page; });
+      if (!isUsed && /\bweak\s*:\s*true/.test(code)) return;
+      to = pageAfterBreak(page, code);
+      var next = items.slice(i + 1).find(function(other) { return other.kind === 'flow' && other.el._place; });
+      if (next) {
+        var from = next.el._place.region;
+        shift = to - Math.floor(from / 100);
+        cut = Math.floor(from / 100) === Math.floor(origin / 100) ? { from: from, to: regionKey(to, 0) } : null;
+      }
+    }
+    current = regionKey(to, 0);
+    newLast = Math.max(newLast, to);
+  };
+  // Where the text of an item is when it is the first thing on a page.
+  var topOfPage = function(item) {
+    var style = item.node.type === 'heading' && W.styleAt(item.start, item.raw, 'heading');
+    return item.geo.top + (style ? style.cap : 0) + topOf(item).shift;
+  };
+
+  items.forEach(function(item, i) {
     var geo = item.geo;
     if (item.kind === 'float') {
       var f = item.float;
       var wide = f.scope === 'parent';
-      var at = regionKey(f.p, wide ? 0 : columnAt(item.anchor && item.anchor.g, f.x));
+      var at = regionNow(regionKey(f.p, wide ? 0 : columnAt(item.anchor && item.anchor.g, f.x)));
       item.pos = { region: at, x: columnLeftPt(geo, at % 100), y: f.top - SNIPPET_PAD_PT };
       cover(at, item.pos.y, item.height, wide);
       return;
     }
     var place = item.el._place;
-    var region = item.kind === 'flow' && place ? place.region : current;
+    var region = item.kind === 'flow' && place ? regionNow(place.region) : current;
     var bottom = bottoms[region];
     if (item.kind === 'chip') {
-      // One that prints something shows where that is.
-      if (item.anchor && fresh) { region = regionKey(item.anchor.p, columnAt(item.anchor.g, item.anchor.x)); bottom = item.anchor.y; }
-      var y = bottom === undefined ? geo.top : bottom;
-      var isLast = region % 100 === geo.columns - 1 && geo.columns > 1;
-      // One under the other when several belong to the same place.
-      var used = chips[region] === undefined ? -Infinity : chips[region];
-      if (item.icon) { y = Math.max(y, used + 13); chips[region] = y; }
-      item.pos = item.caret
-        ? { region: region, x: geo.left, y: y }
-        : { region: region, x: isLast ? geo.width - geo.right + 4 : geo.left - 24, y: y };
+      if (!hasLabel(item)) {
+        item.pos = { region: region, x: item.caret ? geo.left : geo.left - 24, y: bottom === undefined ? geo.top : bottom };
+        return;
+      }
+      var slot = item.el._slot;
+      var topOfText = function(at) { return bottoms[at] === undefined ? geo.top : bottoms[at]; };
+      var isNewBreak = !fresh && item.node.type === 'pagebreak' && knownBreakPage(editor, item.node) === undefined;
+      var slotRegion;
+      // Open code stays where it is, whatever is typed in it.
+      if (item.slot && !(slot && item.caret)) {
+        slot = item.el._slot = item.slot;
+        slotRegion = slot.region;
+        slot.below = slot.y - topOfText(slotRegion);
+      } else if (slot && !isNewBreak) {
+        slotRegion = regionNow(slot.region);
+        if (!item.caret) slot.y = topOfText(slotRegion) + slot.below;
+      } else {
+        // Under the text above, until the pages show where there is room.
+        slotRegion = region;
+        chipRows[region] = (chipRows[region] || 0) + 1;
+        slot = { region: region, y: topOfText(region) + 3 + (chipRows[region] - 1) * CHIP_PITCH, x: columnLeftPt(geo, region % 100), width: columnWidthPt(geo), kind: 'is-inline' };
+        slot.below = slot.y - topOfText(region);
+        // The next pages say where it goes, unless it is open by then.
+        item.el._slot = fresh || item.caret ? slot : null;
+      }
+      item.shownSlot = slot;
+      // A code editor takes the width of the text; one line of code stays put.
+      var isEditor = item.caret && item.el.querySelector(':scope .code-group-box');
+      item.pos = { region: slotRegion, x: isEditor ? geo.left : slot.x, y: slot.y };
+      if (item.node.type === 'pagebreak') passBreak(item, i);
       return;
     }
     var top;
@@ -530,20 +832,27 @@ export function placeBlocks(editor) {
     else if (!place) {
       var style = W.styleAt(item.start, item.raw, 'text');
       top = bottom === undefined ? geo.top : bottom + (style ? Math.max(0, style.space - style.lead) : 0);
-    } else top = bottom === undefined || place.gap === null ? place.top : bottom + place.gap;
+    } else if (bottom !== undefined && place.gap !== null) top = bottom + place.gap;
+    // First on a page it was not first on before.
+    else top = region !== place.region && place.gap !== null ? topOfPage(item) : place.top;
     item.pos = { region: region, x: columnLeftPt(geo, region % 100), y: top };
     bottoms[region] = top + (item.height || 0);
     // A little more, for the tails of letters just below.
     if (item.kind === 'flow' && !item.hidden) cover(region, top, item.height + 1.5, item.across);
     current = region;
+    if (place) origin = place.region;
+    newLast = Math.max(newLast, Math.floor(current / 100));
     item.tails.forEach(function(t) {
-      current = regionKey(t.p, t.col);
+      origin = regionKey(t.p, t.col);
+      current = regionNow(origin);
+      newLast = Math.max(newLast, Math.floor(current / 100));
       t.pos = { region: current, x: columnLeftPt(geo, t.col), y: t.y - topOf(item).base };
       bottoms[current] = t.pos.y + t.height;
       cover(current, t.pos.y, t.height + 1.5, false);
     });
   });
 
+  if (!fresh) placed.last = Math.max(placed.last, newLast);
   if (fresh) coverStrayLines(items, editor.rawSource, cover);
 
   // All writes.
@@ -558,6 +867,11 @@ export function placeBlocks(editor) {
   items.forEach(function(item) {
     var px = toPx(item.pos);
     var el = item.el;
+    if (item.shownSlot) {
+      ['is-inline', 'is-before', 'is-mini'].forEach(function(name) { setClass(el, name, item.shownSlot.kind === name); });
+      var chipWidth = (item.shownSlot.width * K).toFixed(1) + 'px';
+      if (el.style.getPropertyValue('--chip-w') !== chipWidth) el.style.setProperty('--chip-w', chipWidth);
+    }
     var key = px.x.toFixed(2) + ',' + px.y.toFixed(2);
     if (el._placedAt !== key) {
       el._placedAt = key;
@@ -585,7 +899,7 @@ export function placeBlocks(editor) {
   return true;
 }
 
-// Code opens over the page, where there is room: under what it draws, above it,
+// Code opens over the page, where there is room: in blank space above, under what it draws, above it,
 // or else moved up as far as it takes to be in view.
 export function fitOpenCode(editor) {
   var cm = editor._activeInlineCm;
@@ -617,6 +931,9 @@ export function fitOpenCode(editor) {
       if (above > below) up = rect.bottom - drawing.top + 6 * scale;
     } else up = Math.min(rect.bottom - view.bottom + 16, rect.top - view.top - 16);
   }
+  // At the start of a document, say, there is nothing above it to cover.
+  var slot = box === block && block._slot;
+  if (slot && slot.room) up = Math.max(up, Math.min(rect.height - CHIP_HEIGHT * K * scale, slot.room * K * scale, rect.top - view.top - 6));
   if (up > 0) box.style.translate = '0 ' + (-up / scale).toFixed(1) + 'px';
 }
 

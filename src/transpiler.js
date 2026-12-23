@@ -684,16 +684,16 @@ var TypstBidirectionalTranspiler = {
     var pos = rangeStart;
 
     while (pos < rangeEnd) {
-      if (src[pos] === '\n') {
-        nodes.push({ type: 'empty-line', start: pos, end: pos + 1 });
-        if (intermediateParts) intermediateParts.push('');
-        pos += 1;
-        continue;
-      }
-
       var nextNl = src.indexOf('\n', pos);
       var lineEnd = (nextNl === -1 || nextNl > rangeEnd) ? rangeEnd : nextNl;
       var lineRaw = src.slice(pos, lineEnd);
+      // Spaces do not keep a blank line from ending a paragraph.
+      if (lineEnd < rangeEnd && lineRaw.trim() === '') {
+        nodes.push({ type: 'empty-line', start: pos, end: lineEnd + 1 });
+        if (intermediateParts) intermediateParts.push('');
+        pos = lineEnd + 1;
+        continue;
+      }
       var trimmedLead = lineRaw.match(/^(\s*)/)[1].length;
       var contentPos = pos + trimmedLead;
       var trimmedLine = lineRaw.slice(trimmedLead);

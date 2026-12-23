@@ -340,7 +340,10 @@ function splitParagraphs(editor, items) {
         el._split = tails.length ? { key: key, tails: tails } : { key: key, tails: [] };
       }
     }
-    if (el._split) item.tails = el._split.tails.map(function(t) { return Object.assign({ tail: t.el }, mine[t.at]); });
+    // One that is not shown takes no room anywhere.
+    if (el._split && !item.hidden) item.tails = el._split.tails.map(function(t) { return Object.assign({ tail: t.el }, mine[t.at]); });
+    var want = el._wantLines;
+    if (want && want.tailLead && want.key === el._relKey && item.tails.length) item.tails[item.tails.length - 1].tail.style.lineHeight = want.tailLead;
   });
 }
 
@@ -389,11 +392,18 @@ function matchLineCounts(editor, items) {
     var height = pair.item.height + pair.item.tails.reduce(function(sum, t) { return sum + t.height; }, 0);
     var lines = Math.round(height / pitch);
     if (tried) {
-      if (off < 0 || pair.item.tails.length) return; // too few lines, or cut by a column
+      if (off < 0) return; // too few lines
       // There is no way to break it into that many: fit the lines into the room
-      // there is, rather than run into what follows.
+      // there is, rather than run into what follows. Of a paragraph that is cut
+      // by a column, only the last part has something below it.
+      var last = pair.item.tails[pair.item.tails.length - 1];
+      var shown = Math.round((last || pair.item).height / pitch);
+      var room = shown - Math.round(off);
+      if (room < 1) return;
+      var lead = (pitch * room / shown).toFixed(3) + 'pt';
       el._wantLines.squeezed = true;
-      el.style.lineHeight = (pitch * (lines - Math.round(off)) / lines).toFixed(3) + 'pt';
+      if (last) last.tail.style.lineHeight = el._wantLines.tailLead = lead;
+      else el.style.lineHeight = lead;
       touchBlock(el);
     } else el._wantLines = { key: el._relKey, lines: lines - Math.round(off) };
     changed = true;

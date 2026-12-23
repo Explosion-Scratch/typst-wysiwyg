@@ -1,9 +1,19 @@
 import { TypstVFS } from './vfs.js';
 import { escapeHtml } from './config.js';
 
-// Index of everything `@key` can point at: labels in the project's Typst
-// files and entries in its bibliography files (.bib / Hayagriva .yml).
+// Index of everything `@key` can point at: the labels of the compiled document
+// and entries in the project's bibliography files (.bib / Hayagriva .yml).
 // Used for @-completion and for citation hover cards.
+
+// [{ label, type, name, title }] as the last compile found them. Null until a
+// document has compiled; labels are read from the sources meanwhile.
+var compiled = null;
+var compiledVersion = 0;
+
+export function setCompiledLabels(labels) {
+  compiled = labels;
+  compiledVersion++;
+}
 
 var cache = { sig: '', entries: [], byKey: new Map() };
 
@@ -123,7 +133,7 @@ function parseLabels(text, file, out) {
 }
 
 function signature(activeFile, activeSource) {
-  var parts = [activeFile, activeSource ? activeSource.length : 0];
+  var parts = [compiledVersion, activeFile, activeSource ? activeSource.length : 0];
   var names = Object.keys(TypstVFS.files);
   for (var i = 0; i < names.length; i++) {
     var f = TypstVFS.files[names[i]];
@@ -147,6 +157,16 @@ export function getReferenceIndex(activeSource) {
     else if (/\.ya?ml$/i.test(name)) parseYaml(text, name, out);
     else if (/\.typ$/i.test(name)) parseLabels(text, name, out);
   }
+  if (compiled) {
+    // The sources only say which file a label is in.
+    var files = new Map();
+    out.forEach(function(entry) { if (entry.kind === 'label' && !files.has(entry.key)) files.set(entry.key, entry.file); });
+    out = compiled.map(function(l) {
+      var title = l.title.replace(/\s+/g, ' ').trim();
+      if (title.length > 160) title = title.slice(0, 159) + '…';
+      return { key: l.label, kind: 'label', type: l.type, name: l.name, title: title, author: '', year: '', venue: '', file: files.get(l.label) || '' };
+    }).concat(out.filter(function(entry) { return entry.kind !== 'label'; }));
+  }
   var byKey = new Map();
   for (var j = 0; j < out.length; j++) if (!byKey.has(out[j].key)) byKey.set(out[j].key, out[j]);
   cache = { sig: sig, entries: Array.from(byKey.values()), byKey: byKey };
@@ -163,7 +183,7 @@ export function describeReference(entry) {
     var who = [entry.author, entry.year].filter(Boolean).join(', ');
     return [who, entry.title].filter(Boolean).join(' — ');
   }
-  var kind = entry.type === 'heading' ? 'Section' : entry.type === 'figure' ? 'Figure' : entry.type === 'equation' ? 'Equation' : 'Label';
+  var kind = entry.name || { heading: 'Section', figure: 'Figure', equation: 'Equation', footnote: 'Footnote' }[entry.type] || 'Label';
   return kind + (entry.title ? ': ' + entry.title : '');
 }
 
@@ -199,6 +219,6 @@ export function referenceCardHtml(ref) {
   return '<div class="ref-card">' +
     '<div class="ref-card-kind">Reference · ' + escapeHtml(ref.key) + '</div>' +
     '<div class="ref-card-title">' + escapeHtml(describeReference(ref)) + '</div>' +
-    '<div class="ref-card-file">' + escapeHtml(ref.file) + '</div>' +
+    (ref.file ? '<div class="ref-card-file">' + escapeHtml(ref.file) + '</div>' : '') +
     '</div>';
 }

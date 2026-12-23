@@ -70,3 +70,48 @@ export async function resolveSystemFontUrls(families) {
     return [];
   }
 }
+
+// Weight, width and slant of a font file, as CSS writes them. Null for
+// collections, which pages cannot load.
+export function faceOf(buffer) {
+  var view = new DataView(buffer);
+  if (view.byteLength < 12 || view.getUint32(0) === 0x74746366) return null;
+  for (var i = 0, count = view.getUint16(4); i < count; i++) {
+    var record = 12 + i * 16;
+    if (view.getUint32(record) !== 0x4f532f32) continue; // 'OS/2'
+    var at = view.getUint32(record + 8);
+    var stretch = ['50%', '62.5%', '75%', '87.5%', '100%', '112.5%', '125%', '150%', '200%'];
+    // Typst sets variable fonts in their default weight, so there is only one.
+    return {
+      weight: String(Math.max(1, Math.min(1000, view.getUint16(at + 4) || 400))),
+      stretch: stretch[view.getUint16(at + 6) - 1] || '100%',
+      style: view.getUint16(at + 62) & 0x201 ? 'italic' : 'normal',
+    };
+  }
+  return null;
+}
+
+// Gives the page the font files the compiler uses. Not every browser lets it
+// use installed fonts (Safari hides those the user added), and text in another
+// font breaks into other lines than Typst's. Resolves to how many were loaded.
+export async function loadPageFonts(urls) {
+  if (typeof FontFace === 'undefined' || !document.fonts) return 0;
+  var bundled = TYPST_DEFAULT_FAMILIES.map(function(f) { return f.toLowerCase(); });
+  var loaded = await Promise.all(urls.map(async function(url) {
+    try {
+      var family = new URL(url, location.href).searchParams.get('family');
+      if (!family || bundled.includes(family.toLowerCase())) return false;
+      var res = await fetch(url, { credentials: 'same-origin' });
+      if (!res.ok) return false;
+      var buffer = await res.arrayBuffer();
+      var face = faceOf(buffer);
+      if (!face) return false;
+      document.fonts.add(await new FontFace('"' + family + '"', buffer, face).load());
+      return true;
+    } catch (err) {
+      console.warn('Font could not be shown:', url, err);
+      return false;
+    }
+  }));
+  return loaded.filter(Boolean).length;
+}

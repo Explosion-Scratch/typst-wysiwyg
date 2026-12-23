@@ -20,6 +20,7 @@ import { hydrateIcons } from './icons.js';
 import { initMenuSearch } from './menu-search.js';
 import { initHeaderLayout } from './header-layout.js';
 import { resetParagraphLayout } from './paragraph-layout.js';
+import { forgetMetrics } from './placed-layout.js';
 import { warmTypstCodeEditor } from './code-editor.js';
 import { initRulers } from './rulers.js';
 import { initSpellCheck } from './spell.js';
@@ -228,6 +229,7 @@ if (document.fonts && document.fonts.ready) {
   var relayout = function() {
     if (editor.viewMode === 'wysiwyg') {
       resetParagraphLayout(editor);
+      forgetMetrics();
       editor._layoutDirty = true;
       editor.injectRealTypstPageBreakMarkers();
       editor.cursorEngine.rebuildIndex();
@@ -236,6 +238,7 @@ if (document.fonts && document.fonts.ready) {
     }
   };
   document.fonts.ready.then(relayout);
+  TypstWasmBridge.onFontsLoaded = relayout;
   // A font first used later on (a new style, a bold word) also changes widths.
   document.fonts.addEventListener('loadingdone', relayout);
 }

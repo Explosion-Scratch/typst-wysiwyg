@@ -1589,7 +1589,9 @@ TypstWYSIWYGEditor.prototype.injectRealTypstPageBreakMarkers = function() {
   // Blank lines open up while the caret is on them.
   // So does what is only shown on demand in a placed layout.
   var onBlankLine = this._placed ? this.cursors.map(function(c) { return c.head; }).join(',') : this.cursors.map(function(c) { return c.head; }).filter(function(head) {
-    return (raw[head] === '\n' || head === raw.length) && (head === 0 || raw[head - 1] === '\n');
+    var start = head ? raw.lastIndexOf('\n', head - 1) + 1 : 0;
+    var end = raw.indexOf('\n', head);
+    return !raw.slice(start, end === -1 ? raw.length : end).trim();
   }).join(',');
   var pg = EditorConfig.page;
   var state = [
@@ -2262,9 +2264,10 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       enumCounter = 1;
     }
     if (n.type === 'empty-line') {
+      var blankEnd = Math.max(n.start, n.end - 1);
       out +=
-        '<div class="vline empty-vline" data-line-start="' + n.start + '" data-line-end="' + n.start + '">' +
-          '<span class="t-run" data-seg-start="' + n.start + '" data-seg-end="' + n.start + '" data-seg-kind="run"></span>' +
+        '<div class="vline empty-vline" data-line-start="' + n.start + '" data-line-end="' + blankEnd + '">' +
+          '<span class="t-run" data-seg-start="' + n.start + '" data-seg-end="' + blankEnd + '" data-seg-kind="run">' + this.rawSource.slice(n.start, blankEnd) + '</span>' +
         '</div>';
       continue;
     }

@@ -593,7 +593,8 @@ export function layoutParagraphs(editor) {
       var after = i + 1;
       while (blocks[after] && lineOf(blocks[after]) && lineOf(blocks[after]).classList.contains('empty-vline')) after++;
       var next = blocks[after] && lineOf(blocks[after]);
-      var hasCaret = cursors.some(function(c) { return c.head === block._blockStart; });
+      var spaces = line.textContent.length;
+      var hasCaret = cursors.some(function(c) { return c.head >= block._blockStart && c.head <= block._blockStart + spaces; });
       line.classList.toggle('is-gap', (editor._placed || (isProse(previous) && isProse(next))) && !hasCaret);
       return;
     }
@@ -687,7 +688,10 @@ export function layoutParagraphs(editor) {
 // Fonts that arrive late change every measured width.
 export function resetParagraphLayout(editor) {
   widthCache.clear();
-  Array.prototype.forEach.call(editor.contentEl.children, function(el) { el._justKey = null; touchBlock(el); });
+  Array.prototype.forEach.call(editor.contentEl.children, function(el) {
+    el._justKey = el._styleKey = el._wantLines = el._shownLines = null;
+    touchBlock(el);
+  });
   editor._layoutDirty = true;
 }
 

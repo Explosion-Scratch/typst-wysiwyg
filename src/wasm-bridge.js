@@ -4,13 +4,14 @@ import rendererWasmUrl from '@myriaddreamin/typst-ts-renderer/pkg/typst_ts_rende
 import { EditorConfig, showToast } from './config.js';
 import { TypstVFS } from './vfs.js';
 import { positionToOffset } from './tinymist/client.js';
-import { typstFontUrls, collectFontFamilies, resolveSystemFontUrls } from './fonts.js';
+import { typstFontUrls, collectFontFamilies, loadPageFonts, resolveSystemFontUrls } from './fonts.js';
 import { TypstPackageCache } from './package-cache.js';
 import { extractPreambleLines, leadingStatements } from './preamble.js';
 import { figureParts, markCaptions } from './figure-source.js';
 import { checkState, citationContext, projectBibliographyCall, projectRoot, templatePreamble } from './doc-context.js';
 import { columnAt, columnWidthPt, pageGeometry, regionKey } from './page-geometry.js';
 import { refHealing } from './ref-healing.js';
+import { setCompiledLabels } from './references.js';
 import { carvePages, joinPages } from './svg-pages.js';
 import { normalizeSnippetSvg, stripSvgFileUris } from './wasm-svg-utils.js';
 
@@ -363,6 +364,30 @@ var REF_PROBE = `
   }
 }`;
 
+// Every label `@` can point at, with the words of what it names.
+var LABEL_PROBE = `
+#context {
+  let words(c) = if type(c) == str { c } else if type(c) != content { "" }
+    else if c.has("text") { words(c.text) }
+    else if c.has("children") { c.children.map(words).join("") + "" }
+    else if c.has("body") { words(c.body) }
+    else if c.has("child") { words(c.child) }
+    else if c.func() == smartquote { if c.double { "\\"" } else { "'" } }
+    else if c.func() in ([ ].func(), linebreak, parbreak) { " " }
+    else { "" }
+  for el in query(selector.or(heading, figure, math.equation, footnote)) {
+    let label = el.at("label", default: none)
+    if label == none { continue }
+    let f = el.func()
+    [#metadata((
+      label: str(label),
+      type: if f == math.equation { "equation" } else { repr(f) },
+      name: if f == figure { words(el.supplement) } else { "" },
+      title: if f == figure { if el.caption != none { words(el.caption.body) } else { "" } } else if f == math.equation { "" } else { words(el.body) },
+    )) <__pb>]
+  }
+}`;
+
 // Where `offset` of `a` lies in `b`, a later or earlier version of the text.
 // Every block and snippet of a render asks about the same two texts, so what
 // they share at each end is kept for the last pair (it is the same both ways).
@@ -459,6 +484,7 @@ var TypstWasmBridge = {
   // state periodically instead of letting it accumulate through long edits.
   _mergedDeltaCount: 0,
   onUpdateCallback: null,
+  onFontsLoaded: null,
   onDiagnosticsChangeCallback: null,
   // The page layout is final for now: probed, or not going to be.
   onLayoutSettled: null,
@@ -824,6 +850,9 @@ var TypstWasmBridge = {
           self._initOptionsApplied = true;
         }
 
+        loadPageFonts(systemFontUrls || []).then(function(loaded) {
+          if (loaded && self.onFontsLoaded) self.onFontsLoaded();
+        });
         var fontCount = typstFontUrls.length + (systemFontUrls || []).length;
         self._progress('Starting Typst', 'Loading the compiler and ' + fontCount + ' fonts', 20);
         // The worker starts on its own thread while this one starts here.
@@ -1664,6 +1693,7 @@ var TypstWasmBridge = {
     this.svgAnchorPoints = info.anchors;
     this.blockStyles = info.styles;
     this.labelRefs = info.refs || {};
+    setCompiledLabels(info.labels || null);
     this.floats = info.floats || {};
     this.columnBreaks = info.columnBreaks || [];
     this.fileEnd = info.fileEnd || null;
@@ -1863,7 +1893,7 @@ var TypstWasmBridge = {
       }
       probeParts.push(rawSource.slice(lastPos), probeTail);
       if (self._docContext.file === activeFile) probeParts.push(self._docContext.suffix);
-      probeParts.push(REF_PROBE);
+      probeParts.push(REF_PROBE, LABEL_PROBE);
       var probeDoc = probeParts.join('');
       var probePath = TypstVFS.createTempFilePath(activeFile, 'pagebreak_probe');
       if (self._docWorker) {
@@ -1949,6 +1979,7 @@ var TypstWasmBridge = {
       var anchors = [];
       var styles = [];
       var refs = {};
+      var labels = [];
       var floats = {};
       var fileEnd = null;
       var firstAnchor = results.map(pageOf).find(function(entry) { return entry.p && !isNaN(entry.o); });
@@ -1978,6 +2009,7 @@ var TypstWasmBridge = {
           continue;
         }
         if (val && val.end) { fileEnd = { p: val.p, x: val.x, y: val.y }; continue; }
+        if (val && val.label) { labels.push(val); continue; }
         if (val && val.ref) refs[val.ref] = { supplement: val.supplement, number: val.whole ? val.number : val.number.replace(/^[^\w]+|[^\w]+$/g, ''), whole: val.whole };
         if (!p || isNaN(o)) continue;
         if (val.s) styles.push(Object.assign({ o: nodeStartOf.get(o), kind: styleKinds.get(o), heading: val.h }, val.s));
@@ -2009,7 +2041,7 @@ var TypstWasmBridge = {
         if (!rng || anchor.o === rng.end) return;
         columnBreaks.push({ o: before.o, next: anchor.o, p: anchor.p, col: columnAt(anchor.g, anchor.x), y: anchor.y });
       });
-      var resVal = { columnBreaks: columnBreaks, fileEnd: fileEnd, naturalBreaks: naturalBreaks, breakPages: breakPages, pageStarts: pageStarts, anchors: anchors, styles: styles, refs: refs, floats: floats };
+      var resVal = { columnBreaks: columnBreaks, fileEnd: fileEnd, naturalBreaks: naturalBreaks, breakPages: breakPages, pageStarts: pageStarts, anchors: anchors, styles: styles, refs: refs, labels: labels, floats: floats };
       var isCurrent = this._workspaceEpoch === workspaceEpoch &&
         activeFile === (TypstVFS.activeFile || EditorConfig.files.defaultMain);
       if (isCurrent) {

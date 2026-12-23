@@ -481,3 +481,13 @@ test('a file of nothing but code is told apart from a document', () => {
   expect(codeOnly('#set page(width: 10cm)\n#include "part.typ"\n')).toBe(false);
   expect(codeOnly('')).toBe(false);
 });
+
+test('a line of nothing but spaces ends a paragraph', () => {
+  const src = 'One.\n  \nTwo.\n \t\n\nThree.';
+  const nodes = TypstBidirectionalTranspiler.compile(src, []).astNodes;
+  assert.deepEqual(nodes.map((n) => [n.type, src.slice(n.start, n.end)]), [
+    ['paragraph', 'One.'], ['empty-line', '  \n'],
+    ['paragraph', 'Two.'], ['empty-line', ' \t\n'], ['empty-line', '\n'],
+    ['paragraph', 'Three.'],
+  ]);
+});

@@ -24,7 +24,8 @@
     "@lezer/highlight": "^1.2.1",
     "@myriaddreamin/typst-ts-renderer": "0.8.0-rc4",
     "@myriaddreamin/typst-ts-web-compiler": "0.8.0-rc4",
-    "@myriaddreamin/typst.ts": "0.8.0-rc4"
+    "@myriaddreamin/typst.ts": "0.8.0-rc4",
+    "justif": "^0.10.0"
   },
   "devDependencies": {
     "vite": "^8.3.8"

@@ -28,23 +28,25 @@ export const typstFontUrls = [
 // visibly glues words together (most obviously under regex show rules).
 var TYPST_DEFAULT_FAMILIES = ['Libertinus Serif', 'New Computer Modern', 'New Computer Modern Math', 'DejaVu Sans Mono'];
 
-// Collect every family named in `font: "..."` / `font: ("a", "b")` arguments.
+// Every string in the sources that could be a font family. Templates take
+// fonts under any argument name (`fonts: (body: "EB Garamond")`, `main-font:
+// "…"`, a #let variable), so this does not look at the name; the server only
+// returns families that are installed. Missing one matters: under `fallback:
+// false`, text in an unknown font has no glyphs and the pages come out blank.
 export function collectFontFamilies(sources) {
   var families = new Set(TYPST_DEFAULT_FAMILIES);
-  var argRe = /\bfont\s*:\s*(\([^)]*\)|"[^"]*")/g;
-  var strRe = /"([^"]+)"/g;
+  var strRe = /"([^"\\\n]{2,60})"/g;
   for (var i = 0; i < sources.length; i++) {
     var src = sources[i];
     if (typeof src !== 'string' || src.indexOf('font') === -1) continue;
     var m;
-    argRe.lastIndex = 0;
-    while ((m = argRe.exec(src))) {
-      var s;
-      strRe.lastIndex = 0;
-      while ((s = strRe.exec(m[1]))) families.add(s[1].trim());
+    strRe.lastIndex = 0;
+    while ((m = strRe.exec(src))) {
+      var name = m[1].trim();
+      if (/^[\p{L}\p{N}][\p{L}\p{N} ._&'+-]*$/u.test(name) && !/\.[a-z]{2,4}$/i.test(name)) families.add(name);
     }
   }
-  return Array.from(families).filter(Boolean);
+  return Array.from(families);
 }
 
 // Ask the desktop server for installed font files that provide the given
@@ -52,13 +54,18 @@ export function collectFontFamilies(sources) {
 // list outside desktop mode or on any failure.
 export async function resolveSystemFontUrls(families) {
   if (!families || !families.length) return [];
+  // The server accepts 64 families per request.
+  if (families.length > 64) {
+    var urls = await Promise.all([resolveSystemFontUrls(families.slice(0, 64)), resolveSystemFontUrls(families.slice(64))]);
+    return Array.from(new Set(urls[0].concat(urls[1])));
+  }
   try {
     var qs = families.map(function(f) { return 'family=' + encodeURIComponent(f); }).join('&');
     var res = await fetch('/api/fonts?' + qs, { credentials: 'same-origin', headers: { Accept: 'application/json' } });
     if (!res.ok) return [];
     var body = await res.json();
     var list = Array.isArray(body && body.fonts) ? body.fonts : [];
-    return list.map(function(f) { return '/api/fonts/file?id=' + encodeURIComponent(f.id); });
+    return list.map(function(f) { return '/api/fonts/file?id=' + encodeURIComponent(f.id) + '&family=' + encodeURIComponent(f.family); });
   } catch (_) {
     return [];
   }

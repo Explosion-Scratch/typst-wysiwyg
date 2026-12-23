@@ -42,7 +42,7 @@ test('code statements separated by several blank lines stay in one group', () =>
 });
 
 test('citations parse as grouped tokens with supplements', () => {
-  const src = 'See @a[p. 2] @b and me@x.com.\n';
+  const src = 'See @a[p. 2] @b and me\\@x.com.\n';
   const par = TypstBidirectionalTranspiler.compile(src, []).astNodes[0];
   const cites = par.inlines.filter((t) => t.type === 'cite');
   assert.equal(cites.length, 1);
@@ -57,4 +57,31 @@ test('extractPreambleLines result is stable across cached calls', () => {
   assert.equal(a, b);
   assert.ok(!a.includes('#set page'));
   assert.ok(a.includes('#let x = 1'));
+});
+
+test('extractPreambleLines skips statements nested in content blocks', () => {
+  const src = [
+    '#set text(size: 12pt)',
+    '#align(left)[',
+    '  #set text(fill: luma(100))',
+    '  Author (with "quotes" and a // url-free comment',
+    ']',
+    '#box[#let inner = 1]',
+    'Prose with (unbalanced paren and https://example.com link.',
+    '#let after = 2',
+  ].join('\n');
+  const pre = extractPreambleLines(src, '#align(center)[x]', 'block-typst');
+  assert.ok(pre.includes('#set text(size: 12pt)'));
+  assert.ok(pre.includes('#let after = 2'));
+  assert.ok(!pre.includes('luma(100)'));
+  assert.ok(!pre.includes('#let inner'));
+});
+
+test('extractPreambleLines only includes statements before the snippet offset', () => {
+  const src = '#let a = 1\nTitle\n#set par(leading: 2em)\nBody\n';
+  const titleAt = src.indexOf('Title');
+  const pre = extractPreambleLines(src, 'Title', 'block-typst', titleAt);
+  assert.ok(pre.includes('#let a = 1'));
+  assert.ok(!pre.includes('#set par'));
+  assert.ok(extractPreambleLines(src, 'Body', 'block-typst', src.indexOf('Body')).includes('#set par'));
 });

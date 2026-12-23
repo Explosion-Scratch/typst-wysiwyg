@@ -196,7 +196,7 @@ export class WorkspaceSync {
       content = new TextDecoder().decode(bytes);
       if (content.indexOf(String.fromCharCode(0)) !== -1) kind = 'binary';
     } else if (kind === 'image') {
-      content = await TypstVFS.bytesToDataUrl(bytes, meta.mime);
+      content = await TypstVFS.imageContent(bytes, meta.mime);
     }
     return {
       hash: (result.meta && result.meta.hash) || meta.hash,

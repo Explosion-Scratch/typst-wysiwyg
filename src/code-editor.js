@@ -38,11 +38,13 @@ import { tags } from '@lezer/highlight';
 
 import { TypstScopeEvaluator } from './scope.js';
 import { parsePastedLinkUrl, createTypstLink } from './config.js';
-import { TypstSyntaxHighlighter, renderTypstMarkdownHtml } from './highlight.js';
+import { TypstSyntaxHighlighter, semanticRanges, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
+import { TypstWasmBridge } from './wasm-bridge.js';
+import { referenceAt, referenceCardHtml } from './references.js';
 import { initTinymistLsp, getTinymistLsp } from './tinymist/lsp-transport.js';
-import { TypstCompletionEngine, createTinymistCmCompletionSource, lookupReferenceTarget } from './completion.js';
+import { TypstCompletionEngine, createTinymistCmCompletionSource } from './completion.js';
 
 const TYPST_KEYWORDS = new Set([
   'let', 'set', 'show', 'import', 'include', 'context', 'if', 'else',
@@ -321,29 +323,63 @@ const typstStreamLanguage = StreamLanguage.define({
   },
 });
 
+// Colors follow VS Code's default "Light+" theme with the Tinymist grammar.
 const typstHighlightStyle = HighlightStyle.define([
-  { tag: tags.heading, color: '#0f172a', fontWeight: '700', textDecoration: 'underline', textUnderlineOffset: '3px' },
+  { tag: tags.heading, color: 'light-dark(#800000, #569cd6)', fontWeight: '700' },
   { tag: tags.strong, fontWeight: '700' },
   { tag: tags.emphasis, fontStyle: 'italic' },
-  { tag: tags.monospace, color: '#0f766e', backgroundColor: '#f1f5f9' },
-  { tag: tags.keyword, color: '#7c3aed', fontWeight: '600' },
-  { tag: tags.function(tags.variableName), color: '#2563eb', fontWeight: '500' },
-  { tag: tags.propertyName, color: '#0369a1' },
-  { tag: tags.string, color: '#059669' },
-  { tag: tags.number, color: '#d97706' },
-  { tag: tags.atom, color: '#0d9488' },
-  { tag: tags.comment, color: '#94a3b8', fontStyle: 'italic' },
-  { tag: tags.punctuation, color: '#64748b' },
-  { tag: tags.labelName, color: '#0284c7' },
-  { tag: tags.variableName, color: '#191919' },
-  { tag: tags.escape, color: '#64748b' },
+  { tag: tags.monospace, color: 'light-dark(#a31515, #ce9178)' },
+  { tag: tags.keyword, color: 'light-dark(#af00db, #c586c0)' },
+  { tag: tags.function(tags.variableName), color: 'light-dark(#795e26, #dcdcaa)' },
+  { tag: tags.propertyName, color: 'light-dark(#001080, #9cdcfe)' },
+  { tag: tags.string, color: 'light-dark(#a31515, #ce9178)' },
+  { tag: tags.number, color: 'light-dark(#098658, #b5cea8)' },
+  { tag: tags.atom, color: 'light-dark(#001080, #9cdcfe)' },
+  { tag: tags.comment, color: 'light-dark(#008000, #6a9955)' },
+  { tag: tags.punctuation, color: 'light-dark(#3b3b3b, #d4d4d4)' },
+  { tag: tags.labelName, color: 'light-dark(#267f99, #4ec9b0)' },
+  { tag: tags.variableName, color: 'light-dark(#001080, #9cdcfe)' },
+  { tag: tags.escape, color: 'light-dark(#ee0000, #d7ba7d)' },
 ]);
 
+// CodeMirror's own defaults assume a light page; these follow the app theme.
+export const themedChrome = {
+  '.cm-panels': {
+    backgroundColor: 'light-dark(#f7f7f5, #1e2022)',
+    color: 'var(--text-main)',
+  },
+  '.cm-textfield': {
+    backgroundColor: 'var(--bg-surface)',
+    border: '1px solid var(--border-strong)',
+  },
+  '.cm-button': {
+    backgroundImage: 'none',
+    backgroundColor: 'var(--bg-subtle)',
+    border: '1px solid var(--border-strong)',
+  },
+  '.cm-searchMatch': { backgroundColor: 'light-dark(#ffff0054, #c9a22755)' },
+  '.cm-searchMatch-selected': { backgroundColor: 'light-dark(#ff6a0054, #e07b2f88)' },
+  '.cm-selectionMatch': { backgroundColor: 'light-dark(#99ff7780, #6fae5a55)' },
+  // Must be at least as specific as CodeMirror's light-theme rule, or its
+  // pale lavender wins (glaring on a dark page).
+  '&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionLayer .cm-selectionBackground': {
+    background: 'var(--selection-bg)',
+  },
+};
+
+// Made once each: a new theme adds a style sheet, and restyles the whole page,
+// every time an editor opens.
+const typstThemes = new Map();
 function createTypstTheme(isFullSource) {
+  if (!typstThemes.has(isFullSource)) typstThemes.set(isFullSource, buildTypstTheme(isFullSource));
+  return typstThemes.get(isFullSource);
+}
+
+function buildTypstTheme(isFullSource) {
   return EditorView.theme({
     '&': {
-      backgroundColor: isFullSource ? '#ffffff' : 'transparent',
-      color: '#191919',
+      backgroundColor: isFullSource ? 'var(--bg-page)' : 'transparent',
+      color: 'light-dark(#191919, #e6e6e6)',
       fontFamily: 'var(--font-mono)',
       fontSize: isFullSource ? '13px' : 'var(--chip-font-size)',
       lineHeight: isFullSource ? '1.55' : '1.45',
@@ -359,42 +395,38 @@ function createTypstTheme(isFullSource) {
     },
     '.cm-content': {
       padding: isFullSource ? '16px 20px' : '0',
-      caretColor: '#2563eb',
+      caretColor: 'var(--accent)',
     },
     '.cm-line': {
       padding: isFullSource ? '0 4px' : '0',
     },
     '.cm-cursor, .cm-dropCursor': {
-      borderLeftColor: '#2563eb',
+      borderLeftColor: 'var(--accent)',
       borderLeftWidth: '1.8px',
-      transition: 'left 65ms cubic-bezier(0.22, 1, 0.36, 1), top 65ms cubic-bezier(0.22, 1, 0.36, 1)',
-    },
-    '&.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection': {
-      backgroundColor: 'rgba(37, 99, 235, 0.18)',
     },
     '.cm-gutters': {
-      backgroundColor: '#f7f7f5',
-      borderRight: '1px solid #e6e6e4',
-      color: '#9b9b97',
+      backgroundColor: 'light-dark(#f7f7f5, #1e2022)',
+      borderRight: '1px solid light-dark(#e6e6e4, #35383c)',
+      color: 'light-dark(#9b9b97, #7d8187)',
       fontSize: '11px',
       userSelect: 'none',
     },
     '.cm-activeLineGutter': {
-      backgroundColor: '#ebebea',
+      backgroundColor: 'light-dark(#ebebea, #2c2e31)',
     },
     '.cm-activeLine': {
-      backgroundColor: isFullSource ? 'rgba(241, 241, 239, 0.72)' : 'rgba(37, 99, 235, 0.04)',
+      backgroundColor: isFullSource ? 'light-dark(rgba(241, 241, 239, 0.72), rgba(255, 255, 255, 0.045))' : 'light-dark(rgba(37, 99, 235, 0.04), rgba(110, 160, 255, 0.056))',
     },
     '.cm-matchingBracket': {
-      backgroundColor: 'rgba(37, 99, 235, 0.14)',
-      outline: '1px solid rgba(37, 99, 235, 0.35)',
+      backgroundColor: 'light-dark(rgba(37, 99, 235, 0.14), rgba(110, 160, 255, 0.196))',
+      outline: '1px solid light-dark(rgba(37, 99, 235, 0.35), rgba(110, 160, 255, 0.49))',
       borderRadius: '2px',
     },
     '.cm-tooltip': {
-      backgroundColor: '#ffffff',
-      border: '1px solid #e6e6e4',
+      backgroundColor: 'light-dark(#ffffff, #212325)',
+      border: '1px solid light-dark(#e6e6e4, #35383c)',
       borderRadius: '7px',
-      boxShadow: '0 10px 28px rgba(15, 23, 42, 0.12), 0 1px 3px rgba(15, 23, 42, 0.06)',
+      boxShadow: '0 10px 28px light-dark(rgba(15, 23, 42, 0.12), rgba(0, 0, 0, 0.36)), 0 1px 3px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.18))',
       fontFamily: 'var(--font-sans)',
       fontSize: '12px',
       zIndex: 140,
@@ -428,7 +460,7 @@ function createTypstTheme(isFullSource) {
     },
     '.cm-lintRange-info': {
       backgroundImage: 'none',
-      borderBottom: '1px dotted #2563eb',
+      borderBottom: '1px dotted var(--accent)',
     },
     '.cm-tooltip-lint': {
       padding: '0',
@@ -442,27 +474,30 @@ function createTypstTheme(isFullSource) {
       lineHeight: '1.4',
     },
     '.cm-diagnostic-error': {
-      backgroundColor: '#fef2f2',
-      color: '#191919',
+      backgroundColor: 'light-dark(#fef2f2, #3a1f1f)',
+      color: 'light-dark(#191919, #e6e6e6)',
     },
     '.cm-diagnostic-warning': {
-      backgroundColor: '#fffbeb',
-      color: '#191919',
+      backgroundColor: 'light-dark(#fffbeb, #352b14)',
+      color: 'light-dark(#191919, #e6e6e6)',
     },
     '.cm-lint-tip-msg': {
       fontWeight: '500',
-      color: '#191919',
+      color: 'light-dark(#191919, #e6e6e6)',
     },
     '.cm-lint-tip-hint': {
       marginTop: '4px',
       fontSize: '11px',
-      color: '#6b6b6b',
+      color: 'light-dark(#6b6b6b, #a0a5ac)',
     },
     '.cm-tooltip-autocomplete > ul': {
       fontFamily: 'var(--font-mono)',
       fontSize: '11.5px',
       maxHeight: '230px',
-      minWidth: '250px',
+      // Fixed, so filtering or long citation details never resize the menu.
+      width: '360px',
+      minWidth: '0',
+      maxWidth: 'calc(100vw - 16px)',
       padding: '4px',
     },
     '.cm-tooltip-autocomplete > ul > li': {
@@ -474,8 +509,8 @@ function createTypstTheme(isFullSource) {
       gap: '8px',
     },
     '.cm-tooltip-autocomplete > ul > li[aria-selected]': {
-      backgroundColor: '#eff6ff',
-      color: '#1d4ed8',
+      backgroundColor: 'var(--bg-hover)',
+      color: 'var(--text-main)',
     },
     '.cm-completionLabel': {
       flex: '1',
@@ -485,7 +520,7 @@ function createTypstTheme(isFullSource) {
     '.cm-completionDetail': {
       fontFamily: 'var(--font-sans)',
       fontSize: '11px',
-      color: '#9b9b97',
+      color: 'light-dark(#9b9b97, #7d8187)',
       maxWidth: '160px',
       overflow: 'hidden',
       textOverflow: 'ellipsis',
@@ -496,18 +531,18 @@ function createTypstTheme(isFullSource) {
       padding: '8px 10px',
       maxWidth: '340px',
       fontSize: '11.5px',
-      color: '#191919',
+      color: 'light-dark(#191919, #e6e6e6)',
       lineHeight: '1.45',
-    },
-    '.cm-panels': {
-      backgroundColor: '#f7f7f5',
-      borderBottom: '1px solid #e6e6e4',
-      color: '#191919',
-      fontFamily: 'var(--font-sans)',
     },
     '.cm-search input, .cm-search button': {
       fontFamily: 'var(--font-sans)',
       fontSize: '12px',
+    },
+    ...themedChrome,
+    '.cm-panels': {
+      ...themedChrome['.cm-panels'],
+      borderBottom: '1px solid light-dark(#e6e6e4, #35383c)',
+      fontFamily: 'var(--font-sans)',
     },
   });
 }
@@ -688,41 +723,10 @@ function ensureTooltipHighlighter(getScope) {
   });
   activeTooltipObserver.observe(document.body, { childList: true, subtree: true });
 }
-// Hover for `@key` / `<key>`: tinymist-web cannot resolve references (it never
-// compiles), so these come from the latest document compile (labels) and the
-// bibliography files it uses.
-function createReferenceHover({ isFullSource, getRawSource, getScope }) {
-  return hoverTooltip((view, pos) => {
-    const line = view.state.doc.lineAt(pos);
-    const col = pos - line.from;
-    const re = /@([A-Za-z0-9_][\w:.-]*)|<([A-Za-z_][\w:.-]*)>/g;
-    let m;
-    while ((m = re.exec(line.text)) !== null) {
-      const s = m.index;
-      const e = s + m[0].length;
-      if (col < s || col > e) continue;
-      if (m[1] && s > 0 && /\w/.test(line.text[s - 1])) return null;
-      const key = (m[1] || m[2]).replace(/[.:]+$/, '');
-      const full = isFullSource ? view.state.doc.toString() : getRawSource();
-      const target = lookupReferenceTarget(key, full, TypstVFS.activeFile);
-      if (!target) return null;
-      return {
-        pos: line.from + s,
-        end: line.from + e,
-        above: true,
-        create() {
-          const dom = document.createElement('div');
-          dom.className = 'cm-lsp-hover-tooltip cm-lsp-documentation';
-          dom.innerHTML = renderTypstMarkdownHtml(target.doc || target.detail || key, getScope ? getScope() : null);
-          return { dom };
-        },
-      };
-    }
-    return null;
-  }, { hideOn: (tr) => tr.docChanged });
-}
-
 const setSemanticDecosEffect = StateEffect.define();
+// Colours from the simple built-in tokenizer. It guesses, so it only stands in
+// until the compiler's own tokens arrive.
+const provisionalColors = new Compartment();
 
 const semanticDecosField = StateField.define({
   create() {
@@ -733,14 +737,17 @@ const semanticDecosField = StateField.define({
       if (e.is(setSemanticDecosEffect)) return e.value;
     }
     if (!tr.docChanged) return decos;
+    // Tokens on edited lines describe text that no longer exists (typing
+    // "a" inside "#t|" must not leave "#t" styled and "a" plain). Drop every
+    // token on those lines; fresh tokens for the new text replace them.
     let mapped = decos.map(tr.changes);
     tr.changes.iterChangedRanges((_fromA, _toA, fromB, toB) => {
-      const fFrom = Math.max(0, fromB - 1);
-      const fTo = Math.min(tr.newDoc.length, toB + 1);
+      const fFrom = tr.newDoc.lineAt(fromB).from;
+      const fTo = tr.newDoc.lineAt(Math.min(tr.newDoc.length, toB)).to;
       mapped = mapped.update({
         filterFrom: fFrom,
         filterTo: fTo,
-        filter: (from, to) => to < fromB || from > toB,
+        filter: (from, to) => to < fFrom || from > fTo,
       });
     });
     return mapped;
@@ -757,20 +764,14 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
           this._timer = null;
           this._seq = 0;
           this._destroyed = false;
-          const lsp = getTinymistLsp();
-          if (lsp && lsp.isReady()) {
-            this.scheduleFetch(view, 0);
-          } else if (lsp && lsp.ready) {
-            lsp.ready.then(() => {
-              if (!this._destroyed) this.scheduleFetch(view, 0);
-            }).catch(() => {});
-          }
+          // Show the editor first; provisional colours are already there.
+          this.scheduleFetch(view, 60);
         }
 
         update(update) {
           if (update.docChanged) {
             this._seq++;
-            this.scheduleFetch(update.view, 70);
+            this.scheduleFetch(update.view, 0);
           }
         }
 
@@ -786,80 +787,33 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
 
         async fetchTokens(view) {
           if (this._destroyed) return;
-          const lsp = getTinymistLsp();
-          if (!lsp || !lsp.isReady()) return;
-          const legend = lsp.getSemanticLegend && lsp.getSemanticLegend();
-          if (!legend || !Array.isArray(legend.tokenTypes)) return;
-
           const seq = ++this._seq;
           const fullText = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
           const blockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
-          const uri = fileUriFor(TypstVFS.activeFile);
           try {
-            await lsp.syncDocument(uri, fullText);
-            const res = await lsp.requestInternal('textDocument/semanticTokens/full', {
-              textDocument: { uri },
-            });
-            if (this._destroyed || seq !== this._seq || !res || !Array.isArray(res.data)) return;
+            // Typst's own parser, from the bundled compiler. Tinymist keeps
+            // answering with tokens of an older revision after an edit.
+            const tokens = await TypstWasmBridge.getSemanticTokens(fullText);
+            if (this._destroyed || seq !== this._seq) return;
 
             const currentFull = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
             const currentBlockStart = isFullSource ? 0 : (getBlockStart ? getBlockStart() : 0);
             if (currentFull !== fullText || currentBlockStart !== blockStart) return;
 
-            const data = res.data;
             const docLen = view.state.doc.length;
-            // Line starts computed once: converting each token with
-            // positionToOffset re-split the whole document per token.
-            const lineStarts = [0];
-            for (let k = 0; k < fullText.length; k++) {
-              if (fullText.charCodeAt(k) === 10) lineStarts.push(k + 1);
-            }
-            const lineOffset = (ln, ch) => {
-              const base = lineStarts[Math.min(ln, lineStarts.length - 1)];
-              const next = ln + 1 < lineStarts.length ? lineStarts[ln + 1] - 1 : fullText.length;
-              return Math.min(base + ch, next);
-            };
             const marks = [];
-            let line = 0;
-            let char = 0;
-
-            for (let i = 0; i + 4 < data.length; i += 5) {
-              const dLine = data[i];
-              const dStart = data[i + 1];
-              const len = data[i + 2];
-              const typeIdx = data[i + 3];
-              const modMask = data[i + 4];
-              if (dLine > 0) {
-                line += dLine;
-                char = dStart;
-              } else {
-                char += dStart;
-              }
-
-              const gFrom = lineOffset(line, char);
-              const lFrom = gFrom - blockStart;
-              const lTo = lFrom + len;
-              if (lFrom < 0 || lTo > docLen || lTo <= lFrom) continue;
-
-              const tName = legend.tokenTypes[typeIdx] || '';
-              if (tName === 'text' && !modMask) continue;
-              const safeType = tName.replace(/[^a-zA-Z0-9_-]/g, '-');
-              const modClasses = [];
-              if (Array.isArray(legend.tokenModifiers)) {
-                for (let m = 0; m < legend.tokenModifiers.length; m++) {
-                  if (modMask & (1 << m)) {
-                    modClasses.push('cm-sem-mod-' + legend.tokenModifiers[m].replace(/[^a-zA-Z0-9_-]/g, '-'));
-                  }
-                }
-              }
-              const cls = ('cm-sem-' + safeType + ' ' + modClasses.join(' ')).trim();
-              if (cls) {
-                marks.push(Decoration.mark({ class: cls }).range(lFrom, lTo));
-              }
-            }
+            semanticRanges(fullText, tokens).forEach((t) => {
+              const from = t.from - blockStart;
+              const to = t.to - blockStart;
+              if (from < 0 || to > docLen || to <= from) return;
+              marks.push(Decoration.mark({ class: t.cls }).range(from, to));
+            });
 
             if (!this._destroyed && seq === this._seq) {
-              view.dispatch({ effects: setSemanticDecosEffect.of(Decoration.set(marks, true)) });
+              const effects = [setSemanticDecosEffect.of(Decoration.set(marks, true))];
+              if (!this._hasTokens) effects.push(provisionalColors.reconfigure([]));
+              this._hasTokens = true;
+              view.dispatch({ effects });
             }
           } catch (_) {}
         }
@@ -868,6 +822,39 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
   ];
 }
 
+
+// Bibliography entry or label target of the reference under the pointer.
+function createReferenceHover({ isFullSource, getBlockStart, getRawSource }) {
+  return hoverTooltip((view, pos) => {
+    const src = isFullSource ? view.state.doc.toString() : getRawSource();
+    const base = isFullSource ? 0 : getBlockStart();
+    const hit = referenceAt(src, base + pos);
+    if (!hit) return null;
+    return {
+      pos: Math.max(0, hit.start - base),
+      end: Math.min(view.state.doc.length, hit.end - base),
+      create: () => {
+        const dom = document.createElement('div');
+        dom.className = 'cm-hover-card cm-ref-hover';
+        dom.innerHTML = referenceCardHtml(hit.ref);
+        return { dom };
+      },
+    };
+  }, { hoverTime: 200 });
+}
+
+// The first editor to open takes several times longer than the next ones, so
+// open one out of sight before the user does.
+export function warmTypstCodeEditor() {
+  const host = document.createElement('div');
+  host.style.cssText = 'position:fixed;left:-9999px;top:0;width:400px;visibility:hidden';
+  document.body.appendChild(host);
+  const editor = createTypstCodeEditor({ parentEl: host, initialText: '#set text(size: 11pt)\n#let a = rgb("#123456")' });
+  setTimeout(() => {
+    editor.destroy();
+    host.remove();
+  }, 200);
+}
 
 export function createTypstCodeEditor(opts) {
   const {
@@ -883,6 +870,7 @@ export function createTypstCodeEditor(opts) {
     onExitDown,
     onExitLeft,
     onExitRight,
+    onExtendOut,
     onEscape,
     onSave,
     onSetHeadingLevel,
@@ -920,8 +908,23 @@ export function createTypstCodeEditor(opts) {
     },
   }));
 
+  // Shift+arrow at the edge of an inline block carries the selection outside it.
+  const extendOut = (key, dir, atEdge) => ({
+    key,
+    run: (cmView) => {
+      const sel = cmView.state.selection.main;
+      if (isFullSource || !onExtendOut || !atEdge(cmView.state, sel.head)) return false;
+      onExtendOut(dir, sel.anchor);
+      return true;
+    },
+  });
+
   const extraKeymaps = [
     ...headingKeymaps,
+    extendOut('Shift-ArrowUp', -1, (s, head) => s.doc.lineAt(head).number === 1),
+    extendOut('Shift-ArrowLeft', -1, (_s, head) => head === 0),
+    extendOut('Shift-ArrowDown', 1, (s, head) => s.doc.lineAt(head).number === s.doc.lines),
+    extendOut('Shift-ArrowRight', 1, (s, head) => head === s.doc.length),
     {
       key: 'Mod-s',
       run: () => {
@@ -997,7 +1000,7 @@ export function createTypstCodeEditor(opts) {
 
   const extensions = [
     typstStreamLanguage,
-    syntaxHighlighting(typstHighlightStyle),
+    provisionalColors.of(syntaxHighlighting(typstHighlightStyle)),
     createTypstTheme(isFullSource),
     history(),
     drawSelection(),
@@ -1039,7 +1042,7 @@ export function createTypstCodeEditor(opts) {
     }),
     ...(isFullSource ? [] : [tooltips({ parent: document.body, position: 'fixed' })]),
     createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource }),
-    createReferenceHover({ isFullSource, getRawSource, getScope }),
+    createReferenceHover({ isFullSource, getBlockStart, getRawSource }),
     keymap.of([
       ...extraKeymaps,
       ...completionKeymap,
@@ -1143,6 +1146,19 @@ export function createTypstCodeEditor(opts) {
       } finally {
         suppressEvents = false;
       }
+    },
+    // Source offset of the first visible line; null at the top of the file.
+    getTopOffset: () => {
+      const { scrollTop } = view.scrollDOM;
+      if (scrollTop < 4) return null;
+      const box = view.scrollDOM.getBoundingClientRect();
+      return view.posAtCoords({ x: view.contentDOM.getBoundingClientRect().left + 30, y: box.top + 4 }, false);
+    },
+    // Source offset of the line at a viewport height.
+    offsetAtClientY: (clientY) => view.lineBlockAtHeight(clientY - view.documentTop).from,
+    scrollToOffset: (offset) => {
+      const pos = Math.max(0, Math.min(view.state.doc.length, offset));
+      view.dispatch({ effects: EditorView.scrollIntoView(pos, { y: 'start', yMargin: pos ? 0 : 20 }) });
     },
     setDiagnostics: (items) => {
       if (!isFullSource) return;

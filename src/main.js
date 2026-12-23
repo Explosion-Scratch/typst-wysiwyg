@@ -9,11 +9,29 @@ import './editor-sidebar.js';
 import { initModeSwitch, initSidebarTabs } from './mode-switch.js';
 import { mirrorSession, restoreSession } from './session-store.js';
 import { LocalWorkspaceAPI } from './local-api.js';
+import { DraftWorkspaceAPI } from './draft-api.js';
+import { initReadOnly } from './read-only.js';
 import { WorkspaceSync } from './workspace-sync.js';
 import { TypstPackageCache } from './package-cache.js';
 import { initSidebarMenus } from './sidebar-menu.js';
-import { openFileViewer, isViewerFile } from './file-viewer.js';
+import { openFileViewer, isViewerFile, closeFileViewer } from './file-viewer.js';
+import { initTooltips } from './tooltips.js';
+import { hydrateIcons } from './icons.js';
+import { initMenuSearch } from './menu-search.js';
+import { initHeaderLayout } from './header-layout.js';
+import { resetParagraphLayout } from './paragraph-layout.js';
+import { warmTypstCodeEditor } from './code-editor.js';
+import { initRulers } from './rulers.js';
+import { initSpellCheck } from './spell.js';
+import { initDocTitle } from './doc-title.js';
+import { initHistoryView } from './history-view.js';
+import { capture as captureVersion } from './history-store.js';
+import { makeScrubbable } from './scrub-input.js';
+import { initTheme } from './theme.js';
 import './styles.css';
+
+hydrateIcons(document);
+initTheme();
 
 var editor = new TypstWYSIWYGEditor({
   workspaceEl: document.getElementById('workspace'),
@@ -28,6 +46,12 @@ var editor = new TypstWYSIWYGEditor({
 
 var localApi = new LocalWorkspaceAPI();
 var localSnapshot = await localApi.connect();
+if (localSnapshot && localSnapshot.readOnly) {
+  localApi = new DraftWorkspaceAPI(localApi.clientId, localSnapshot.root);
+  localSnapshot = localApi.overlay(localSnapshot);
+  TypstVFS.readOnly = true;
+  initReadOnly(localApi);
+}
 if (localSnapshot) {
   TypstPackageCache.configure(localApi);
   await TypstVFS.loadLocalWorkspace(localSnapshot, localApi);
@@ -45,6 +69,8 @@ if (TypstVFS.localMode && !restoredSession) {
   }
 }
 
+if (!restoredSession || !editor.cursors[0].head) editor.restoreCursor();
+
 var restoredMode = editor.viewMode;
 editor.viewMode = 'wysiwyg';
 editor.setViewMode(restoredMode);
@@ -52,6 +78,7 @@ editor.bindEditorEvents();
 editor.render();
 editor.updateResponsiveScale();
 editor._restoring = false;
+captureVersion(TypstVFS.activeFile, editor.rawSource);
 if (TypstVFS.hasDirtyFiles()) {
   editor.scheduleAutosave();
 } else if (!editor.refreshLastSavedStatus()) {
@@ -63,16 +90,75 @@ if (editor.lastSavedAt) {
 setInterval(function() {
   editor.refreshLastSavedStatus();
 }, 30000);
-requestAnimationFrame(function() {
+function placeView() {
   if (editor.workspaceEl) editor.workspaceEl.scrollTop = editor._restoreScrollTop || 0;
   if (restoredMode === 'source' && editor._sourceCm && editor._sourceCm.view) {
     editor._sourceCm.view.scrollDOM.scrollTop = editor._restoreSourceScrollTop || 0;
   }
-});
+  if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm && !workspaceWrap.classList.contains('is-laying-out')) {
+    editor.hiddenInput.focus({ preventScroll: true });
+    if (!editor._restoreScrollTop) editor.scrollCursorIntoView();
+  }
+}
+requestAnimationFrame(placeView);
+
+// Show the document once its layout has settled: compiled, page breaks found,
+// equations and other snippets drawn, fonts loaded. Never wait forever.
+var workspaceWrap = document.getElementById('workspaceWrap');
+var LAYOUT_WAIT_MS = 15000;
+var layoutWaitStart = performance.now();
+function showDocument() {
+  if (!workspaceWrap.classList.contains('is-laying-out')) return;
+  workspaceWrap.classList.remove('is-laying-out');
+  TypstWasmBridge.onProgress = null;
+  if (editor.viewMode !== 'source') placeView();
+  setTimeout(warmTypstCodeEditor, 300);
+}
+var loadingPercent = 0;
+TypstWasmBridge.onProgress = function(step, detail, percent) {
+  // Steps can repeat (a second compile); the bar never goes back.
+  if (percent < loadingPercent) return;
+  loadingPercent = percent;
+  document.getElementById('loadingStep').textContent = step + '…';
+  document.getElementById('loadingDetail').textContent = detail || '';
+  var bar = document.getElementById('loadingBar');
+  bar.setAttribute('aria-valuenow', String(percent));
+  // It keeps creeping towards the next step, also while a step keeps the page
+  // busy: the browser runs this transition on its own.
+  bar.firstElementChild.style.transform = 'scaleX(' + Math.min(100, percent + 14) / 100 + ')';
+};
+var mostPending = 0;
+function showWhenDrawn() {
+  var pending = Object.keys(TypstWasmBridge.pendingSnippets).length;
+  var fontsLoading = document.fonts && document.fonts.status === 'loading';
+  var busy = pending || fontsLoading;
+  mostPending = Math.max(mostPending, pending);
+  if (pending) {
+    var drawn = mostPending - pending;
+    TypstWasmBridge._progress('Drawing citations and equations', drawn + ' of ' + mostPending, 80 + Math.round(18 * drawn / mostPending));
+  } else if (fontsLoading) {
+    TypstWasmBridge._progress('Loading page fonts', '', 98);
+  }
+  if (busy && performance.now() - layoutWaitStart < LAYOUT_WAIT_MS) setTimeout(showWhenDrawn, 50);
+  else requestAnimationFrame(showDocument);
+}
+TypstWasmBridge.onLayoutSettled = function() {
+  TypstWasmBridge.onLayoutSettled = null;
+  showWhenDrawn();
+};
+setTimeout(showDocument, LAYOUT_WAIT_MS);
 
 initModeSwitch();
 initSidebarTabs();
 initSidebarMenus();
+initTooltips();
+var headerLayout = initHeaderLayout();
+var menuSearch = initMenuSearch(editor);
+var docTitle = initDocTitle(editor);
+editor._ui = { toggleMenus: headerLayout.toggleMenus, openMenuSearch: menuSearch.open, syncDocTitle: docTitle.sync };
+initRulers(editor);
+initSpellCheck(editor);
+editor._history = initHistoryView(editor);
 
 var workspaceSync = null;
 if (TypstVFS.localMode && localApi) {
@@ -109,6 +195,9 @@ TypstCompletionEngine.onDiagnosticsUpdate = function(diags) {
 };
 TypstWasmBridge.onUpdateCallback = function() {
   editor.render(true);
+  var sm = document.getElementById('menuBlockStyle');
+  if (sm && sm.classList.contains('open')) refreshStylePreviews();
+  else scheduleStylePreviews();
 };
 TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.syncSourceDiagnostics();
@@ -116,6 +205,7 @@ TypstWasmBridge.onDiagnosticsChangeCallback = function() {
   editor.renderIfDiagnosticsChanged();
 };
 if (TypstVFS.localMode) {
+  TypstWasmBridge._progress('Loading packages', 'Typst packages this project imports', 5);
   await TypstPackageCache.prefetch();
 }
 TypstPackageCache.onReady = function() {
@@ -135,13 +225,19 @@ TypstUniverseRegistry.fetchRegistry(function() {
 });
 
 if (document.fonts && document.fonts.ready) {
-  document.fonts.ready.then(function() {
+  var relayout = function() {
     if (editor.viewMode === 'wysiwyg') {
+      resetParagraphLayout(editor);
+      editor._layoutDirty = true;
+      editor.injectRealTypstPageBreakMarkers();
       editor.cursorEngine.rebuildIndex();
       editor.cursorEngine.renderSelections(editor._activeInlineCm ? [] : editor.cursors);
       editor.cursorEngine.renderCarets(editor._activeInlineCm ? [] : editor.cursors);
     }
-  });
+  };
+  document.fonts.ready.then(relayout);
+  // A font first used later on (a new style, a bold word) also changes widths.
+  document.fonts.addEventListener('loadingdone', relayout);
 }
 
 window.addEventListener('resize', function() {
@@ -178,10 +274,25 @@ function queueScrollSessionSave() {
   clearTimeout(scrollSaveTimer);
   scrollSaveTimer = setTimeout(function() { editor.scheduleSessionSave(); }, 150);
 }
-if (editor.workspaceEl) editor.workspaceEl.addEventListener('scroll', queueScrollSessionSave, { passive: true });
+if (editor.workspaceEl) {
+  editor.workspaceEl.addEventListener('scroll', queueScrollSessionSave, { passive: true });
+  // Captured, so the source editor's own scrolling counts too.
+  var pageFrame = 0;
+  editor.workspaceEl.addEventListener('scroll', function() {
+    cancelAnimationFrame(pageFrame);
+    pageFrame = requestAnimationFrame(function() { editor.updateCurrentPage(); });
+  }, { passive: true, capture: true });
+  // Scrolling by hand ends the hold of a page that was jumped to.
+  var unpin = function() { editor._pinnedPage = null; };
+  ['wheel', 'touchmove', 'pointerdown'].forEach(function(type) {
+    editor.workspaceEl.addEventListener(type, unpin, { passive: true, capture: true });
+  });
+  document.addEventListener('keydown', unpin, true);
+}
 document.addEventListener('pointerup', function() { editor.scheduleSessionSave(); }, { passive: true });
 document.addEventListener('keyup', function() { editor.scheduleSessionSave(); }, { passive: true });
 window.addEventListener('pagehide', function() {
+  captureVersion(TypstVFS.activeFile, editor.rawSource);
   if (TypstVFS.localMode && localApi) {
     editor.syncToVFS();
     var entry = TypstVFS.getFile(TypstVFS.activeFile, null, false);
@@ -222,9 +333,12 @@ if (typeof ResizeObserver !== 'undefined') {
   }
 }
 
-// Clicking compiler badge opens Sidebar Errors Panel
+// Clicking compiler badge toggles the Sidebar Errors Panel
 document.getElementById('compilerBadge').addEventListener('click', function() {
-  editor.openSidebarTab('errors');
+  var sb = document.getElementById('leftSidebar');
+  var errorsOpen = sb.classList.contains('open') && document.getElementById('sidePane-errors').classList.contains('active');
+  if (errorsOpen) editor.toggleSidebar(false);
+  else editor.openSidebarTab('errors');
 });
 
 // Subtle page number jump input in bottom status bar
@@ -261,12 +375,46 @@ var topMenuWraps = document.querySelectorAll('.menu-wrap[data-top-menu]');
 var menuCloseTimer = null;
 var pinnedMenuId = null;
 
+function syncMenuTriggers() {
+  var triggers = document.querySelectorAll('[data-menu-toggle]');
+  for (var i = 0; i < triggers.length; i++) {
+    var menu = document.getElementById(triggers[i].getAttribute('data-menu-toggle'));
+    var isOpen = Boolean(menu && menu.classList.contains('open'));
+    triggers[i].classList.toggle('menu-open', isOpen);
+    triggers[i].setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+}
+
+// Menus inside the horizontally scrollable toolbar would be clipped by it,
+// so they float with fixed positioning anchored to their trigger.
+function placeToolbarMenu(menu) {
+  var scroller = menu.closest('.formatbar-scroll, .menubar');
+  if (!scroller) return;
+  var anchor = menu.parentElement;
+  var r = anchor.getBoundingClientRect();
+  menu.style.position = 'fixed';
+  menu.style.top = Math.round(r.bottom + (scroller.classList.contains('menubar') ? 2 : 6)) + 'px';
+  menu.style.left = '0px';
+  var w = menu.offsetWidth;
+  menu.style.left = Math.round(Math.max(8, Math.min(window.innerWidth - w - 8, r.left))) + 'px';
+}
+
 function openMenuById(targetId) {
   clearTimeout(menuCloseTimer);
   var allMenus = document.querySelectorAll('.dropdown-menu');
   for (var i = 0; i < allMenus.length; i++) {
     allMenus[i].classList.toggle('open', allMenus[i].id === targetId);
+    if (allMenus[i].id === targetId) placeToolbarMenu(allMenus[i]);
   }
+  syncMenuTriggers();
+}
+
+var formatScroller = document.querySelector('.formatbar-scroll');
+if (formatScroller) {
+  formatScroller.addEventListener('scroll', function() {
+    var openMenu = formatScroller.querySelector('.dropdown-menu.open');
+    if (openMenu) placeToolbarMenu(openMenu);
+  }, { passive: true });
 }
 
 function closeAllMenus() {
@@ -280,6 +428,7 @@ function closeAllMenus() {
   for (var s = 0; s < allSubs.length; s++) {
     allSubs[s].classList.remove('submenu-open');
   }
+  syncMenuTriggers();
 }
 
 for (var mw = 0; mw < topMenuWraps.length; mw++) {
@@ -346,7 +495,7 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
           gridHtml += '<div class="table-grid-cell" data-row="' + r + '" data-col="' + c + '"></div>';
         }
       }
-      gridHtml += '</div><div class="table-grid-label">Insert Table</div>';
+      gridHtml += '</div><div class="table-grid-label">Insert table</div>';
       pickerEl.innerHTML = gridHtml;
 
       var labelEl = pickerEl.querySelector('.table-grid-label');
@@ -358,7 +507,7 @@ for (var sm = 0; sm < submenuItems.length; sm++) {
           var cc = parseInt(cellEls[i].getAttribute('data-col'), 10);
           cellEls[i].classList.toggle('active', cr <= hRow && cc <= hCol);
         }
-        labelEl.textContent = hRow > 0 && hCol > 0 ? (hRow + ' × ' + hCol + ' Table') : 'Insert Table';
+        labelEl.textContent = hRow > 0 && hCol > 0 ? (hRow + ' × ' + hCol + ' table') : 'Insert table';
       }
 
       pickerEl.addEventListener('mouseover', function(e) {
@@ -443,7 +592,12 @@ document.addEventListener('click', function(e) {
     return;
   }
 
+  if (e.target.closest && e.target.closest('[data-keep-open]')) return;
   closeAllMenus();
+});
+
+document.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && document.querySelector('.dropdown-menu.open')) closeAllMenus();
 });
 
 // Toolbar & Menu Action Buttons
@@ -451,7 +605,8 @@ document.addEventListener('click', function(e) {
   var actBtn = e.target.closest ? e.target.closest('[data-action]') : null;
   if (actBtn) {
     var act = actBtn.getAttribute('data-action');
-    closeAllMenus();
+    // Repeatable items (zoom in/out) keep their menu open for another click.
+    if (!actBtn.hasAttribute('data-keep-open')) closeAllMenus();
     editor.executeAction(act);
     if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
       editor.hiddenInput.focus();
@@ -459,26 +614,105 @@ document.addEventListener('click', function(e) {
   }
 });
 
-// Formatbar Dropdowns (Block Style & Font Size)
-var blockStyleSelect = document.getElementById('blockStyleSelect');
-if (blockStyleSelect) {
-  blockStyleSelect.addEventListener('change', function() {
-    var val = blockStyleSelect.value;
-    if (val) editor.executeAction(val);
-    if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
-      editor.hiddenInput.focus();
+// Paragraph style menu: each item previews its style as Typst renders it
+// with this document's own set/show rules.
+var styleMenuEl = document.getElementById('menuBlockStyle');
+function refreshStylePreviews() {
+  if (!styleMenuEl || !TypstWasmBridge.ready) return;
+  var items = Array.from(styleMenuEl.querySelectorAll('[data-style-preview]'));
+  var codes = items.map(function(item) { return item.getAttribute('data-style-preview'); });
+  var svgs = TypstWasmBridge.getStylePreviews(codes, editor.rawSource || '', refreshStylePreviews);
+  if (svgs === undefined || styleMenuEl._previews === svgs) return;
+  styleMenuEl._previews = svgs;
+  items.forEach(function(item, i) {
+    var slot = item.querySelector('.style-preview');
+    slot.classList.toggle('rendered', Boolean(svgs));
+    if (svgs) slot.innerHTML = svgs[i];
+    else slot.textContent = item.getAttribute('data-label');
+  });
+}
+// Keep the previews ready for the next time the menu opens: refresh them once
+// typing and rendering have paused. Nothing is compiled when the document's
+// styles have not changed.
+var stylePreviewTimer = 0;
+function scheduleStylePreviews() {
+  clearTimeout(stylePreviewTimer);
+  stylePreviewTimer = setTimeout(function() {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(refreshStylePreviews, { timeout: 4000 });
+    else refreshStylePreviews();
+  }, 1200);
+}
+editor.onDocumentRendered = scheduleStylePreviews;
+var styleTrigger = document.getElementById('blockStyleTrigger');
+if (styleTrigger) {
+  styleTrigger.addEventListener('pointerdown', refreshStylePreviews);
+  styleTrigger.addEventListener('focus', refreshStylePreviews);
+}
+// Font size: type a number, step with − / +, or drag the box up/down.
+var FONT_SIZE_STEPS = [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48, 60, 72, 96];
+var fontSizeInput = document.getElementById('fontSizeInput');
+function currentFontSize() {
+  return parseFloat(fontSizeInput.getAttribute('data-value') || fontSizeInput.value) || 11;
+}
+function applyFontSize(n) {
+  n = Math.round(Math.max(1, Math.min(400, n)) * 10) / 10;
+  if (!isFinite(n)) return;
+  fontSizeInput.value = String(n);
+  fontSizeInput.setAttribute('data-value', String(n));
+  editor.executeAction('set-font-size', n + 'pt');
+  if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) editor.hiddenInput.focus();
+}
+function stepFontSize(dir) {
+  var cur = currentFontSize();
+  var next = dir > 0
+    ? FONT_SIZE_STEPS.find(function(v) { return v > cur; }) || cur + 12
+    : FONT_SIZE_STEPS.slice().reverse().find(function(v) { return v < cur; }) || Math.max(1, cur - 1);
+  applyFontSize(next);
+}
+if (fontSizeInput) {
+  makeScrubbable(fontSizeInput, {
+    get: currentFontSize,
+    commit: applyFontSize,
+    step: 1, min: 1, max: 400, pxPerStep: 5,
+  });
+  document.getElementById('btnFontSizeDown').addEventListener('click', function() { stepFontSize(-1); });
+  document.getElementById('btnFontSizeUp').addEventListener('click', function() { stepFontSize(1); });
+  document.addEventListener('keydown', function(e) {
+    if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '<' || e.key === '>' || e.code === 'Comma' || e.code === 'Period')) {
+      e.preventDefault();
+      stepFontSize(e.code === 'Period' || e.key === '>' ? 1 : -1);
     }
   });
 }
-var fontSizeSelect = document.getElementById('fontSizeSelect');
-if (fontSizeSelect) {
-  fontSizeSelect.addEventListener('change', function() {
-    var val = fontSizeSelect.value;
-    if (val) {
-      editor.executeAction('set-font-size', val);
-    }
-    if (editor.viewMode === 'wysiwyg' && !editor._activeInlineCm) {
-      editor.hiddenInput.focus();
+
+// Zoom: type a percentage, or drag the box up/down to zoom live.
+var zoomInput = document.getElementById('zoomInput');
+if (zoomInput) {
+  var currentZoom = function() { return Math.round(((editor.cursorEngine && editor.cursorEngine.scale) || 1) * 100); };
+  var setZoom = function(pct) {
+    editor.zoomFactor = Math.max(EditorConfig.page.zoomMin, Math.min(EditorConfig.page.zoomMax, pct / 100));
+    editor.updateResponsiveScale();
+  };
+  makeScrubbable(zoomInput, {
+    get: currentZoom,
+    preview: setZoom,
+    commit: function(pct) { setZoom(pct); if (editor.viewMode === 'wysiwyg') editor.hiddenInput.focus({ preventScroll: true }); },
+    step: 5, min: Math.round(EditorConfig.page.zoomMin * 100), max: Math.round(EditorConfig.page.zoomMax * 100), pxPerStep: 3,
+    format: function(n) { return n + '%'; },
+  });
+}
+
+// Menubar: once one menu is open, hovering another title switches to it.
+var menubarEl = document.querySelector('.menubar');
+if (menubarEl) {
+  menubarEl.addEventListener('mouseover', function(e) {
+    var btn = e.target.closest ? e.target.closest('.menubar-btn') : null;
+    if (!btn) return;
+    var openMenu = menubarEl.querySelector('.dropdown-menu.open');
+    var targetId = btn.getAttribute('data-menu-toggle');
+    if (openMenu && openMenu.id !== targetId) {
+      pinnedMenuId = targetId;
+      openMenuById(targetId);
     }
   });
 }
@@ -556,7 +790,6 @@ document.getElementById('sidePane-thumbs').addEventListener('click', function(e)
   }
 
   editor.selectedThumbPages.clear();
-  editor.selectedThumbPages.add(pageIdx);
   editor.lastSelectedThumbPage = pageIdx;
 
   var starts = editor.getPageStartOffsets();
@@ -579,6 +812,7 @@ document.getElementById('sidePane-thumbs').addEventListener('click', function(e)
     if (best && best.o >= targetOffset) targetOffset = best.o;
   }
   editor.jumpToSourceLocation(targetOffset, TypstVFS.activeFile);
+  editor.pinPage(pageIdx);
 });
 
 // Sidebar Outline Jump + Quick File Switch / New .typ File Creation
@@ -594,6 +828,24 @@ document.getElementById('sidePane-outline').addEventListener('click', function(e
     editor.jumpToSourceLocation(off, TypstVFS.activeFile);
   }
 });
+
+// Phones: the sidebar is a drawer over the page. The floating button opens
+// it at the outline; choosing an entry (or tapping the page) closes it.
+var mobileQuery = window.matchMedia('(max-width: 768px)');
+function closeMobileSidebar() {
+  var sb = document.getElementById('leftSidebar');
+  if (mobileQuery.matches && sb && sb.classList.contains('open')) editor.toggleSidebar(false);
+}
+document.getElementById('btnFabOutline').addEventListener('click', function() {
+  var sb = document.getElementById('leftSidebar');
+  var outlineOpen = sb.classList.contains('open') && document.getElementById('sidePane-outline').classList.contains('active');
+  if (outlineOpen) editor.toggleSidebar(false);
+  else editor.openSidebarTab('outline');
+});
+document.getElementById('sidePane-outline').addEventListener('click', function(e) {
+  if (e.target.closest && e.target.closest('[data-outline-offset]')) closeMobileSidebar();
+});
+document.getElementById('workspace').addEventListener('pointerdown', closeMobileSidebar);
 
 // Sidebar Errors Panel Click-to-Jump
 document.getElementById('sidePane-errors').addEventListener('click', function(e) {
@@ -637,6 +889,7 @@ document.getElementById('fileTreeList').addEventListener('click', function(e) {
     if (isViewerFile(fObj)) {
       openFileViewer(editor, fObj.name);
     } else if (fObj && fObj.kind === 'text') {
+      closeFileViewer();
       editor.switchToFile(fname);
     }
   }
@@ -706,14 +959,23 @@ document.getElementById('newFileNameInput').addEventListener('keydown', function
 });
 
 // Typst Universe Live Search & Sync
-document.getElementById('pkgSearchInput').addEventListener('input', function() {
+var pkgSearchInput = document.getElementById('pkgSearchInput');
+var pkgSearchClear = document.getElementById('pkgSearchClear');
+pkgSearchInput.addEventListener('input', function() {
+  pkgSearchClear.hidden = !pkgSearchInput.value;
   editor.renderUniversePackageList();
 });
-
-document.getElementById('btnRefreshUniverse').addEventListener('click', function() {
-  TypstUniverseRegistry.fetchRegistry(function() {
-    editor.renderUniversePackageList();
-  });
+pkgSearchInput.addEventListener('keydown', function(e) {
+  if (e.key === 'Escape' && pkgSearchInput.value) {
+    e.preventDefault();
+    pkgSearchClear.click();
+  }
+});
+pkgSearchClear.addEventListener('click', function() {
+  pkgSearchInput.value = '';
+  pkgSearchClear.hidden = true;
+  editor.renderUniversePackageList();
+  pkgSearchInput.focus();
 });
 
 document.getElementById('pkgInstalledList').addEventListener('click', function(e) {
@@ -725,6 +987,31 @@ document.getElementById('pkgInstalledList').addEventListener('click', function(e
     editor.render();
     showToast('Imported ' + spec);
   }
+});
+
+// Custom Page Size Modal
+document.getElementById('btnCancelPageSize').addEventListener('click', function() {
+  document.getElementById('pageSizeModal').classList.remove('open');
+});
+document.getElementById('btnConfirmPageSize').addEventListener('click', function() {
+  editor.confirmCustomPageSize();
+});
+['pageWidthInput', 'pageHeightInput'].forEach(function(id) {
+  document.getElementById(id).addEventListener('keydown', function(e) {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      editor.confirmCustomPageSize();
+    } else if (e.key === 'Escape') {
+      document.getElementById('pageSizeModal').classList.remove('open');
+    }
+  });
+});
+
+// Clicking the dimmed backdrop dismisses a dialog.
+document.querySelectorAll('.modal-backdrop').forEach(function(backdrop) {
+  backdrop.addEventListener('mousedown', function(e) {
+    if (e.target === backdrop) backdrop.classList.remove('open');
+  });
 });
 
 // Image Paste Modal Buttons
@@ -756,47 +1043,98 @@ document.getElementById('btnCloseDebug').addEventListener('click', function() {
   var resizer = document.getElementById('sidebarResizer');
   if (!sidebar || !resizer) return;
 
-  function applySidebarWidth(px) {
-    var maxW = Math.min(480, Math.round(window.innerWidth * 0.65));
-    var clamped = Math.max(148, Math.min(maxW, Math.round(px)));
-    sidebar.style.setProperty('--sidebar-width', clamped + 'px');
-    sidebar.dataset.sidebarWidth = String(clamped);
-    resizer.setAttribute('aria-valuenow', String(clamped));
-    editor.updateResponsiveScale();
-    editor.updateFileActiveIndicator(false);
-    document.querySelector('.sidebar-tabs')?.dispatchEvent(new Event('segmented:refresh'));
+  var MIN_WIDTH = 180;
+  // Narrower than this, letting go closes the sidebar.
+  var CLOSE_BELOW = 100;
+
+  function maxWidth() {
+    return Math.min(480, Math.round(window.innerWidth * 0.65));
   }
 
-  var dragging = false;
-  var dragStartX = 0;
-  var dragStartWidth = 0;
+  function showWidth(px) {
+    sidebar.style.setProperty('--sidebar-width', px + 'px');
+    editor.updateResponsiveScale();
+  }
+
+  function applySidebarWidth(px) {
+    var clamped = Math.max(MIN_WIDTH, Math.min(maxWidth(), Math.round(px)));
+    sidebar.dataset.sidebarWidth = String(clamped);
+    resizer.setAttribute('aria-valuenow', String(clamped));
+    showWidth(clamped);
+    editor.updateFileActiveIndicator(false);
+  }
+
+  // The width to come back to after the sidebar was dragged shut.
+  function restoreWidth() {
+    var saved = sidebar.dataset.sidebarWidth;
+    if (saved) sidebar.style.setProperty('--sidebar-width', saved + 'px');
+    else sidebar.style.removeProperty('--sidebar-width');
+  }
+
+  var drag = null;
 
   resizer.addEventListener('pointerdown', function(e) {
-    if (!sidebar.classList.contains('open')) return;
+    if (e.button !== 0) return;
     e.preventDefault();
-    dragging = true;
-    dragStartX = e.clientX;
-    dragStartWidth = sidebar.getBoundingClientRect().width;
+    var open = sidebar.classList.contains('open');
+    drag = {
+      startX: e.clientX,
+      startWidth: open ? sidebar.getBoundingClientRect().width : 0,
+      wasOpen: open,
+      moved: false,
+      width: 0,
+      frame: 0,
+    };
     resizer.classList.add('dragging');
     resizer.setPointerCapture?.(e.pointerId);
   });
 
-  window.addEventListener('pointermove', function(e) {
-    if (!dragging) return;
-    applySidebarWidth(dragStartWidth + (e.clientX - dragStartX));
+  function drawDrag() {
+    drag.frame = 0;
+    if (!sidebar.classList.contains('open')) editor.toggleSidebar(true);
+    showWidth(drag.width);
+  }
+
+  resizer.addEventListener('pointermove', function(e) {
+    if (!drag) return;
+    var dx = e.clientX - drag.startX;
+    if (!drag.moved) {
+      if (Math.abs(dx) < 3) return;
+      drag.moved = true;
+      sidebar.classList.add('resizing');
+      document.body.classList.add('sidebar-resizing');
+    }
+    drag.width = Math.max(0, Math.min(maxWidth(), Math.round(drag.startWidth + dx)));
+    if (!drag.frame) drag.frame = requestAnimationFrame(drawDrag);
   });
 
-  function stopDrag(e) {
-    if (!dragging) return;
-    dragging = false;
+  function stopDrag() {
+    if (!drag) return;
+    var ended = drag;
+    drag = null;
+    cancelAnimationFrame(ended.frame);
     resizer.classList.remove('dragging');
-    if (e && e.pointerId !== undefined) resizer.releasePointerCapture?.(e.pointerId);
+    sidebar.classList.remove('resizing');
+    document.body.classList.remove('sidebar-resizing');
+    if (!ended.moved) {
+      if (!ended.wasOpen) editor.toggleSidebar(true);
+      return;
+    }
+    if (ended.width < CLOSE_BELOW) {
+      restoreWidth();
+      editor.toggleSidebar(false);
+      return;
+    }
+    if (!sidebar.classList.contains('open')) editor.toggleSidebar(true);
+    applySidebarWidth(ended.width);
     editor.scheduleSessionSave();
   }
-  window.addEventListener('pointerup', stopDrag);
-  window.addEventListener('pointercancel', stopDrag);
+  resizer.addEventListener('pointerup', stopDrag);
+  resizer.addEventListener('pointercancel', stopDrag);
+  resizer.addEventListener('lostpointercapture', stopDrag);
 
   resizer.addEventListener('dblclick', function() {
+    if (!sidebar.classList.contains('open')) return;
     sidebar.style.removeProperty('--sidebar-width');
     delete sidebar.dataset.sidebarWidth;
     editor.updateResponsiveScale();
@@ -808,8 +1146,17 @@ document.getElementById('btnCloseDebug').addEventListener('click', function() {
   resizer.addEventListener('keydown', function(e) {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
     e.preventDefault();
+    var isOpen = sidebar.classList.contains('open');
+    if (!isOpen) {
+      if (e.key === 'ArrowRight') editor.toggleSidebar(true);
+      return;
+    }
     var step = e.shiftKey ? 32 : 12;
     var curW = sidebar.getBoundingClientRect().width || 240;
+    if (e.key === 'ArrowLeft' && curW <= MIN_WIDTH) {
+      editor.toggleSidebar(false);
+      return;
+    }
     applySidebarWidth(curW + (e.key === 'ArrowRight' ? step : -step));
     editor.scheduleSessionSave();
   });

@@ -44,6 +44,7 @@ type WorkspaceSnapshot struct {
 	ActiveFile  string     `json:"activeFile"`
 	Files       []FileMeta `json:"files"`
 	Directories []string   `json:"directories"`
+	ReadOnly    bool       `json:"readOnly,omitempty"`
 }
 
 type WorkspaceChange struct {
@@ -64,6 +65,8 @@ type WorkspaceEvent struct {
 
 type Workspace struct {
 	root string
+	// openFile is the document requested on the command line, if any.
+	openFile string
 
 	scanMu   sync.Mutex
 	mu       sync.RWMutex
@@ -110,6 +113,14 @@ func NewWorkspace(root string) (*Workspace, error) {
 
 func (w *Workspace) Root() string { return w.root }
 func (w *Workspace) Name() string { return filepath.Base(w.root) }
+
+// OpenFile makes the editor start on the given workspace-relative document
+// instead of main.typ. An empty path keeps the default.
+func (w *Workspace) OpenFile(rel string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.openFile = filepath.ToSlash(rel)
+}
 
 func (w *Workspace) Start(ctx context.Context) {
 	go func() {
@@ -323,6 +334,9 @@ func (w *Workspace) scanOnceLocked(origin string, emit bool) error {
 }
 
 func (w *Workspace) activeFileLocked() string {
+	if _, ok := w.files[w.openFile]; ok {
+		return w.openFile
+	}
 	if _, ok := w.files["main.typ"]; ok {
 		return "main.typ"
 	}

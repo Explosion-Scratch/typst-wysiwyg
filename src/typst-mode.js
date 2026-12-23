@@ -20,6 +20,7 @@ function isIdentChar(ch) {
 
 // Returns { mode, stack } where mode is one of
 // 'markup' | 'code' | 'math' | 'string' | 'comment' | 'raw'.
+// Math frames on the stack carry the offset of their opening `$` as `at`.
 // `inEmbeddedExpr` is true right after `#ident…` in markup/math.
 export function classifyTypstOffset(src, offset) {
   var limit = Math.max(0, Math.min(src.length, offset));
@@ -109,7 +110,7 @@ export function classifyTypstOffset(src, offset) {
         i = close + ticks;
         continue;
       }
-      if (ch === '$') { stack.push({ k: 'math', close: '$' }); i++; continue; }
+      if (ch === '$') { stack.push({ k: 'math', close: '$', at: i }); i++; continue; }
       if (ch === '#') { enterHash(); continue; }
       if (f.close === ']') {
         if (ch === '[') { stack.push({ k: 'markup', close: ']' }); i++; continue; }
@@ -149,7 +150,7 @@ export function classifyTypstOffset(src, offset) {
     if (ch === '(') { stack.push({ k: 'code', close: ')' }); i++; continue; }
     if (ch === '{') { stack.push({ k: 'code', close: '}' }); i++; continue; }
     if (ch === '[') { stack.push({ k: 'markup', close: ']' }); i++; continue; }
-    if (ch === '$') { stack.push({ k: 'math', close: '$' }); i++; continue; }
+    if (ch === '$') { stack.push({ k: 'math', close: '$', at: i }); i++; continue; }
     i++;
   }
 

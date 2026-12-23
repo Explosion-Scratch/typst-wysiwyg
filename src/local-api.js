@@ -47,7 +47,8 @@ export class LocalWorkspaceAPI {
 
   async readFile(path) {
     var response = await this.request('/api/file?path=' + encodeURIComponent(path));
-    var data = await response.arrayBuffer();
+    // A typed array: the compiler reads `.length`, which a bare buffer lacks.
+    var data = new Uint8Array(await response.arrayBuffer());
     return {
       data,
       meta: {
@@ -75,6 +76,14 @@ export class LocalWorkspaceAPI {
 
   async createDirectory(path) {
     return this.requestJSON('/api/directory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  async revealFile(path) {
+    return this.requestJSON('/api/reveal', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ path }),

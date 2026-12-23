@@ -9,6 +9,7 @@ function TypstBidirectionalCursor(pageEl, contentEl, selectionLayerEl, caretLaye
   this.segments = [];
   this.visualLines = [];
   this.scale = 1;
+  this._blink = 0;
   this._sharedRange = document.createRange();
   this._caretEls = [];
   this._prevCaretCoords = [];
@@ -36,25 +37,38 @@ TypstBidirectionalCursor.prototype.modelToClient = function(modelX, modelY) {
   };
 };
 
+// Lines are only needed to click and to move up and down, so they are measured
+// when first asked for after a change.
+Object.defineProperty(TypstBidirectionalCursor.prototype, 'visualLines', {
+  get: function() {
+    if (this._linesStale) this.buildVisualLines();
+    return this._visualLines;
+  },
+  set: function(lines) {
+    this._visualLines = lines;
+    this._linesStale = false;
+  },
+});
+
+TypstBidirectionalCursor.prototype.invalidateLines = function() {
+  this._linesStale = true;
+};
+
+// The segments of every block. A block keeps its own until its DOM changes
+// (see touchBlock); when it only moved in the source, they are shifted.
 TypstBidirectionalCursor.prototype.rebuildIndex = function() {
-  this.segments = [];
-  var self = this;
+  var segments = [];
+  var found;
 
   function walk(el) {
     for (var c = el.firstChild; c; c = c.nextSibling) {
       if (c.nodeType === 1) {
         if (c.hasAttribute('data-seg-start')) {
-          // Index the include chip's source-mapped children instead of its wrapper
-          // so carets and hit testing land on the actual quoted path.
-          if (c.classList && c.classList.contains('typ-include-chip')) {
-            walk(c);
-            continue;
-          }
           var s = parseInt(c.getAttribute('data-seg-start'), 10);
           var e = parseInt(c.getAttribute('data-seg-end'), 10);
           var kind = c.getAttribute('data-seg-kind') || 'run';
           var textNode = c.firstChild && c.firstChild.nodeType === 3 ? c.firstChild : null;
-          self.segments.push({
+          found.push({
             start: s,
             end: e,
             el: c,
@@ -69,7 +83,6 @@ TypstBidirectionalCursor.prototype.rebuildIndex = function() {
               c.classList.contains('typ-wasm-live-preview') ||
               c.classList.contains('typ-wasm-block-render') ||
               c.classList.contains('math-live-tooltip') ||
-              c.classList.contains('typ-image-container') ||
               c.classList.contains('cm-inline-host') ||
               c.classList.contains('cm-editor')
             ))
@@ -82,18 +95,86 @@ TypstBidirectionalCursor.prototype.rebuildIndex = function() {
     }
   }
 
-  walk(this.contentEl);
+  for (var block = this.contentEl.firstElementChild; block; block = block.nextElementSibling) {
+    var base = block._blockStart;
+    var kept = block._segs;
+    if (base !== undefined && kept) {
+      var delta = base - kept.base;
+      if (delta) {
+        kept.base = base;
+        kept.list.forEach(function(seg) { seg.start += delta; seg.end += delta; });
+      }
+      found = kept.list;
+    } else {
+      found = [];
+      if (block.hasAttribute('data-seg-start')) walk({ firstChild: block });
+      else walk(block);
+      found.forEach(function(seg) { seg.block = block; });
+      if (base !== undefined) block._segs = { base: base, list: found };
+    }
+    for (var n = 0; n < found.length; n++) segments.push(found[n]);
+  }
+  this.segments = segments;
   this.segments.sort(function(a, b) {
     return a.start !== b.start ? a.start - b.start : a.end - b.end;
   });
 
-  this.buildVisualLines();
+  this.invalidateLines();
 };
 
 TypstBidirectionalCursor.prototype.buildVisualLines = function() {
   var pageRect = this.pageEl.getBoundingClientRect();
   var scale = this.scale || 1;
-  var vlineEls = this.contentEl.querySelectorAll('.vline');
+  var lines = [];
+  var regionAt = this.regionAt;
+  for (var block = this.contentEl.firstElementChild; block; block = block.nextElementSibling) {
+    if (block._blockStart === undefined) {
+      if (!block.classList.contains('auto-page-break-divider')) lines = lines.concat(this._measureLines([block], pageRect, scale));
+      continue;
+    }
+    // Lines keep their place within a block for as long as its DOM and its
+    // size stay the same.
+    var rect = block.getBoundingClientRect();
+    var top = (rect.top - pageRect.top) / scale;
+    var left = (rect.left - pageRect.left) / scale;
+    var size = Math.round(rect.width / scale) + 'x' + Math.round(rect.height / scale * 2);
+    if (!block._rows || block._rows.size !== size) {
+      block._rows = { size: size, top: top, left: left, base: block._blockStart, lines: this._measureLines([block], pageRect, scale) };
+    }
+    var rows = block._rows;
+    for (var n = 0; n < rows.lines.length; n++) {
+      var row = rows.lines[n];
+      lines.push({
+        el: row.el,
+        aside: Boolean(regionAt && block._isAside),
+        boxLeft: row.boxLeft + left - rows.left,
+        boxRight: row.boxRight + left - rows.left,
+        top: row.top + top - rows.top,
+        bottom: row.bottom + top - rows.top,
+        left: row.left + left - rows.left,
+        right: row.right + left - rows.left,
+        midY: row.midY + top - rows.top,
+        start: row.start + block._blockStart - rows.base,
+        end: row.end + block._blockStart - rows.base,
+      });
+    }
+  }
+  // Columns are read one after the other.
+  if (regionAt) lines.forEach(function(line) { line.region = regionAt((line.left + Math.min(line.right, line.left + 20)) / 2, line.midY); });
+  lines.sort(function(a, b) {
+    if (regionAt && a.region.key !== b.region.key) return a.region.key - b.region.key;
+    return Math.abs(a.top - b.top) > EditorConfig.hitTest.lineGroupToleranceY ? a.top - b.top : a.start - b.start;
+  });
+  this.visualLines = lines;
+};
+
+// Every visual line inside `roots`, in page coordinates.
+TypstBidirectionalCursor.prototype._measureLines = function(roots, pageRect, scale) {
+  var vlineEls = [];
+  roots.forEach(function(root) {
+    if (root.classList.contains('vline')) vlineEls.push(root);
+    vlineEls.push.apply(vlineEls, root.querySelectorAll('.vline'));
+  });
   var lines = [];
   var rowTol = EditorConfig.hitTest.rowGroupTolerancePx * scale;
   var singleLineMaxH = EditorConfig.hitTest.defaultLineHeightPx * scale * 1.45;
@@ -184,13 +265,30 @@ TypstBidirectionalCursor.prototype.buildVisualLines = function() {
     }
   }
 
-  lines.sort(function(a, b) {
-    return Math.abs(a.top - b.top) > EditorConfig.hitTest.lineGroupToleranceY ? a.top - b.top : a.start - b.start;
+  lines.forEach(function(line) {
+    var box = line.el.getBoundingClientRect();
+    line.boxLeft = (box.left - pageRect.left) / scale;
+    line.boxRight = (box.right - pageRect.left) / scale;
   });
-  this.visualLines = lines;
+  return lines;
+};
+
+// Whether `offset` is between a backslash that is not drawn and the character
+// it escapes. The caret never rests there: the two are one character.
+TypstBidirectionalCursor.prototype.isInsideEscape = function(offset) {
+  var src = this.getSource ? this.getSource() : '';
+  if (!(offset > 0) || src[offset - 1] !== '\\') return false;
+  var starts = false;
+  for (var i = 0; i < this.segments.length; i++) {
+    var seg = this.segments[i];
+    if (seg.start < offset && seg.end >= offset) return false;
+    if (seg.start === offset && seg.kind === 'run') starts = true;
+  }
+  return starts;
 };
 
 TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
+  if (this.isInsideEscape(offset + 1)) offset++;
   var pageRect = this.pageEl.getBoundingClientRect();
   var scale = this.scale || 1;
   var segs = this.segments;
@@ -341,18 +439,7 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
   var unscaledH = Number.isFinite(height) && height > 0 ? (height / scale) : EditorConfig.hitTest.defaultLineHeightPx;
   var caretMidModelY = y + unscaledH / 2;
 
-  var vlineIdx = 0;
-  var bestScore = Infinity;
-  for (var j = 0; j < this.visualLines.length; j++) {
-    var vl = this.visualLines[j];
-    var inRange = offset >= vl.start && offset <= vl.end;
-    var dy = Math.abs(vl.midY - caretMidModelY);
-    var score = dy + (inRange ? 0 : 10000);
-    if (score < bestScore) {
-      bestScore = score;
-      vlineIdx = j;
-    }
-  }
+  var self = this;
 
   return {
     x: x,
@@ -360,11 +447,30 @@ TypstBidirectionalCursor.prototype.sourceToVisualPosition = function(offset) {
     height: Math.min(EditorConfig.hitTest.caretMaxHeightPx, Math.max(EditorConfig.hitTest.caretMinHeightPx, unscaledH)),
     clientX: clientX,
     clientY: clientY,
-    vlineIndex: vlineIdx
+    // Worked out only for those who ask: it needs every line measured.
+    get vlineIndex() {
+      var lines = self.visualLines;
+      var vlineIdx = 0;
+      var bestScore = Infinity;
+      for (var j = 0; j < lines.length; j++) {
+        var inRange = offset >= lines[j].start && offset <= lines[j].end;
+        var score = Math.abs(lines[j].midY - caretMidModelY) + (inRange ? 0 : 10000) + Math.max(0, lines[j].left - x - 2, x - lines[j].right - 2);
+        if (score < bestScore) {
+          bestScore = score;
+          vlineIdx = j;
+        }
+      }
+      return vlineIdx;
+    }
   };
 };
 
 TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, clientY) {
+  var offset = this._hitTest(clientX, clientY);
+  return this.isInsideEscape(offset) ? offset - 1 : offset;
+};
+
+TypstBidirectionalCursor.prototype._hitTest = function(clientX, clientY) {
   if (this.visualLines.length === 0) return 0;
 
   var modelPt = this.clientToModel(clientX, clientY);
@@ -375,8 +481,22 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
 
   var candidateLines = [];
   var bestYDist = Infinity;
-  for (var i = 0; i < this.visualLines.length; i++) {
-    var vl = this.visualLines[i];
+  // Only lines of the column under the pointer, if it has any.
+  var pool = this.visualLines;
+  if (this.regionAt) {
+    var column = this.regionAt(modelPt.x, modelY);
+    var middle = (column.left + column.right) / 2;
+    var over = pool.filter(function(line) { return line.boxLeft <= middle && line.boxRight >= middle; });
+    if (over.length) pool = over;
+  }
+  // A press beside open code is for the text around it, however near.
+  if (this.openBlock) {
+    var openBlock = this.openBlock;
+    var around = pool.filter(function(line) { return !openBlock.contains(line.el); });
+    if (around.length) pool = around;
+  }
+  for (var i = 0; i < pool.length; i++) {
+    var vl = pool[i];
     var dy = 0;
     if (modelY < vl.top) dy = vl.top - modelY;
     else if (modelY > vl.bottom) dy = modelY - vl.bottom;
@@ -431,10 +551,50 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
     }
   };
 
-  for (var sIdx = 0; sIdx < this.segments.length; sIdx++) {
-    var seg = this.segments[sIdx];
-    if (seg.end < targetLine.start || seg.start > targetLine.end) continue;
-    if (!targetLine.el.contains(seg.el)) continue;
+  // Text on another visual row can only win when the clicked row has none, so
+  // its characters are not measured unless it comes to that.
+  var self = this;
+  var offRow = [];
+  var isOnRow = function(seg) {
+    if (!seg.textNode || !seg.el.getClientRects) return true;
+    var rects = seg.el.getClientRects();
+    if (!rects.length) return true;
+    for (var i = 0; i < rects.length; i++) {
+      if (rowCheckY >= rects[i].top - tol && rowCheckY <= rects[i].bottom + tol) return true;
+    }
+    return false;
+  };
+  var charRect = function(seg, at) {
+    self._sharedRange.setStart(seg.textNode, at);
+    self._sharedRange.setEnd(seg.textNode, at + 1);
+    var rects = self._sharedRange.getClientRects();
+    return rects.length ? rects[rects.length - 1] : null;
+  };
+  // First character of a run that could be on the clicked row.
+  var firstOnRow = function(seg, len) {
+    var lo = 0;
+    var hi = len;
+    while (hi - lo > 24) {
+      var mid = (lo + hi) >> 1;
+      var r = charRect(seg, mid);
+      if (!r || r.height <= 0) return lo;
+      if (r.bottom + tol < rowCheckY) lo = mid;
+      else hi = mid;
+    }
+    return lo;
+  };
+
+  var candidates = this.segments.filter(function(seg) {
+    return seg.end >= targetLine.start && seg.start <= targetLine.end && targetLine.el.contains(seg.el);
+  });
+  for (var sIdx = 0; sIdx < candidates.length || (bestDist >= 10000 && offRow.length); sIdx++) {
+    if (sIdx === candidates.length) {
+      candidates = candidates.concat(offRow);
+      offRow = [];
+    }
+    var seg = candidates[sIdx];
+    var rowKnown = sIdx < candidates.length && !seg._offRow;
+    if (rowKnown && !isOnRow(seg)) { offRow.push(Object.assign({}, seg, { _offRow: true })); continue; }
 
     if ((seg.kind === 'run' || seg.kind === 'chip-inner') && seg.textNode) {
       var txt = seg.textNode.nodeValue || '';
@@ -458,10 +618,11 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
           considerCandidate(seg.start, emptyRect.left, emptyRect.top, emptyRect.bottom, isChip);
         }
       } else {
-        for (var k = 0; k < len; k++) {
+        for (var k = rowKnown ? firstOnRow(seg, len) : 0; k < len; k++) {
           this._sharedRange.setStart(seg.textNode, k);
           this._sharedRange.setEnd(seg.textNode, k + 1);
           var cRects = this._sharedRange.getClientRects();
+          if (rowKnown && cRects.length && cRects[0].height > 0 && cRects[0].top - tol > rowCheckY) break;
           for (var crIdx = 0; crIdx < cRects.length; crIdx++) {
             var r = cRects[crIdx];
             if (r.height <= 0) continue;
@@ -1009,6 +1170,19 @@ function mapSvgBandTselToSource(bandItems, contentSlice, contentS, clientX) {
 }
 
 TypstBidirectionalCursor.prototype.mapRenderedSvgClickToSource = function(svgEl, segStart, segEnd, clientX, clientY, rawSource, pageIdx) {
+  if (!svgEl || !svgEl._fullSvg) return this._mapSvgClick(svgEl, segStart, segEnd, clientX, clientY, rawSource, pageIdx);
+  // The drawing on the page has its letters merged: put the full one in its
+  // place for as long as it takes to measure it.
+  var full = svgEl._fullSvg();
+  svgEl.replaceWith(full);
+  try {
+    return this._mapSvgClick(full, segStart, segEnd, clientX, clientY, rawSource, pageIdx);
+  } finally {
+    full.replaceWith(svgEl);
+  }
+};
+
+TypstBidirectionalCursor.prototype._mapSvgClick = function(svgEl, segStart, segEnd, clientX, clientY, rawSource, pageIdx) {
   var s = parseInt(segStart, 10) || 0;
   var e = parseInt(segEnd, 10) || s;
   if (e <= s || !svgEl) return s;
@@ -1403,6 +1577,9 @@ TypstBidirectionalCursor.prototype.mapClickInsidePillToSource = function(el, seg
     var svgEl = el && el.tagName && el.tagName.toLowerCase() === 'svg'
       ? el
       : (el && el.querySelector ? el.querySelector('svg') : null);
+    // The text of these lists is not in their code, so there is no letter to find.
+    var generated = rawSource && /^#?(?:bibliography|outline)\b/.test(rawSource.slice(s, s + 14));
+    if (generated) return s;
     if (svgEl) {
       var svgMapped = this.mapRenderedSvgClickToSource(svgEl, mapS, mapE, clientX, clientY, rawSource, pageIdx);
       if (typeof svgMapped === 'number' && !isNaN(svgMapped)) {
@@ -1444,6 +1621,28 @@ TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
   var rawRects = [];
   var minDim = EditorConfig.hitTest.rectMinDimensionPx;
 
+  // Where each block is now. The boxes of a fully selected piece are kept
+  // relative to its block, so dragging on only measures the two ends.
+  var boxes = new Map();
+  var boxOf = function(block) {
+    var box = boxes.get(block);
+    if (!box) {
+      var r = block.getBoundingClientRect();
+      box = {
+        left: (r.left - pageRect.left) / scale,
+        top: (r.top - pageRect.top) / scale,
+        size: Math.round(r.width / scale) + 'x' + Math.round(r.height / scale * 2)
+      };
+      boxes.set(block, box);
+    }
+    return box;
+  };
+  var shifted = function(rects, dx, dy) {
+    return rects.map(function(r) {
+      return { left: r.left + dx, top: r.top + dy, right: r.right + dx, bottom: r.bottom + dy };
+    });
+  };
+
   for (var s = 0; s < selections.length; s++) {
     var sel = selections[s];
     if (sel.anchor === sel.head) continue;
@@ -1457,6 +1656,13 @@ TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
       var overStart = Math.max(seg.start, selMin);
       var overEnd = Math.min(seg.end, selMax);
       if (overStart >= overEnd) continue;
+
+      var box = seg.block && overStart === seg.start && overEnd === seg.end ? boxOf(seg.block) : null;
+      if (box && seg.boxes && seg.boxes.size === box.size) {
+        rawRects.push.apply(rawRects, shifted(seg.boxes.rects, box.left, box.top));
+        continue;
+      }
+      var firstNew = rawRects.length;
 
       if ((seg.kind === 'run' || seg.kind === 'chip-inner') && seg.textNode) {
         var nodeLen = seg.textNode.nodeValue.length;
@@ -1493,6 +1699,7 @@ TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
           });
         }
       }
+      if (box) seg.boxes = { size: box.size, rects: shifted(rawRects.slice(firstNew), -box.left, -box.top) };
     }
   }
 
@@ -1511,7 +1718,8 @@ TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
       bottom: rawRects[m].bottom
     };
     var mergedIntoPrev = false;
-    for (var mi = merged.length - 1; mi >= 0; mi--) {
+    // Pieces are sorted from the top, so a match is never far back.
+    for (var mi = merged.length - 1; mi >= Math.max(0, merged.length - 60); mi--) {
       var prev = merged[mi];
       var vertOverlap = Math.min(prev.bottom, cur.bottom) - Math.max(prev.top, cur.top);
       var minH = Math.max(1, Math.min(prev.bottom - prev.top, cur.bottom - cur.top));
@@ -1564,13 +1772,14 @@ TypstBidirectionalCursor.prototype.renderSelections = function(selections) {
 };
 
 TypstBidirectionalCursor.prototype.resetCaretBlink = function() {
+  // Two names for the same animation: switching restarts it without forcing
+  // the page to be laid out in between.
+  this._blink = 1 - this._blink;
   for (var i = 0; i < this._caretEls.length; i++) {
     var caret = this._caretEls[i];
     if (!caret) continue;
     caret.style.opacity = '';
-    caret.style.animation = 'none';
-    void caret.offsetWidth;
-    caret.style.animation = '';
+    caret.classList.toggle('blink-again', this._blink === 1);
   }
 };
 
@@ -1580,6 +1789,15 @@ TypstBidirectionalCursor.prototype.renderCarets = function(cursors) {
     this._caretEls = [];
     this._prevCaretCoords = [];
     return;
+  }
+
+  // Other views (Preview) clear the caret layer directly; drop carets that
+  // are no longer attached or they'd be positioned while invisible.
+  for (var d = this._caretEls.length - 1; d >= 0; d--) {
+    if (this._caretEls[d].parentNode !== this.caretLayerEl) {
+      this._caretEls.splice(d, 1);
+      this._prevCaretCoords.splice(d, 1);
+    }
   }
 
   while (this._caretEls.length > cursors.length) {
@@ -1595,40 +1813,29 @@ TypstBidirectionalCursor.prototype.renderCarets = function(cursors) {
     this._prevCaretCoords.push(null);
   }
 
+  // Measure every position first, then move the carets.
+  var self = this;
+  var positions = cursors.map(function(c) { return self.sourceToVisualPosition(c.head); });
+  var moved = false;
   for (var i = 0; i < cursors.length; i++) {
-    var c = cursors[i];
-    var pos = this.sourceToVisualPosition(c.head);
+    var pos = positions[i];
     var caret = this._caretEls[i];
     var prev = this._prevCaretCoords[i];
     var newX = +pos.x.toFixed(1);
     var newY = +pos.y.toFixed(1);
     var newH = +pos.height.toFixed(1);
 
-    var moved = !prev || prev.x !== newX || prev.y !== newY || prev.h !== newH;
-    var largeJump = !prev || Math.abs(newX - prev.x) > 260 || Math.abs(newY - prev.y) > 260;
+    if (!prev || prev.x !== newX || prev.y !== newY || prev.h !== newH) moved = true;
 
-    if (largeJump) {
-      caret.classList.add('caret-no-anim');
-    }
     caret.style.display = 'block';
     caret.style.visibility = 'visible';
     caret.style.left = newX + 'px';
     caret.style.top = newY + 'px';
     caret.style.height = newH + 'px';
 
-    if (largeJump) {
-      void caret.offsetWidth;
-      caret.classList.remove('caret-no-anim');
-    }
-
-    if (moved) {
-      caret.style.animation = 'none';
-      void caret.offsetWidth;
-      caret.style.animation = '';
-    }
-
     this._prevCaretCoords[i] = { x: newX, y: newY, h: newH };
   }
+  if (moved) this.resetCaretBlink();
 };
 
 TypstBidirectionalCursor.prototype.getEquationBoundsAt = function(rawSource, offset) {
@@ -1695,9 +1902,12 @@ TypstBidirectionalCursor.prototype.moveByVisualLine = function(currentOffset, de
   var rowTol = Math.max(2, EditorConfig.hitTest.lineGroupToleranceY);
   var stepDir = deltaLines < 0 ? -1 : 1;
   var targetBandY = null;
+  var targetRegion = curVl.region;
 
   for (var idx = curPos.vlineIndex + stepDir; idx >= 0 && idx < this.visualLines.length; idx += stepDir) {
     var cand = this.visualLines[idx];
+    if (cand.aside && !curVl.aside) continue; // floats and margin marks are not in the way
+    if (this.regionAt && cand.region.key !== curVl.region.key) { targetRegion = cand.region; targetBandY = cand.midY; break; }
     if (stepDir > 0 ? (cand.midY > curVl.midY + rowTol) : (cand.midY < curVl.midY - rowTol)) {
       targetBandY = cand.midY;
       break;
@@ -1709,10 +1919,14 @@ TypstBidirectionalCursor.prototype.moveByVisualLine = function(currentOffset, de
   }
 
   var modelX = preferredModelX !== null && preferredModelX !== undefined ? preferredModelX : curPos.x;
+  // The same distance into the column, whichever one it is.
+  if (targetRegion) modelX += targetRegion.left - this.regionAt(modelX, curVl.midY).left;
   var targetLine = null;
   var bestHoriz = Infinity;
   for (var i = 0; i < this.visualLines.length; i++) {
     var vl = this.visualLines[i];
+    if (targetRegion && vl.region.key !== targetRegion.key) continue;
+    if (vl.aside && !curVl.aside) continue;
     if (Math.abs(vl.midY - targetBandY) > rowTol) continue;
     var hx = modelX < vl.left ? (vl.left - modelX) : (modelX > vl.right ? (modelX - vl.right) : 0);
     if (hx < bestHoriz) {

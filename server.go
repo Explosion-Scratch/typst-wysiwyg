@@ -29,6 +29,10 @@ type DesktopServer struct {
 	bindHost   string
 	fileServer http.Handler
 	fonts      *SystemFonts
+
+	// ReadOnly refuses every request that would change the workspace. The
+	// editor then keeps edits in the browser.
+	ReadOnly bool
 }
 
 func NewDesktopServer(assets fs.FS, workspace *Workspace, packages *PackageCache, token, bindHost string) *DesktopServer {
@@ -127,16 +131,26 @@ func (s *DesktopServer) handleRoot(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *DesktopServer) handleAPI(w http.ResponseWriter, r *http.Request) {
+	if s.ReadOnly && changesWorkspace(r) {
+		writeError(w, http.StatusForbidden, "read_only", "This workspace is open read-only.")
+		return
+	}
 	switch {
 	case r.URL.Path == "/api/workspace":
 		if !requireMethod(w, r, http.MethodGet) {
 			return
 		}
-		writeJSON(w, http.StatusOK, s.workspace.Snapshot())
+		snapshot := s.workspace.Snapshot()
+		snapshot.ReadOnly = s.ReadOnly
+		writeJSON(w, http.StatusOK, snapshot)
 	case r.URL.Path == "/api/file":
 		s.handleFile(w, r)
 	case r.URL.Path == "/api/directory":
 		s.handleDirectory(w, r)
+	case r.URL.Path == "/api/reveal":
+		s.handleReveal(w, r)
+	case r.URL.Path == "/api/spell":
+		s.handleSpell(w, r)
 	case r.URL.Path == "/api/rename":
 		s.handleRename(w, r)
 	case r.URL.Path == "/api/events":
@@ -158,6 +172,16 @@ func (s *DesktopServer) handleAPI(w http.ResponseWriter, r *http.Request) {
 	default:
 		writeError(w, http.StatusNotFound, "not_found", "API route not found.")
 	}
+}
+
+func changesWorkspace(r *http.Request) bool {
+	switch r.URL.Path {
+	case "/api/file":
+		return r.Method != http.MethodGet && r.Method != http.MethodHead
+	case "/api/directory", "/api/rename":
+		return true
+	}
+	return false
 }
 
 func (s *DesktopServer) handleFile(w http.ResponseWriter, r *http.Request) {
@@ -227,6 +251,30 @@ func (s *DesktopServer) handleDirectory(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"revision": s.workspace.Revision()})
+}
+
+// handleReveal shows a workspace file, selected in its folder, in the file
+// manager of the machine running the server.
+func (s *DesktopServer) handleReveal(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var body struct {
+		Path string `json:"path"`
+	}
+	if err := decodeJSON(w, r, &body); err != nil {
+		return
+	}
+	_, full, err := s.workspace.resolveExisting(body.Path)
+	if err != nil {
+		s.writeWorkspaceError(w, err)
+		return
+	}
+	if err := revealFile(full); err != nil {
+		writeError(w, http.StatusInternalServerError, "reveal_failed", err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
 }
 
 func (s *DesktopServer) handleRename(w http.ResponseWriter, r *http.Request) {

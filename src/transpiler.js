@@ -891,6 +891,19 @@ var TypstBidirectionalTranspiler = {
             continue;
           }
 
+          // Spacing calls draw nothing on their own, so they belong to the
+          // surrounding code group instead of getting a code box of their own.
+          if ((fn === 'v' || fn === 'colbreak' || fn === 'parbreak') && !fnCall.hasBody) {
+            var spaceNl = src.indexOf('\n', fnCall.callEnd);
+            var spaceEnd = (spaceNl === -1 || spaceNl > rangeEnd) ? rangeEnd : spaceNl;
+            if (/^\s*(\/\/.*)?$/.test(src.slice(fnCall.callEnd, spaceEnd))) {
+              nodes.push({ type: 'directive', start: pos, callStart: contentPos, end: spaceEnd, raw: src.slice(pos, spaceEnd) });
+              if (intermediateParts) intermediateParts.push(src.slice(pos, spaceEnd));
+              pos = spaceEnd < rangeEnd && src[spaceEnd] === '\n' ? spaceEnd + 1 : spaceEnd;
+              continue;
+            }
+          }
+
           // Render procedural / library / layout / diagram / pseudocode blocks directly with real Typst WASM!
           var isRealTypstBlockFn = (
             fn === 'layout' ||
@@ -940,24 +953,8 @@ var TypstBidirectionalTranspiler = {
             continue;
           }
 
-          if (fn === 'image' && fnCall.hasArgs) {
-            var imgPath = (parsedArgs._pos[0] && parsedArgs._pos[0].value) ? parsedArgs._pos[0].value : '';
-            var imgWidth = (parsedArgs.width && parsedArgs.width.css) ? parsedArgs.width.css : EditorConfig.files.defaultImageWidth;
-            if (outline) {
-              outline.push({ kind: 'image', level: 2, title: imgPath || 'image', offset: fnCall.callStart });
-            }
-            nodes.push({
-              type: 'image-block',
-              path: imgPath,
-              widthCss: imgWidth,
-              start: pos,
-              callStart: fnCall.callStart,
-              end: lineEnd,
-              raw: src.slice(fnCall.callStart, lineEnd)
-            });
-            if (intermediateParts) intermediateParts.push(lineRaw);
-            pos = lineEnd < rangeEnd && src[lineEnd] === '\n' ? lineEnd + 1 : lineEnd;
-            continue;
+          if (fn === 'image' && fnCall.hasArgs && outline) {
+            outline.push({ kind: 'image', level: 2, title: (parsedArgs._pos[0] && parsedArgs._pos[0].value) || 'image', offset: fnCall.callStart });
           }
 
           if (fn === 'table' && fnCall.hasArgs) {
@@ -1051,10 +1048,14 @@ var TypstBidirectionalTranspiler = {
         var ctrlInlineFollow = /^#(\{|\(|if\b|for\b|while\b)/.test(restAfterHash);
         if (!ctrlInlineFollow && !/^#(text|underline|h|box|strike|highlight|super|sub|smallcaps|strong|emph|overline|link|footnote|comment)\b/.test(trimmedLine) && (!fnCall || (!fnCall.hasBody && !scope.vars[fnCall.fnName] && !scope.fns[fnCall.fnName]))) {
           var exprEnd = this.scanCodeStatementEnd(src, contentPos, rangeEnd);
+          // Settings for a single figure: shown and edited like the figure.
+          var aroundFigure = /^#\[\s*(?:#(?:set|show)\b[^\n]*\n\s*)*#figure\(/.test(src.slice(contentPos, exprEnd));
           nodes.push({
-            type: 'directive',
+            type: aroundFigure ? 'typst-wasm-block' : 'directive',
+            fnName: aroundFigure ? 'figure' : undefined,
             start: pos,
             callStart: contentPos,
+            headerEnd: exprEnd,
             end: exprEnd,
             raw: src.slice(pos, exprEnd)
           });
@@ -1074,7 +1075,7 @@ var TypstBidirectionalTranspiler = {
         var markerEnd = markerStart + eqLen + spLen;
         var hTitle = headingMatch[4].trim();
         if (outline) {
-          outline.push({ kind: 'heading', level: eqLen, title: hTitle || ('Heading ' + eqLen), offset: markerEnd });
+          outline.push({ kind: 'heading', level: eqLen, title: hTitle.replace(/\\([^\sA-Za-z0-9])/g, '$1') || ('Heading ' + eqLen), offset: markerEnd });
         }
         nodes.push({
           type: 'heading',
@@ -1121,6 +1122,7 @@ var TypstBidirectionalTranspiler = {
       while (pos < rangeEnd) {
         var curNl = src.indexOf('\n', pos);
         var curLineEnd = (curNl === -1 || curNl > rangeEnd) ? rangeEnd : curNl;
+        curLineEnd = this.extendLineOverInlineCalls(src, pos, curLineEnd, rangeEnd);
         var curLineStr = src.slice(pos, curLineEnd);
 
         var lineInlines = this.parseInlines(src, pos, curLineEnd, scope, heals, activeCursorOffsets);
@@ -1185,6 +1187,32 @@ var TypstBidirectionalTranspiler = {
     return nodes;
   },
 
+  // A paragraph line like `We #rect(...)[` whose call body continues on the
+  // following lines must be parsed as one unit, or the call renders empty and
+  // its closing `]` shows up as stray text. Returns the end of the last line
+  // covered by any inline call that starts on this line (never across a
+  // blank line).
+  extendLineOverInlineCalls: function(src, lineStart, lineEnd, rangeEnd) {
+    var i = lineStart;
+    var end = lineEnd;
+    while (i < end) {
+      var hash = src.indexOf('#', i);
+      if (hash === -1 || hash >= end) break;
+      if (hash > 0 && src[hash - 1] === '\\') { i = hash + 1; continue; }
+      var call = this.matchFunctionCallAt(src, hash, rangeEnd);
+      if (call && !call.healed && call.callEnd > end && (call.hasBody || call.hasArgs)) {
+        var span = src.slice(end, call.callEnd);
+        if (/\n[ \t]*\n/.test(span)) break;
+        var nl = src.indexOf('\n', call.callEnd);
+        end = (nl === -1 || nl > rangeEnd) ? rangeEnd : nl;
+        i = call.callEnd;
+        continue;
+      }
+      i = call && call.callEnd > hash ? call.callEnd : hash + 1;
+    }
+    return end;
+  },
+
   parseInlines: function(src, start, end, scope, heals, activeCursorOffsets) {
     var tokens = [];
     var i = start;
@@ -1205,14 +1233,22 @@ var TypstBidirectionalTranspiler = {
       var ch = src[i];
 
       if (ch === '\\' && i + 1 < end) {
+        // The backslash of an escape is not part of the text: the run goes on
+        // at the character it escapes. It shows while the caret is right after
+        // it, which is only so while the escape is being typed.
+        var isEscape = !/\s/.test(src[i + 1]) && !(src[i + 1] === 'u' && src[i + 2] === '{');
+        if (isEscape && (activeCursorOffsets || []).indexOf(i + 1) === -1) {
+          flushPlain(i);
+          plainStart = i + 1;
+        }
         i += 2;
         continue;
       }
 
       // Citations / references: `@key`, `@key[supplement]`. Typst merges
-      // citations separated only by whitespace into one group, so a chain is
+      // citations with at most whitespace between them into one group, so a chain is
       // kept as a single token with one item per key.
-      if (ch === '@' && (i === start || !/[A-Za-z0-9_@.]/.test(src[i - 1]))) {
+      if (ch === '@') {
         var citeItems = [];
         var cj = i;
         while (cj < end && src[cj] === '@') {
@@ -1234,7 +1270,7 @@ var TypstBidirectionalTranspiler = {
           citeItems.push({ key: keyM[0], start: itemStart, keyEnd: keyEnd, suppStart: suppStart, suppEnd: suppEnd, end: itemEnd });
           var ws = itemEnd;
           while (ws < end && (src[ws] === ' ' || src[ws] === '\t')) ws++;
-          if (ws > itemEnd && src[ws] === '@' && /[A-Za-z0-9_]/.test(src[ws + 1] || '')) {
+          if (src[ws] === '@' && /[A-Za-z0-9_]/.test(src[ws + 1] || '')) {
             cj = ws;
             continue;
           }
@@ -1268,6 +1304,17 @@ var TypstBidirectionalTranspiler = {
             end: i + lblMatch[0].length
           });
           i += lblMatch[0].length;
+          plainStart = i;
+          continue;
+        }
+      }
+
+      if (ch === '/' && src[i + 1] === '*') {
+        var commentClose = src.indexOf('*/', i + 2);
+        if (commentClose !== -1 && commentClose + 2 <= end) {
+          flushPlain(i);
+          tokens.push({ type: 'inline-comment', start: i, end: commentClose + 2, raw: src.slice(i, commentClose + 2) });
+          i = commentClose + 2;
           plainStart = i;
           continue;
         }

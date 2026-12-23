@@ -106,7 +106,8 @@ func (s *SystemFonts) Lookup(families []string) []fontEntry {
 			continue
 		}
 		for _, idx := range s.byFamily[key] {
-			if added[idx] {
+			// Of a large collection only the requested family is sent.
+			if info, err := os.Stat(s.files[idx]); added[idx] && (err != nil || info.Size() <= maxWholeCollection) {
 				continue
 			}
 			added[idx] = true
@@ -156,7 +157,10 @@ func (s *DesktopServer) handleFontFile(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "not_found", "Font not found.")
 		return
 	}
-	data, err := os.ReadFile(path)
+	data := slimCollection(path, r.URL.Query().Get("family"))
+	if data == nil {
+		data, err = os.ReadFile(path)
+	}
 	if err != nil {
 		writeError(w, http.StatusNotFound, "not_found", "Font could not be read.")
 		return

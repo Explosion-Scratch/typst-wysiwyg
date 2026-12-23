@@ -22,24 +22,38 @@ xattr -d com.apple.quarantine "$HOME/.local/bin/typst-wysiwyg"
 ## Run
 
 ```sh
-typst-wysiwyg /path/to/typst-project
-typst-wysiwyg                         # uses the current directory
+typst-wysiwyg                         # opens the current folder
+typst-wysiwyg /path/to/typst-project  # opens a folder
+typst-wysiwyg notes/draft.typ         # opens a file
+typst-wysiwyg new my-paper            # creates my-paper/main.typ and opens it
+typst-wysiwyg new letter.typ          # creates a single document and opens it
 ```
+
+When you open a file, its folder becomes the workspace, so relative images and imports keep working. `new` never overwrites an existing document. To open a folder that is itself called `new`, use `./new`.
 
 The binary prints a tokenized local URL, opens it in your default browser, and logs file sizes and update times as the workspace changes. If the browser does not open, copy the printed URL manually. Press `Ctrl+C` in the terminal to stop the server.
 
-Useful flags:
+Flags can go before or after the path:
 
 ```text
 --host 127.0.0.1       Bind address; loopback by default
---port 0               Port; 0 chooses a free port
+--port 0               Port; 0 picks one per project
 --no-open              Do not launch the browser
+--read-only            Never change the files; edits are kept in the browser
 --package-cache-dir    Override the package/metadata cache directory
 --version              Print the version
 --help                 Show help
 ```
 
 The selected folder is fixed for the process. The File menu's “Open Folder” action reports that folder instead of opening a browser picker. New files, folders, uploads, renames, images, ZIPs, and normal saves all write back to the same root.
+
+### Read-only
+
+With `--read-only` the server refuses every change to the folder. You can still edit: edits, new files, and renames are kept in this browser's local storage and are there again the next time you open the folder with `--read-only`. A **Read-only** button beside the file name says so, and discards the edits when you want the files as they are on disk. Local storage holds about 5 MB; when it is full, the status bar shows that saving failed.
+
+## Theme
+
+The editor follows the system's light or dark appearance. To override it, use **View › Theme** and choose System, Light, or Dark. The dark theme also recolors the document on screen; images, printing, and exported files keep their original colors.
 
 ## Saving and live sync
 

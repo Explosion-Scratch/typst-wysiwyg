@@ -1,8 +1,13 @@
 import { EditorConfig } from './config.js';
+import { themeSvgColors } from './theme.js';
 
 export function stripSvgFileUris(svgStr) {
   if (!svgStr) return svgStr;
   return String(svgStr)
+    // typst.ts adds onclick="handleTypstLocation(...)" to links; the CSP
+    // blocks inline handlers, and the editor handles those clicks itself.
+    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
+    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
     .replace(/\b(?:xlink:)?(href|src)\s*=\s*(["'])\s*file:[^"']*\2/gi, '')
     .replace(/\b(?:xlink:)?(href|src)\s*=\s*file:[^\s>]+/gi, '');
 }
@@ -55,7 +60,8 @@ export function normalizeSnippetSvg(svgStr, kind) {
       }
     }
   }
-  var sanitizedSvg = stripSvgFileUris(svgStr);
+  // Snippets are only ever shown on screen, so theme them here, before caching.
+  var sanitizedSvg = themeSvgColors(stripSvgFileUris(svgStr));
   return sanitizedSvg.replace(/<svg\b([^>]*)>/, function(full, attrs) {
     var wMatch = attrs.match(/\bwidth="([\d.]+)(pt|px)?"/);
     var hMatch = attrs.match(/\bheight="([\d.]+)(pt|px)?"/);

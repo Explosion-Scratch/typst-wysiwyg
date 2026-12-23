@@ -4,12 +4,12 @@ import { showSignatureHelp } from '@codemirror/lsp-client';
 import { classifyTypstOffset } from './typst-mode.js';
 import { TypstUniverseRegistry } from './universe.js';
 import { TypstVFS } from './vfs.js';
-import { ReferenceTargets } from './compile-refs.js';
 import { TypstScopeEvaluator } from './scope.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
 import { renderTypstMarkdownHtml } from './highlight.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
 import { initTinymistLsp, getTinymistLsp } from './tinymist/lsp-transport.js';
+import { getReferenceIndex, describeReference } from './references.js';
 
 const LSP_KIND_MAP = {
   1: 'txt',
@@ -183,6 +183,45 @@ const MARKUP_PRIORITY = new Map([
   ['set', 25], ['let', 26], ['show', 27], ['import', 28],
 ]);
 
+const BUILTIN_FUNCTIONS = Array.from(MARKUP_PRIORITY.keys()).concat([
+  'include', 'heading', 'list', 'enum', 'terms', 'par', 'page', 'grid', 'stack', 'place', 'pad',
+  'circle', 'ellipse', 'square', 'polygon', 'path', 'raw', 'smallcaps', 'super', 'sub', 'lorem',
+  'bibliography', 'numbering', 'counter', 'state', 'repeat', 'colbreak', 'move', 'rotate', 'scale',
+  'hide', 'datetime', 'read', 'json', 'csv', 'yaml', 'toml', 'calc', 'math', 'sym', 'emoji',
+]);
+const BUILTIN_DETAILS = {
+  table: 'Grid of cells with lines', figure: 'Numbered figure with caption', image: 'Insert an image',
+  rect: 'Rectangle box', align: 'Align content', text: 'Text styling', emph: 'Italic emphasis',
+  strong: 'Bold emphasis', underline: 'Underline', strike: 'Strikethrough', highlight: 'Highlight',
+  footnote: 'Footnote', outline: 'Table of contents', pagebreak: 'Start a new page', v: 'Vertical space',
+  h: 'Horizontal space', line: 'Line', quote: 'Quotation', columns: 'Multi-column layout', link: 'Hyperlink',
+  ref: 'Reference a label', cite: 'Cite a source', block: 'Block container', box: 'Inline box',
+  set: 'Set rule', let: 'Define a variable or function', show: 'Show rule', import: 'Import a module or package',
+  include: 'Include another file', heading: 'Section heading', grid: 'Grid layout', bibliography: 'Bibliography',
+  lorem: 'Placeholder text', place: 'Place content absolutely', stack: 'Stack content',
+};
+
+// Functions whose one essential argument is content: `#footnote[...]`.
+const CONTENT_FUNCTIONS = new Set([
+  'footnote', 'emph', 'strong', 'underline', 'overline', 'strike', 'highlight',
+  'smallcaps', 'super', 'sub', 'quote', 'heading', 'hide',
+]);
+
+// What accepting `label` over src[from..to) should insert when it completes
+// such a function in markup, or null to insert the suggestion as it is. Inside
+// code (`#set footnote`, arguments) the usual parentheses are right.
+export function contentCallInsert(label, src, from, to, insert) {
+  const name = String(label || '').replace(/^#/, '');
+  if (!CONTENT_FUNCTIONS.has(name)) return null;
+  // Suggestions such as `footnote.entry` or `quote(block: true)` stay as they are.
+  if (!new RegExp('^#?' + name + '(?:\\(\\)|\\[\\])?$').test(String(insert || name))) return null;
+  let hash = '';
+  if (src[from] === '#' || String(insert || '').startsWith('#')) hash = '#';
+  else if (src[from - 1] !== '#') return null;
+  if (src[to] === '[' || src[to] === '(') return { insert: hash + name, cursorBack: 0 };
+  return { insert: hash + name + '[]', cursorBack: 1 };
+}
+
 function parseSnippetText(rawInsert) {
   const str = String(rawInsert || '');
   let cursorBack = 0;
@@ -349,154 +388,6 @@ function collectLocalSymbols(rawSource, cursorOffset, scope) {
   return { vars, fns, labels };
 }
 
-// Labels and bibliography keys for `@` / `<` reference completion.
-// tinymist-web never compiles the document, so its own label and citation
-// completion (which reads the compiled introspector) always comes back empty.
-// Desktop tinymist offers every label in the project plus every entry of the
-// bibliographies in use; this rebuilds that from the workspace sources.
-const BIB_SKIP_TYPES = /^(comment|string|preamble)$/i;
-
-function bibField(body, name) {
-  const re = new RegExp('(?:^|[,\\s])' + name + '\\s*=\\s*(?:\\{((?:[^{}]|\\{[^{}]*\\})*)\\}|"([^"]*)"|(\\w+))', 'i');
-  const m = body.match(re);
-  const v = m ? (m[1] ?? m[2] ?? m[3] ?? '') : '';
-  return v.replace(/[{}]/g, '').replace(/\s+/g, ' ').trim();
-}
-
-function parseBibEntries(text, fileName) {
-  const out = [];
-  if (/\.bib$/i.test(fileName)) {
-    const re = /@([A-Za-z]+)\s*[{(]\s*([^,\s]+)\s*,/g;
-    const starts = [];
-    let m;
-    while ((m = re.exec(text)) !== null) starts.push({ type: m[1], key: m[2], at: m.index, bodyAt: re.lastIndex });
-    for (let i = 0; i < starts.length; i++) {
-      const s = starts[i];
-      if (BIB_SKIP_TYPES.test(s.type)) continue;
-      const body = text.slice(s.bodyAt, i + 1 < starts.length ? starts[i + 1].at : text.length);
-      out.push({
-        key: s.key,
-        type: s.type.toLowerCase(),
-        title: bibField(body, 'title'),
-        author: bibField(body, 'author'),
-        year: bibField(body, 'year') || bibField(body, 'date').slice(0, 4),
-      });
-    }
-    return out;
-  }
-  // Hayagriva YAML: top-level `key:` entries with indented fields.
-  const lines = text.split('\n');
-  let cur = null;
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const top = line.match(/^([A-Za-z0-9_][^:\s]*)\s*:\s*$/);
-    if (top) {
-      cur = { key: top[1], type: '', title: '', author: '', year: '' };
-      out.push(cur);
-      continue;
-    }
-    if (!cur) continue;
-    const field = line.match(/^\s{1,4}(type|title|author|date)\s*:\s*(.+)$/);
-    if (!field) continue;
-    const val = field[2].replace(/^["'[]|["'\]]$/g, '').trim();
-    if (field[1] === 'date') cur.year = val.slice(0, 4);
-    else if (!cur[field[1]]) cur[field[1]] = val;
-  }
-  return out;
-}
-
-function describeCompiledLabel(l) {
-  const kind = l.kind || 'label';
-  const detail = l.text ? kind + ': ' + l.text : kind;
-  const doc = [
-    '**' + kind.charAt(0).toUpperCase() + kind.slice(1) + '**' + (l.level ? ' (level ' + l.level + ')' : '') + ' `<' + l.key + '>`',
-    l.text || '',
-  ].filter(Boolean).join('\n\n');
-  return { key: l.key, detail: detail.slice(0, 64), doc };
-}
-
-function describeCitation(c) {
-  const parts = [];
-  if (c.title) parts.push('**' + c.title + '**');
-  const byline = [c.author, c.year].filter(Boolean).join(', ');
-  if (byline) parts.push(byline);
-  parts.push('*' + [c.type, c.file].filter(Boolean).join(' · ') + '*');
-  return { key: c.key, detail: (c.title || c.type || 'citation').slice(0, 64), doc: parts.join('\n\n') };
-}
-
-// Source scan, used only until the first compile of this file reports targets.
-function scanSourceReferenceTargets(activeText, activeFile) {
-  const sources = [];
-  const files = TypstVFS.files || {};
-  const names = Object.keys(files);
-  for (let i = 0; i < names.length; i++) {
-    const f = files[names[i]];
-    if (!f || f.kind !== 'text' || typeof f.content !== 'string' || !/\.typ$/i.test(f.name || names[i])) continue;
-    const name = f.name || names[i];
-    sources.push({ name, text: name === activeFile ? activeText : f.content });
-  }
-  if (!sources.some((s) => s.name === activeFile)) sources.unshift({ name: activeFile, text: activeText });
-
-  const labels = new Map();
-  const bibPaths = [];
-  for (let s = 0; s < sources.length; s++) {
-    const { name, text } = sources[s];
-    const labelRe = /<([A-Za-z_][\w:.-]*)>/g;
-    let m;
-    while ((m = labelRe.exec(text)) !== null) {
-      const key = m[1].replace(/[.:-]+$/, '');
-      if (!key || labels.has(key)) continue;
-      const lineStart = text.lastIndexOf('\n', m.index - 1) + 1;
-      const lineText = text.slice(lineStart, m.index).trim();
-      const heading = lineText.match(/^(=+)\s*(.*)$/);
-      let detail = 'label';
-      if (heading) detail = 'heading: ' + heading[2].trim();
-      else if (lineText.endsWith('$')) detail = 'equation';
-      else if (/#figure\b/.test(lineText) || /^\]\s*\)?$/.test(lineText)) detail = 'figure';
-      const doc = lineText ? '```typ\n' + lineText.slice(0, 120) + ' <' + key + '>\n```\n\n*' + name + '*' : '';
-      labels.set(key, { key, detail: detail.slice(0, 64), doc });
-    }
-    const bibRe = /#?bibliography\s*\(([^)]*)\)/g;
-    while ((m = bibRe.exec(text)) !== null) {
-      const pathRe = /"([^"]+\.(?:bib|ya?ml))"/gi;
-      let pm;
-      while ((pm = pathRe.exec(m[1])) !== null) bibPaths.push({ path: pm[1], from: name });
-    }
-  }
-  return { labels: Array.from(labels.values()), bibPaths };
-}
-
-// Labels and bibliography sources come from the latest compile of the active
-// file (see compile-refs.js); bibliography entries are read from those files.
-function collectReferenceTargets(activeText, activeFile) {
-  const compiled = ReferenceTargets.get(activeFile);
-  let labels;
-  let bibPaths;
-  if (compiled) {
-    labels = compiled.labels.map(describeCompiledLabel);
-    bibPaths = compiled.bibSources.map((path) => ({ path, from: activeFile }));
-  } else {
-    ({ labels, bibPaths } = scanSourceReferenceTargets(activeText, activeFile));
-  }
-
-  const citations = new Map();
-  for (const { path, from } of bibPaths) {
-    const entry = TypstVFS.getFile(path, from, true);
-    if (!entry || typeof entry.content !== 'string') continue;
-    const parsed = parseBibEntries(entry.content, path);
-    for (let i = 0; i < parsed.length; i++) {
-      if (!citations.has(parsed[i].key)) citations.set(parsed[i].key, describeCitation({ ...parsed[i], file: path }));
-    }
-  }
-
-  return { labels, citations: Array.from(citations.values()) };
-}
-
-export function lookupReferenceTarget(key, activeText, activeFile) {
-  const refs = collectReferenceTargets(activeText, activeFile || TypstVFS.activeFile);
-  return refs.labels.find((l) => l.key === key) || refs.citations.find((c) => c.key === key) || null;
-}
-
 var TypstCompletionEngine = {
   onAsyncUpdate: null,
   onDiagnosticsUpdate: null,
@@ -633,10 +524,9 @@ var TypstCompletionEngine = {
       };
     }
     var labelOpen = beforeAll.match(/<([a-zA-Z0-9_:-]*)$/);
-    if (labelOpen && /#?(?:ref|cite)\s*\(\s*$/.test(beforeAll.slice(0, beforeAll.length - labelOpen[0].length))) {
+    if (labelOpen && /#ref\s*\($/.test(beforeAll.slice(0, beforeAll.length - labelOpen[0].length))) {
       return {
         mode: 'label-ref',
-        angle: true,
         query: isMidToken ? '' : labelOpen[1],
         triggerCharacter: labelOpen[1] ? null : '<',
         midToken: isMidToken,
@@ -879,34 +769,6 @@ var TypstCompletionEngine = {
       }
     }
 
-    if (activeCtx.mode === 'label-ref') {
-      const refs = collectReferenceTargets(rawSource, TypstVFS.activeFile);
-      const closeAngle = activeCtx.angle && rawSource[activeCtx.tokenEnd] !== '>' ? '>' : '';
-      const addRef = (key, detail, doc, sortKey) => {
-        if (itemsByKey.has(key + ':18')) return;
-        itemsByKey.set(key + ':18', {
-          label: key,
-          kind: 18,
-          detail,
-          documentation: doc ? { kind: 'markdown', value: doc } : undefined,
-          insertText: key + closeAngle,
-          insertTextFormat: 1,
-          filterText: key,
-          sortText: sortKey,
-          textEdit: { range: tokenRange, newText: key + closeAngle },
-          data: { __synthetic: true },
-        });
-      };
-      for (let i = 0; i < refs.labels.length; i++) {
-        const l = refs.labels[i];
-        addRef(l.key, l.detail, l.doc, '0_' + l.key);
-      }
-      for (let i = 0; i < refs.citations.length; i++) {
-        const c = refs.citations[i];
-        addRef(c.key, c.detail, c.doc, '1_' + c.key);
-      }
-    }
-
     if (activeCtx.mode === 'quote-import') {
       const pkgs = TypstUniverseRegistry.search(activeCtx.query || '');
       for (let i = 0; i < Math.min(16, pkgs.length); i++) {
@@ -1038,6 +900,26 @@ var TypstCompletionEngine = {
       }
     }
 
+    // @-references: labels and bibliography keys from the whole project, so
+    // suggestions appear even before Tinymist has indexed the .bib file.
+    if (ctx.mode === 'label-ref') {
+      const refs = getReferenceIndex(rawSource).entries;
+      for (let r = 0; r < refs.length; r++) {
+        const ref = refs[r];
+        putFallback({
+          modeLabel: ref.kind === 'cite' ? 'Citation' : 'Reference',
+          label: ref.key,
+          kind: ref.kind === 'cite' ? 'cite' : 'label',
+          insert: ref.key,
+          cursorBack: 0,
+          detail: describeReference(ref),
+          sortText: (ref.kind === 'cite' ? '1_' : '0_') + ref.key,
+          tokenStart: ctx.tokenStart,
+          tokenEnd: ctx.tokenEnd,
+        });
+      }
+    }
+
     if (ctx.mode !== 'quote-import' && ctx.mode !== 'quote-image' && ctx.mode !== 'label-ref' && ctx.mode !== 'math' && lspItems.length === 0) {
       const needsHash = ctx.mode === 'manual' && !isCodeRegion;
       for (let v = 0; v < locals.vars.length; v++) {
@@ -1068,6 +950,26 @@ var TypstCompletionEngine = {
           tokenEnd: ctx.tokenEnd,
         });
       }
+    }
+
+    // Built-in functions, offered immediately (and kept when Tinymist is slow
+    // or has nothing), so typing `#ta` always suggests `table`.
+    if ((ctx.mode === 'code' || ctx.mode === 'code-ident') && q.indexOf('.') === -1) {
+      const KEYWORDS = { set: 1, let: 1, show: 1, import: 1, include: 1 };
+      BUILTIN_FUNCTIONS.forEach(function(name, idx) {
+        const isKw = Object.prototype.hasOwnProperty.call(KEYWORDS, name);
+        putFallback({
+          modeLabel: isKw ? 'Keyword' : 'Typst',
+          label: name,
+          kind: isKw ? 'kw' : 'fn',
+          insert: isKw ? name + ' ' : name + '()',
+          cursorBack: isKw ? 0 : 1,
+          detail: BUILTIN_DETAILS[name] || '',
+          sortText: '5_' + String(MARKUP_PRIORITY.get(name) || 50 + idx).padStart(3, '0'),
+          tokenStart: ctx.tokenStart,
+          tokenEnd: ctx.tokenEnd,
+        });
+      });
     }
 
     if (ctx.mode === 'quote-import') {
@@ -1174,10 +1076,7 @@ var TypstCompletionEngine = {
       this._lastSignatureHelp = null;
     }
 
-    // Labels/citations are synthesized (tinymist-web has no compiled document).
-    const rawList = ctx.mode === 'label-ref'
-      ? this._enrichCmLspCompletion(res, rawSource, cursorOffset).items
-      : (Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []));
+    const rawList = Array.isArray(res) ? res : (Array.isArray(res?.items) ? res.items : []);
     const isIncomplete = Boolean(!Array.isArray(res) && res?.isIncomplete);
     return {
       items: this._normalizeLspItems(rawList, rawSource, ctx, cursorOffset),
@@ -1314,9 +1213,44 @@ var TypstCompletionEngine = {
 };
 
 export function createTinymistCmCompletionSource({ getFileName, getBlockStart, getRawSource, getScope }) {
+  // Local completions (built-ins, labels, citations, workspace files) for
+  // when Tinymist is not ready, fails, or returns nothing.
+  function localResult(context, fullText, globalOffset, blockStart, ctx) {
+    if (!ctx) return null;
+    const items = TypstCompletionEngine._mergeAndRankCompletions([], fullText, globalOffset, getScope ? getScope() : null, ctx);
+    if (!items || items.length === 0) return null;
+    const from = Math.max(0, Math.min(context.state.doc.length, ctx.tokenStart - blockStart));
+    return {
+      from,
+      to: context.pos,
+      filter: false,
+      options: items.map((it, i) => ({
+        label: it.label,
+        detail: it.detail || undefined,
+        type: it.kind === 'fn' ? 'function' : it.kind === 'kw' ? 'keyword' : it.kind === 'cite' || it.kind === 'label' ? 'constant' : 'variable',
+        boost: -i,
+        apply: (view, _c, aFrom, aTo) => {
+          const call = contentCallInsert(it.label, view.state.doc.toString(), aFrom, aTo, it.insert);
+          const ins = call ? call.insert : String(it.insert || it.label);
+          view.dispatch({
+            changes: { from: aFrom, to: aTo, insert: ins },
+            selection: { anchor: aFrom + ins.length - ((call || it).cursorBack || 0) },
+          });
+        },
+      })),
+    };
+  }
+
   return async function tinymistCmCompletionSource(context) {
     const lsp = getTinymistLsp();
-    if (!lsp || !lsp.isReady()) return null;
+    if (!lsp || !lsp.isReady()) {
+      const docText = getRawSource ? getRawSource() : context.state.doc.toString();
+      const bs = getBlockStart ? getBlockStart() : 0;
+      const gOff = Math.max(0, Math.min(docText.length, bs + context.pos));
+      const c0 = TypstCompletionEngine.detectContext(docText, gOff);
+      if (!context.explicit && (!c0 || c0.midToken)) return null;
+      return localResult(context, docText, gOff, bs, c0);
+    }
 
     const sliceDoc = context.state.doc.toString();
     const localOffset = context.pos;
@@ -1349,12 +1283,12 @@ export function createTinymistCmCompletionSource({ getFileName, getBlockStart, g
           : { triggerKind: 1 },
       });
     } catch (_) {
-      return null;
+      return localResult(context, fullText, globalOffset, blockStart, ctx);
     }
 
     const enriched = TypstCompletionEngine._enrichCmLspCompletion(res, fullText, globalOffset);
     const rawItems = enriched.items || [];
-    if (rawItems.length === 0) return null;
+    if (rawItems.length === 0) return localResult(context, fullText, globalOffset, blockStart, ctx);
 
     const query = ctx ? (ctx.query || '') : (wordBefore ? wordBefore.text.replace(/^#/, '') : '');
     const defaultFrom = ctx
@@ -1411,7 +1345,13 @@ export function createTinymistCmCompletionSource({ getFileName, getBlockStart, g
           const deltaShift = mappedChanges.reduce((acc, c) => (c.to <= itemFrom ? acc + (c.insert.length - (c.to - c.from)) : acc), 0);
           const adjFrom = Math.max(0, itemFrom + deltaShift);
           const adjTo = Math.max(adjFrom, itemTo + deltaShift);
-          if (isSnippet) {
+          const call = contentCallInsert(rawCopy.label, view.state.doc.toString(), adjFrom, adjTo, isSnippet ? parseSnippetText(insertRaw).text : insertRaw);
+          if (call) {
+            view.dispatch({
+              changes: { from: adjFrom, to: adjTo, insert: call.insert },
+              selection: { anchor: adjFrom + call.insert.length - call.cursorBack },
+            });
+          } else if (isSnippet) {
             cmSnippet(lspSnippetToCmTemplate(insertRaw))(view, _completion, adjFrom, adjTo);
           } else {
             view.dispatch({

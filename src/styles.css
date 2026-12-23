@@ -214,7 +214,7 @@
     --radius-sm: 8px;
     --radius: 10px;
     --radius-lg: 14px;
-    --radius-panel: 20px;
+    --radius-panel: 12px;
     --shadow-pop:
         0 0 0 1px light-dark(rgba(15, 23, 42, 0.07), rgba(255, 255, 255, 0.1)),
         0 2px 4px light-dark(rgba(15, 23, 42, 0.05), rgba(0, 0, 0, 0.15)),
@@ -1963,6 +1963,30 @@ body.sidebar-resizing {
     gap: 1px;
 }
 
+.outline-new-page {
+    display: grid;
+    place-items: center;
+    flex-shrink: 0;
+    width: min(100%, 118px);
+    margin: 12px auto 8px;
+    padding: 0;
+    border: 1px dashed var(--border-subtle);
+    border-radius: 8px;
+    background: var(--bg-page);
+    color: var(--text-soft);
+    cursor: pointer;
+}
+
+.outline-new-page:hover {
+    border-color: var(--accent);
+    color: var(--accent-text);
+}
+
+.outline-new-page svg {
+    width: 22px;
+    height: 22px;
+}
+
 .outline-item {
     position: relative;
     display: flex;
@@ -2831,7 +2855,13 @@ button.ctx-item {
 }
 
 button.ctx-item:focus-visible {
+    outline: none;
     background: var(--bg-hover);
+}
+
+/* Lies on the text itself: thinner glass, so the frost shows. */
+.spell-menu::after {
+    background: var(--glass-panel);
 }
 
 .spell-note {
@@ -3101,8 +3131,8 @@ button.ctx-item:focus-visible {
     height: 32px;
     padding: 0 10px;
     border: 1px solid var(--border-strong);
-    border-radius: 6px;
-    background: var(--bg-surface);
+    border-radius: 9px;
+    background: var(--glass-control);
     color: var(--text-main);
     font-family: var(--font-mono);
     font-size: 13px;
@@ -4503,58 +4533,30 @@ body.file-viewer-open .fab-outline {
     color: light-dark(#000, #e8e8e8);
 }
 
-.typ-check {
-    display: inline-block;
-    position: relative;
-    box-sizing: border-box;
-    width: 0.85em;
-    height: 0.85em;
-    border: 0.05em solid currentColor;
-    border-radius: 0.2em;
-    vertical-align: -0.1em;
+.list-marker-gutter.typ-check {
+    text-align: left;
     font-weight: 400;
-    line-height: 0.75em;
-    text-align: center;
-    color: light-dark(#616161, #a5a5a5);
     cursor: pointer;
 }
 
-.typ-check:hover {
-    box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 25%, transparent);
+.is-placed .wysiwyg-block > .list-bullet .list-marker-gutter.typ-check {
+    text-align: left;
 }
 
-.typ-check:is([data-check="x"], [data-check="-"]) {
-    background: currentColor;
-}
-
-.typ-check[data-check="/"] {
-    background: linear-gradient(90deg, currentColor 50%, transparent 50%);
-}
-
-.typ-check:is([data-check="x"], [data-check="-"])::after {
-    content: "";
-    position: absolute;
-    left: 0.26em;
-    top: 0.08em;
-    width: 0.16em;
-    height: 0.36em;
-    border: solid var(--bg-page);
-    border-width: 0 0.1em 0.1em 0;
-    transform: rotate(45deg);
-}
-
-.typ-check[data-check="-"]::after {
-    left: 0.12em;
-    top: 0.3em;
-    width: 0.5em;
+/* Stands on the baseline of the text, from where the drawing is placed. */
+.typ-check-mark {
+    display: inline-block;
+    position: relative;
+    width: 0;
     height: 0;
-    border-width: 0 0 0.12em;
-    transform: none;
 }
 
-/* The box starts where the marker column does. */
-.is-placed .list-marker-gutter:has(.typ-check) {
-    width: auto !important;
+.typ-check-mark > svg {
+    position: absolute;
+    left: 0;
+    display: block;
+    max-width: none;
+    overflow: hidden;
 }
 
 .typ-aside {
@@ -5904,12 +5906,39 @@ body.ruler-dragging-y * {
 }
 
 .history-modes {
+    position: relative;
+    isolation: isolate;
     display: flex;
     gap: 2px;
     margin-left: 4px;
 }
 
+.history-mode-indicator {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    z-index: -1;
+    width: var(--history-indicator-width, 0px);
+    transform: translate3d(var(--history-indicator-x, 0px), 0, 0);
+    border-radius: 999px;
+    background: var(--accent-soft-strong);
+    opacity: 0;
+    pointer-events: none;
+}
+
+.history-modes.is-ready .history-mode-indicator { opacity: 1; }
+
+@media (prefers-reduced-motion: no-preference) {
+    .history-modes.is-ready:not(.is-resizing) .history-mode-indicator {
+        transition:
+            transform 200ms var(--ease-spring),
+            width 200ms var(--ease-spring);
+    }
+}
+
 .history-modes button {
+    position: relative;
     height: 28px;
     padding: 0 12px;
     border: 0;
@@ -5918,34 +5947,29 @@ body.ruler-dragging-y * {
     color: var(--text-soft);
     font-size: 13px;
     cursor: pointer;
-}
-
-.history-modes button:hover {
-    background: var(--bg-hover);
+    transition: color 120ms ease;
 }
 
 .history-modes button[aria-pressed="true"] {
-    background: var(--accent-soft-strong);
     color: var(--accent-text);
     font-weight: 600;
 }
 
-.history-modes button:disabled:hover {
-    background: transparent;
-}
-
-/* Its room is always kept, so the bar does not move when it goes. */
+/* Lies over the label, so the tab is only as wide as its text. */
 .history-spinner {
-    display: inline-block;
-    width: 11px;
-    height: 11px;
-    margin-left: 7px;
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    box-sizing: border-box;
+    width: 14px;
+    height: 14px;
     border: 1.5px solid var(--border-subtle);
     border-top-color: var(--accent);
     border-radius: 50%;
-    vertical-align: -1px;
     visibility: hidden;
 }
+
+.is-preparing > span:first-child { opacity: 0.35; }
 
 .is-preparing .history-spinner {
     visibility: visible;

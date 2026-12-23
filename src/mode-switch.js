@@ -1,4 +1,4 @@
-function initSegmentedSwitch(root, buttonSelector, prefix, indicatorSelector) {
+export function initSegmentedSwitch(root, buttonSelector, prefix, indicatorSelector) {
   if (!root) return null;
 
   const indicator = root.querySelector(indicatorSelector);
@@ -6,7 +6,8 @@ function initSegmentedSwitch(root, buttonSelector, prefix, indicatorSelector) {
   if (!indicator || buttons.length === 0) return null;
 
   const getSelectedButton = () => buttons.find((button) =>
-    button.classList.contains('active') || button.getAttribute('aria-selected') === 'true'
+    button.classList.contains('active') || button.getAttribute('aria-selected') === 'true' ||
+    button.getAttribute('aria-pressed') === 'true'
   ) || buttons[0];
   let selectedButton = getSelectedButton();
   let hoveredButton = null;
@@ -57,7 +58,7 @@ function initSegmentedSwitch(root, buttonSelector, prefix, indicatorSelector) {
   buttons.forEach((button) => {
     selectionObserver.observe(button, {
       attributes: true,
-      attributeFilter: ['class', 'aria-selected'],
+      attributeFilter: ['class', 'aria-selected', 'aria-pressed'],
     });
   });
 

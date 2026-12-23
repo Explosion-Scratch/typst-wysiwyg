@@ -16,6 +16,7 @@ import { CHANGE_COLOR, renderDiff } from './typst-diff.js';
 import { themeSvgColors } from './theme.js';
 import { icon } from './icons.js';
 import { attachGlass } from './glass.js';
+import { initSegmentedSwitch } from './mode-switch.js';
 import { documentFiles, projectRoot } from './doc-context.js';
 
 var MINUTE = 60 * 1000;
@@ -120,6 +121,7 @@ export function initHistoryView(editor) {
         '<div class="history-bar">' +
           '<button type="button" class="tb-btn" data-action="print" data-tooltip="Print this version" aria-label="Print this version">' + icon('printer') + '</button>' +
           '<div class="history-modes" role="group" aria-label="Show changes in">' +
+            '<span class="history-mode-indicator" aria-hidden="true"></span>' +
             '<button type="button" data-history-mode="source">Source</button>' +
             '<button type="button" data-history-mode="document"><span>Document</span><span class="history-spinner" aria-hidden="true"></span></button>' +
           '</div>' +
@@ -140,6 +142,7 @@ export function initHistoryView(editor) {
       '</aside>';
     document.body.appendChild(dlg);
     attachGlass(dlg);
+    initSegmentedSwitch(dlg.querySelector('.history-modes'), '.history-modes button', 'history', '.history-mode-indicator');
 
     el.title = dlg.querySelector('.history-title');
     el.restore = dlg.querySelector('.history-restore');

@@ -491,3 +491,28 @@ test('a line of nothing but spaces ends a paragraph', () => {
     ['paragraph', 'Three.'],
   ]);
 });
+
+test('a drag onto a drawn equation selects all of it', () => {
+  const pill = (start, end, tagName, whole) => ({
+    start, end, kind: 'pill',
+    el: {
+      tagName,
+      hasAttribute: () => Boolean(whole),
+      getAttribute: (name) => String(whole[name === 'data-whole-start' ? 0 : 1]),
+    },
+  });
+  const engine = Object.create(TypstBidirectionalCursor.prototype);
+  engine.segments = [
+    { start: 0, end: 10, kind: 'run' },
+    pill(10, 15, 'SPAN', [10, 20]), pill(15, 20, 'SPAN', [10, 20]),
+    pill(30, 40, 'DIV'),
+  ];
+  const snap = (anchor, head) => { const r = engine.snapSelection(anchor, head); return [r.anchor, r.head]; };
+  assert.deepEqual(snap(2, 32), [2, 40]);
+  assert.deepEqual(snap(2, 30), [2, 40]);
+  assert.deepEqual(snap(40, 32), [40, 30]);
+  assert.deepEqual(snap(32, 2), [40, 2]);
+  assert.deepEqual(snap(2, 15), [2, 20]);
+  assert.deepEqual(snap(2, 10), [2, 10]);
+  assert.deepEqual(snap(32, 35), [32, 35]);
+});

@@ -15,8 +15,9 @@ var PANES = [
   ['.ruler-h', { edges: 'b', bezel: 8, depth: 8 }],
   ['.ruler-v', { edges: 'r', bezel: 8, depth: 8 }],
   ['.left-sidebar, .debug-drawer', { bezel: 22, depth: 26 }],
-  ['.formatbar, .sidebar-tabs', { bezel: 12, depth: 10 }],
-  ['.dropdown-menu, .dropdown-submenu, .table-context-menu, .ctx-submenu, .side-popover, .lsp-popup, .err-hover-tooltip, .lsp-hover-tooltip, .modal-card, .palette, .fab-outline', { bezel: 14, depth: 16 }],
+  ['.formatbar, .sidebar-tabs, .home-head', { bezel: 12, depth: 10 }],
+  ['.dropdown-menu, .dropdown-submenu, .table-context-menu, .ctx-submenu, .side-popover, .lsp-popup, .err-hover-tooltip, .lsp-hover-tooltip, .modal-card, .palette, .fab-outline, .sheet-menu, .home-dialog, .home-drop', { bezel: 14, depth: 16 }],
+  ['.sheet-caption', { bezel: 10, depth: 9 }],
 ];
 var SELECTOR = PANES.map(function(p) { return p[0]; }).join(', ');
 var MAX_UNUSED = 24;
@@ -95,6 +96,7 @@ function drawMap(w, h, radius, spec) {
 function createFilter(w, h, radius, spec) {
   if (!defs) {
     var root = svg('svg', { width: 0, height: 0, 'aria-hidden': 'true' });
+    root.setAttribute('class', 'glass-defs');
     root.style.cssText = 'position:absolute;pointer-events:none';
     defs = root.appendChild(svg('defs'));
     document.body.appendChild(root);

@@ -39,6 +39,12 @@ function px(value) {
   return parseFloat(value) || 0;
 }
 
+// The width of an inline element. One the browser wrapped (a page range, after
+// its dash) has a box as wide as the column, so its fragments are added up.
+function inlineWidth(el) {
+  return Array.from(el.getClientRects()).reduce(function(sum, rect) { return sum + rect.width; }, 0);
+}
+
 // Splits a line's DOM into segments (separated by forced breaks) of leaves:
 // text spans that may be broken, and objects that may not. Null when the line
 // is being edited or holds something that cannot be measured this way.
@@ -86,7 +92,7 @@ function readLine(line) {
       } else if (node.classList.contains('t-softbreak')) {
         var brRun = runFor(node);
         if (softbreakGlyph === null) {
-          softbreakGlyph = Math.max(0, node.getBoundingClientRect().width / k - runs[brRun].space.width);
+          softbreakGlyph = Math.max(0, inlineWidth(node) / k - runs[brRun].space.width);
         }
         leaves.push({ el: node, text: ' ', run: brRun, after: softbreakGlyph });
       } else if (!node.matches(ATOMIC) && node.childNodes.length === 1 && node.firstChild.nodeType === 3 && node.hasAttribute('data-seg-start') && node.tagName === 'SPAN') {
@@ -100,7 +106,7 @@ function readLine(line) {
         if (trail) segments[segments.length - 1].push({ edge: { endEdge: { advancePx: trail } } });
       } else {
         var os = getComputedStyle(node);
-        leaves.push({ el: node, atomic: true, width: node.getBoundingClientRect().width / k + px(os.marginLeft) + px(os.marginRight) });
+        leaves.push({ el: node, atomic: true, width: inlineWidth(node) / k + px(os.marginLeft) + px(os.marginRight) });
       }
     }
   };
@@ -481,9 +487,11 @@ function rowShifts(line, at) {
   });
 }
 
+// Less than a pixel is only rounding. Correcting it would show as a twitch when
+// an edit takes the shifts away again.
 function shiftRows(line, shifts) {
   line._justified.rows.forEach(function(row, n) {
-    if (Math.abs(shifts[n]) < 0.05) return;
+    if (Math.abs(shifts[n]) < 1) return;
     row.els.forEach(function(item) {
       item.el.style.position = 'relative';
       item.el.style.top = shifts[n].toFixed(2) + 'px';

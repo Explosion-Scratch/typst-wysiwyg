@@ -10,7 +10,7 @@ var CITE_OR_INCLUDE = /#include\s*\(?\s*"([^"\n]+)"|(?<!\\)@([A-Za-z0-9_](?:[A-Z
 var NO_CONTEXT = { before: '', after: '' };
 
 // Same-length copy with comments and raw text blanked out, so offsets match.
-function blankInert(src) {
+export function blankInert(src) {
   return src.replace(/```[\s\S]*?```|`[^`\n]*`|\/\*[\s\S]*?\*\/|(?<!:)\/\/[^\n]*/g, function(m) {
     return m.replace(/[^\n]/g, ' ');
   });
@@ -186,19 +186,33 @@ export function documentFiles(rawSource) {
 }
 
 // Whether the document turns `- [ ]` into checkboxes, as the cheq package does.
+// Any show rule may, so without that package it is 'maybe' until a sample has
+// been drawn (see checklist.js).
 export function usesChecklist(rawSource) {
   var files = documentFiles(rawSource);
   if (files.checklist === undefined) {
-    files.checklist = files.parts.concat(files.others).some(function(name) {
-      return /@(?:preview|local)\/cheq:/.test(blankInert(getProject(rawSource).sources[name] || ''));
-    });
+    var code = files.parts.concat(files.others).map(function(name) { return blankInert(getProject(rawSource).sources[name] || ''); }).join('\n');
+    files.checklist = /@(?:preview|local)\/cheq:/.test(code) || (/\bshow\b/.test(code) && 'maybe');
   }
   return files.checklist;
 }
 
-// The `[x]` a list item starts with: its state, or null.
-export function checkState(rawSource, markerEnd) {
-  var m = /^\[([^\[\]\n\\])\] (?=\S)/.exec(rawSource.slice(markerEnd, markerEnd + 6));
+// Whether `[state]` becomes a checkbox: what its drawing says, or else a guess.
+export function isCheckbox(rawSource, state) {
+  var drawn = documentFiles(rawSource).checkboxes;
+  return drawn && state in drawn ? drawn[state] : usesChecklist(rawSource) === true;
+}
+export function noteCheckbox(rawSource, state, isDrawn) {
+  var files = documentFiles(rawSource);
+  files.checkboxes = files.checkboxes || {};
+  files.checkboxes[state] = isDrawn;
+}
+
+// The character in the `[x]` a list item starts with, or null when nothing in
+// the document could make a checkbox of it.
+export function checkState(rawSource, item) {
+  if (item.listKind !== 'bullet') return null;
+  var m = /^\[([^\[\]\n\\])\] (?=\S)/.exec(rawSource.slice(item.markerEnd, item.markerEnd + 6));
   return m && usesChecklist(rawSource) ? m[1] : null;
 }
 

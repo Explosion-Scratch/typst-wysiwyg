@@ -41,6 +41,23 @@ test('code statements separated by several blank lines stay in one group', () =>
   assert.equal(nodes.filter((n) => n.type === 'code-group').length, 1);
 });
 
+test('code being edited keeps blank and half-typed lines until prose is typed', () => {
+  const typed = (code, added, after = '\n\nText\n') => {
+    const end = code.length + added.length;
+    const src = code + added + after;
+    const first = TypstBidirectionalTranspiler.compile(src, [end], { start: 0, end }).astNodes[0];
+    return src.slice(first.callStart, first.tailEnd || first.end);
+  };
+  for (const code of ['#let a = 1', '// note', '#rect(width: 1cm)', '```\nx\n```']) {
+    for (const added of ['\n', '\n\n\n', '\n   ', '  ', '\n\n/', '\n#le', '\n// more', '\n// more\n\n']) {
+      assert.equal(typed(code, added), code + added);
+      assert.equal(typed(code, added, ''), code + added);
+      assert.equal(typed(code, added, '\nText'), code + added);
+    }
+    assert.equal(typed(code, '\n\nHello'), code);
+  }
+});
+
 test('citations parse as grouped tokens with supplements', () => {
   const src = 'See @a[p. 2] @b and me\\@x.com.\n';
   const par = TypstBidirectionalTranspiler.compile(src, []).astNodes[0];

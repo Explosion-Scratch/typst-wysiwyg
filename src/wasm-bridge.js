@@ -8,7 +8,7 @@ import { typstFontUrls, collectFontFamilies, loadPageFonts, resolveSystemFontUrl
 import { TypstPackageCache } from './package-cache.js';
 import { extractPreambleLines, leadingStatements } from './preamble.js';
 import { figureParts, markCaptions } from './figure-source.js';
-import { checkState, citationContext, projectBibliographyCall, projectRoot, templatePreamble } from './doc-context.js';
+import { checkState, citationContext, isCheckbox, projectBibliographyCall, projectRoot, templatePreamble } from './doc-context.js';
 import { columnAt, columnWidthPt, pageGeometry, regionKey } from './page-geometry.js';
 import { refHealing } from './ref-healing.js';
 import { setCompiledLabels } from './references.js';
@@ -1839,7 +1839,8 @@ var TypstWasmBridge = {
           if (n.markerEnd !== undefined && n.markerEnd <= n.end) {
             styleKinds.set(n.markerEnd, n.type === 'heading' ? 'heading' : 'text');
             // A checkbox is only one when nothing is in front of it.
-            if (n.type === 'list-item' && checkState(rawSource, n.markerEnd) !== null) checks.add(n.markerEnd);
+            var state = n.type === 'list-item' ? checkState(rawSource, n) : null;
+            if (state !== null && isCheckbox(rawSource, state)) checks.add(n.markerEnd);
             addParagraphProbes(n.markerEnd, n.end, n.start);
           }
           continue;

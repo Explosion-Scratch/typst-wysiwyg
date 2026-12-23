@@ -49,6 +49,14 @@ test('a project ZIP and loose files become projects', async () => {
   expect(store.paths(one.id)).toEqual([]);
 });
 
+test('a folder becomes one project, without the files of other tools', async () => {
+  var store = new ProjectStore(memoryStorage());
+  var at = (path) => ({ path: path, file: new File(['x'], path.split('/').pop()) });
+  var added = await importFiles(store, ['Thesis/parts/a.typ', 'Thesis/thesis.typ', 'Thesis/old.zip', 'Thesis/.git/HEAD', 'Thesis/node_modules/b.typ'].map(at));
+  expect(added.map((p) => [p.name, p.active])).toEqual([['Thesis', 'thesis.typ']]);
+  expect(store.paths(added[0].id)).toEqual(['old.zip', 'parts/a.typ', 'thesis.typ']);
+});
+
 test('old versions make room for documents, and a project that does not fit leaves nothing', () => {
   var storage = memoryStorage(2000);
   var store = new ProjectStore(storage);

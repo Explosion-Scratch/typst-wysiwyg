@@ -4,6 +4,10 @@ import { TypstScopeEvaluator } from './scope.js';
 /*************************************************************************
  * 7. BALANCED AST SCANNER & BIDIRECTIONAL TRANSPILER
  *************************************************************************/
+// Blocks that draw something but are edited as code.
+var RENDERED_CODE_TYPES = new Set(['typst-wasm-block', 'codeblock', 'block-math']);
+var CODE_NODE_TYPES = new Set(['directive', 'comment-line', 'code-group'].concat(Array.from(RENDERED_CODE_TYPES)));
+
 var TypstBidirectionalTranspiler = {
   findBalancedClose: function(src, openIdx, openChar, closeChar, maxEnd) {
     var limit = maxEnd !== undefined ? maxEnd : src.length;
@@ -593,15 +597,27 @@ var TypstBidirectionalTranspiler = {
   },
 
 
-  compile: function(rawSource, activeCursorOffsets) {
+  // openCode is the { start, end } of the code being edited, if any. Blank and
+  // half-typed lines in it stay code for as long as the caret is in there.
+  compile: function(rawSource, activeCursorOffsets, openCode) {
     var t0 = performance.now();
     var scope = TypstScopeEvaluator.createScope();
     var heals = [];
     var intermediateParts = [];
     var outline = [];
 
-    var rawNodes = this.parseBlockRange(rawSource, 0, rawSource.length, scope, heals, intermediateParts, outline, activeCursorOffsets || []);
-    var astNodes = this.groupConsecutiveCodeNodes(rawNodes, activeCursorOffsets || []);
+    var rawNodes = this.parseBlockRange(rawSource, 0, rawSource.length, scope, heals, intermediateParts, outline, activeCursorOffsets || [], openCode);
+    var astNodes = this.groupConsecutiveCodeNodes(rawNodes);
+    if (openCode) {
+      astNodes = this.absorbOpenCode(rawSource, astNodes, openCode);
+      var stillInCode = astNodes.some(function(n) {
+        return CODE_NODE_TYPES.has(n.type) && n.callStart >= openCode.start && (activeCursorOffsets || []).some(function(off) {
+          return off >= n.callStart && off <= (n.tailEnd || n.end);
+        });
+      });
+      // Something other than code was typed, or the caret left.
+      if (!stillInCode) return this.compile(rawSource, activeCursorOffsets);
+    }
     var elapsedMs = +(performance.now() - t0).toFixed(2);
 
     return {
@@ -614,18 +630,43 @@ var TypstBidirectionalTranspiler = {
     };
   },
 
-  // Merges consecutive directive/comment lines AND keeps an active empty newline inside the code group!
-  groupConsecutiveCodeNodes: function(nodes, activeCursorOffsets) {
+  // Whether the line at pos continues the code being edited: it is blank, or
+  // the caret is on what may become a comment or a statement (`/`, `#le`).
+  continuesOpenCode: function(nodes, openCode, pos, line, activeCursorOffsets) {
+    var prev = nodes[nodes.length - 1];
+    if (!openCode || !prev || pos > openCode.end || !CODE_NODE_TYPES.has(prev.type) || prev.callStart < openCode.start) return false;
+    if (line.trim() === '') return true;
+    return /^\s*(?:\/|#[\w-]*)$/.test(line) && activeCursorOffsets.some(function(off) {
+      return off >= pos && off <= pos + line.length;
+    });
+  },
+
+  // Rendered blocks (figures, raw text, math) keep what follows them in the
+  // code being edited as a tail, which is not part of what they draw.
+  absorbOpenCode: function(src, nodes, openCode) {
+    var out = [];
+    nodes.forEach(function(n) {
+      var prev = out[out.length - 1];
+      var isStatement = n.type === 'directive' || n.type === 'comment-line' || n.type === 'code-group';
+      if (isStatement && n.end <= openCode.end && prev && RENDERED_CODE_TYPES.has(prev.type) && prev.callStart >= openCode.start) {
+        prev.tailEnd = n.end;
+        return;
+      }
+      out.push(n);
+    });
+    out.forEach(function(n) {
+      if (!RENDERED_CODE_TYPES.has(n.type) || n.callStart < openCode.start) return;
+      var end = n.tailEnd || n.end;
+      while (end < openCode.end && (src[end] === ' ' || src[end] === '\t')) end++;
+      if (end > n.end) n.tailEnd = end;
+    });
+    return out;
+  },
+
+  // Merges consecutive directive/comment lines, and the blank lines between them.
+  groupConsecutiveCodeNodes: function(nodes) {
     var out = [];
     var i = 0;
-    var isCursorInNode = function(nd) {
-      if (!activeCursorOffsets) return false;
-      for (var k = 0; k < activeCursorOffsets.length; k++) {
-        var off = activeCursorOffsets[k];
-        if (off >= nd.start && off <= nd.end) return true;
-      }
-      return false;
-    };
     while (i < nodes.length) {
       var n = nodes[i];
       if (n.type === 'directive' || n.type === 'comment-line') {
@@ -642,12 +683,8 @@ var TypstBidirectionalTranspiler = {
             var runEnd = j;
             while (runEnd < nodes.length && nodes[runEnd].type === 'empty-line') runEnd++;
             var nextIsCode = runEnd < nodes.length && (nodes[runEnd].type === 'directive' || nodes[runEnd].type === 'comment-line');
-            var cursorInRun = false;
-            for (var rk = j; rk < runEnd; rk++) {
-              if (isCursorInNode(nodes[rk])) { cursorInRun = true; break; }
-            }
-            if (!nextIsCode && !(cursorInRun && runEnd === j + 1)) break;
-            for (var rj = j; rj < runEnd && (nextIsCode || rj === j); rj++) {
+            if (!nextIsCode) break;
+            for (var rj = j; rj < runEnd; rj++) {
               groupItems.push({
                 type: 'directive',
                 start: nodes[rj].start,
@@ -656,7 +693,7 @@ var TypstBidirectionalTranspiler = {
                 raw: ''
               });
             }
-            j = nextIsCode ? runEnd : j + 1;
+            j = runEnd;
           } else {
             break;
           }
@@ -679,11 +716,22 @@ var TypstBidirectionalTranspiler = {
     return out;
   },
 
-  parseBlockRange: function(src, rangeStart, rangeEnd, scope, heals, intermediateParts, outline, activeCursorOffsets) {
+  parseBlockRange: function(src, rangeStart, rangeEnd, scope, heals, intermediateParts, outline, activeCursorOffsets, openCode) {
     var nodes = [];
     var pos = rangeStart;
 
     while (pos < rangeEnd) {
+      if (openCode) {
+        var openNl = src.indexOf('\n', pos);
+        var openLineEnd = (openNl === -1 || openNl > rangeEnd) ? rangeEnd : openNl;
+        var openLine = src.slice(pos, openLineEnd);
+        if (this.continuesOpenCode(nodes, openCode, pos, openLine, activeCursorOffsets)) {
+          nodes.push({ type: 'directive', start: pos, callStart: pos, end: openLineEnd, raw: openLine });
+          if (intermediateParts) intermediateParts.push(openLine);
+          pos = openLineEnd + 1;
+          continue;
+        }
+      }
       var nextNl = src.indexOf('\n', pos);
       var lineEnd = (nextNl === -1 || nextNl > rangeEnd) ? rangeEnd : nextNl;
       var lineRaw = src.slice(pos, lineEnd);
@@ -1180,7 +1228,11 @@ var TypstBidirectionalTranspiler = {
     if (rangeStart === 0 && (src.length === 0 || src[src.length - 1] === '\n')) {
       var lastNode = nodes.length ? nodes[nodes.length - 1] : null;
       if (!lastNode || lastNode.end < src.length || src.length === 0) {
-        nodes.push({ type: 'empty-line', start: src.length, end: src.length });
+        if (this.continuesOpenCode(nodes, openCode, src.length, '', activeCursorOffsets)) {
+          nodes.push({ type: 'directive', start: src.length, callStart: src.length, end: src.length, raw: '' });
+        } else {
+          nodes.push({ type: 'empty-line', start: src.length, end: src.length });
+        }
       }
     }
 

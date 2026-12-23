@@ -470,6 +470,37 @@ TypstBidirectionalCursor.prototype.visualToSourcePosition = function(clientX, cl
   return this.isInsideEscape(offset) ? offset - 1 : offset;
 };
 
+// The drawn thing (an equation, a citation, a call) that `offset` lies inside,
+// as { start, end }. With `touching`, one that is a block of its own counts from
+// edge to edge.
+TypstBidirectionalCursor.prototype.pillAround = function(offset, touching) {
+  for (var i = 0; i < this.segments.length; i++) {
+    var seg = this.segments[i];
+    if (seg.kind !== 'pill') continue;
+    var isPiece = seg.el.hasAttribute('data-whole-start');
+    var start = isPiece ? Number(seg.el.getAttribute('data-whole-start')) : seg.start;
+    var end = isPiece ? Number(seg.el.getAttribute('data-whole-end')) : seg.end;
+    if (offset > start && offset < end) return { start: start, end: end };
+    if (touching && seg.el.tagName === 'DIV' && offset >= start && offset <= end) return { start: start, end: end };
+  }
+  return null;
+};
+
+// Drawings are selected whole: anywhere on one maps to a single place in its
+// source, which would leave it out or cut it in half. A selection within just
+// one of them stays as it is.
+TypstBidirectionalCursor.prototype.snapSelection = function(anchor, head) {
+  if (anchor === head) return { anchor: anchor, head: head };
+  var from = this.pillAround(anchor);
+  var to = this.pillAround(head, true);
+  if (from && to && from.start === to.start) return { anchor: anchor, head: head };
+  var forward = head > anchor;
+  return {
+    anchor: from ? (forward ? from.start : from.end) : anchor,
+    head: to ? (forward ? to.end : to.start) : head,
+  };
+};
+
 TypstBidirectionalCursor.prototype._hitTest = function(clientX, clientY) {
   if (this.visualLines.length === 0) return 0;
 

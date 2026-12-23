@@ -1,5 +1,6 @@
 import { referenceAt, referenceCardHtml } from './references.js';
-import { checkState, isBibliographyKey, outlineContext } from './doc-context.js';
+import { markerOf, sampleItem } from './checklist.js';
+import { checkState, isBibliographyKey, noteCheckbox, outlineContext } from './doc-context.js';
 import { EditorConfig, escapeHtml, showToast } from './config.js';
 import { TypstBidirectionalCursor } from './cursor.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
@@ -55,6 +56,8 @@ function TypstWYSIWYGEditor(opts) {
   this._lastSvgPageSvgs = [];
   this._activeInlineCm = null;
   this._dismissedBlockAt = null;
+  // Code that Enter was just pressed in, before it has an editor of its own.
+  this._enteredCode = null;
   this._sourceCm = null;
   this._justTyped = false;
 
@@ -1358,7 +1361,9 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   }
 
   var activeHeads = this.cursors.map(function(c) { return c.head; });
-  var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads);
+  var openCode = this._enteredCode || (this._dismissedBlockAt === null && this._activeInlineCm) || null;
+  this._enteredCode = null;
+  var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads, openCode);
   this._codeOnly = isCodeOnly(compiled.astNodes);
   syncPlacedMode(this);
   this._footnoteSeq = this._placed ? this._placed.footnotes : 0;
@@ -1447,6 +1452,10 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
       }
       self.updateResponsiveScale();
       self.scheduleChromeUpdate();
+      if (self._scrollAfterLayout) {
+        self._scrollAfterLayout = false;
+        self.scrollCursorIntoView();
+      }
       if (self.onDocumentRendered) self.onDocumentRendered();
     }, { force: Boolean(opts && opts.forceCompile) });
   }
@@ -1996,6 +2005,8 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
     }
 
     var cmConfig = null;
+    // Lines being typed below a rendered block, see absorbOpenCode.
+    var editEnd = n.tailEnd || n.end;
     var html = '';
 
     if (n.type === 'code-group') {
@@ -2014,7 +2025,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       }
       if (groupFocused) {
         html = this.renderCodeEditorBox(n.callStart, n.end, allComments ? '//' : '⟨/⟩', true, scope);
-        cmConfig = { key: 'cg:' + n.callStart, start: n.callStart, end: n.end };
+        cmConfig = { key: 'dir:' + n.callStart, start: n.callStart, end: n.end };
       } else if (allComments && firstCommentLine && !this._codeOnly) {
         var previewSummary = firstCommentLine.length > 72 ? firstCommentLine.slice(0, 71) + '…' : firstCommentLine;
         html =
@@ -2095,7 +2106,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         this.cursors[0].anchor === this.cursors[0].head &&
         this.cursors[0].head === this._dismissedBlockAt
       );
-      var wbFocused = !dismissed && this.isRangeFocused(n.callStart, n.end, true);
+      var wbFocused = !dismissed && this.isRangeFocused(n.callStart, editEnd, true);
       var wbHasRenderError = Boolean(n.healed || (!n.awaitingBody && n.incomplete) || (wbState.error && !wbHasVisibleSvg));
       var wbIncludeData = n.includePath
         ? ' data-include-file="' + escapeHtml(n.includePath) + '" aria-label="Open included file: ' + escapeHtml(n.includePath) + '" title="Open included file: ' + escapeHtml(n.includePath) + '"'
@@ -2115,12 +2126,12 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         html =
           '<div class="typ-wasm-block-editor">' +
             (wbSvgHtml ? (wbPreviewOpen + ' data-preview-start="' + n.callStart + '" data-preview-end="' + n.end + '">' + wbSvgHtml + wbPreviewClose) : '') +
-            this.renderCodeEditorBox(n.callStart, n.end, '#', true, scope, wbHasRenderError, wbState.error) +
+            this.renderCodeEditorBox(n.callStart, editEnd, '#', true, scope, wbHasRenderError, wbState.error) +
           '</div>';
         cmConfig = {
           key: 'wb:' + n.callStart,
           start: n.callStart,
-          end: n.end,
+          end: editEnd,
           previewHtml: wbSvgHtml || undefined,
           includePath: n.includePath,
           isError: wbHasRenderError,
@@ -2137,11 +2148,11 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         html = this.renderCodeEditorBox(n.callStart, n.end, '#', false, scope, wbHasRenderError, wbState.error);
       }
     } else if (n.type === 'codeblock') {
-      var cbFocused = this.isCodeBlockFocused(n.start, n.end);
+      var cbFocused = this.isCodeBlockFocused(n.start, editEnd);
       var cbRaw = this.rawSource.slice(n.start, n.end);
       if (cbFocused) {
-        html = this.renderCodeEditorBox(n.start, n.end, '```', true, scope);
-        cmConfig = { key: 'cb:' + n.start, start: n.start, end: n.end };
+        html = this.renderCodeEditorBox(n.start, editEnd, '```', true, scope);
+        cmConfig = { key: 'cb:' + n.start, start: n.start, end: editEnd };
       } else {
         var cbSvg = this.renderTypstBlockSvgHtml(cbRaw, 'raw', this.nextSlotKey('codeblock'), n.start);
         if (cbSvg && cbSvg.indexOf('<svg') !== -1) {
@@ -2156,7 +2167,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         }
       }
     } else if (n.type === 'block-math') {
-      var bmActive = this.isCodeBlockFocused(n.callStart, n.end);
+      var bmActive = this.isCodeBlockFocused(n.callStart, editEnd);
       var fullBlockMathRaw = this.rawSource.slice(n.callStart, n.end);
       var bmSlotKey = this.nextSlotKey('block-math');
       var renderedBlockSvg = this.renderMathSnippetState(fullBlockMathRaw, n.mathSrc, scope, true, bmSlotKey, n.callStart).html;
@@ -2165,12 +2176,12 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
           html =
             '<div class="math-wrapper typ-math-block">' +
               '<div class="math-live-tooltip">' + renderedBlockSvg + '</div>' +
-              this.renderCodeEditorBox(n.callStart, n.end, '$', true, scope) +
+              this.renderCodeEditorBox(n.callStart, editEnd, '$', true, scope) +
             '</div>';
           cmConfig = {
             key: 'bm:' + n.callStart,
             start: n.callStart,
-            end: n.end,
+            end: editEnd,
             previewHtml: renderedBlockSvg,
           };
         } else {
@@ -2227,7 +2238,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
 
     blocks.push({
       start: n.callStart !== undefined ? n.callStart : n.start,
-      end: n.end,
+      end: editEnd,
       html: html,
       cmConfig: cmConfig,
     });
@@ -2459,14 +2470,14 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
     }
 
     if (n.type === 'list-item') {
-      var check = checkState(this.rawSource, n.markerEnd);
+      var check = this.checkMarker(n);
       var bodyStart = n.markerEnd;
-      if (check !== null && n.inlines[0] && n.inlines[0].type === 'text' && n.inlines[0].end >= n.markerEnd + 4) {
+      if (check) {
         // The box stands for the brackets.
         bodyStart += 4;
         var opening = Object.assign({}, n.inlines[0], { start: bodyStart, text: this.rawSource.slice(bodyStart, n.inlines[0].end) });
         n = Object.assign({}, n, { inlines: [opening].concat(n.inlines.slice(1)) });
-      } else check = null;
+      }
       var listBody = this.renderInlineNodes(n.inlines, scope);
       if (!listBody) {
         listBody = '<span class="t-run" data-seg-start="' + n.markerEnd + '" data-seg-end="' + n.end + '" data-seg-kind="run"></span>';
@@ -2484,12 +2495,16 @@ TypstWYSIWYGEditor.prototype.renderBlockNodes = function(nodes, scope, parentCon
       }
 
       var markerGlyph = n.listKind === 'bullet' ? '•' : (enumCounter++ + '.');
+      var itemStyle = 'margin-left:' + indentEm + 'em;' + (check && check.color ? 'color:' + check.color + ';' : '') + (check && check.line ? 'text-decoration-line:' + check.line + ';' : '');
       out +=
-        '<div class="vline list-' + n.listKind + '" style="margin-left:' + indentEm + 'em;" data-line-start="' + n.markerStart + '" data-line-end="' + n.end + '">' +
-          (check === null
+        '<div class="vline list-' + n.listKind + '" style="' + escapeHtml(itemStyle) + '" data-line-start="' + n.markerStart + '" data-line-end="' + n.end + '">' +
+          (!check
             ? '<span class="list-marker-gutter" data-seg-start="' + n.markerStart + '" data-seg-end="' + n.markerEnd + '" data-seg-kind="bracket-open">' + markerGlyph + '</span>'
-            : '<span class="list-marker-gutter" data-seg-start="' + n.markerStart + '" data-seg-end="' + bodyStart + '" data-seg-kind="bracket-open">' +
-              '<span class="typ-check" role="checkbox" aria-checked="' + (check === 'x') + '" data-check="' + escapeHtml(check) + '" data-focus-offset="' + (n.markerEnd + 1) + '">' + (' x/-'.indexOf(check) === -1 ? escapeHtml(check) : '') + '</span></span>') +
+            : '<span class="list-marker-gutter typ-check" role="checkbox" aria-label="Done" aria-checked="' + (check.state === 'x' ? 'true' : check.state === ' ' ? 'false' : 'mixed') + '"' +
+              ' data-check="' + escapeHtml(check.state) + '" data-focus-offset="' + (n.markerEnd + 1) + '"' +
+              ' data-seg-start="' + n.markerStart + '" data-seg-end="' + bodyStart + '" data-seg-kind="bracket-open"' +
+              ' style="left:calc(var(--placed-indent, 1.35em) - ' + check.width.toFixed(2) + 'px);width:' + check.width.toFixed(2) + 'px">' +
+              '<span class="typ-check-mark">' + check.svg + '</span></span>') +
           listBody +
         '</div>';
       continue;
@@ -2539,6 +2554,20 @@ TypstWYSIWYGEditor.prototype.renderTableCellLines = function(cell, scope) {
     offset = lEnd + 1;
   }
   return html;
+};
+
+// The marker Typst draws for a list item that is a checkbox, else null. While
+// the caret is in its brackets they are text like any other.
+TypstWYSIWYGEditor.prototype.checkMarker = function(n) {
+  var state = checkState(this.rawSource, n);
+  var first = n.inlines[0];
+  if (state === null || !first || first.type !== 'text' || first.end < n.markerEnd + 4) return null;
+  var svg = TypstWasmBridge.getSnippetRenderState(sampleItem(state), this.rawSource, 'inline-typst', 'check:' + n.markerStart, null, n.start).svg;
+  if (!svg) return null;
+  var marker = markerOf(svg);
+  noteCheckbox(this.rawSource, state, Boolean(marker));
+  if (!marker || this.isRangeFocused(n.markerEnd, n.markerEnd + 3, true)) return null;
+  return Object.assign({ state: state }, marker);
 };
 
 // Straight quotes are printed curly, as English does, unless told otherwise.

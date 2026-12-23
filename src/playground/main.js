@@ -3,6 +3,7 @@
 import '../styles.css';
 import './playground.css';
 import logo from './logo.svg?raw';
+import { icon } from '../icons.js';
 import { initTheme } from '../theme.js';
 import { TypstVFS } from '../vfs.js';
 import { ProjectAPI } from './project-api.js';
@@ -14,10 +15,10 @@ var store = new ProjectStore();
 var id = location.hash.slice(1);
 var project = /^[a-z0-9]+$/.test(id) ? store.get(id) : null;
 
-var icon = document.createElement('link');
-icon.rel = 'icon';
-icon.href = 'data:image/svg+xml,' + encodeURIComponent(logo.replace('>', '><style>svg{color:#1f2328}@media(prefers-color-scheme:dark){svg{color:#e8eaed}rect{fill:#5fb8c2}}</style>'));
-document.head.append(icon);
+var favicon = document.createElement('link');
+favicon.rel = 'icon';
+favicon.href = 'data:image/svg+xml,' + encodeURIComponent(logo.replace('>', '><style>svg{color:#1f2328}@media(prefers-color-scheme:dark){svg{color:#e8eaed}rect{fill:#5fb8c2}}</style>'));
+document.head.append(favicon);
 
 if (project) await openProject();
 else {
@@ -34,7 +35,7 @@ async function openProject() {
   var home = document.createElement('a');
   home.className = 'tb-btn home-link';
   home.href = '#';
-  home.innerHTML = logo;
+  home.innerHTML = icon('arrowLeft');
   home.setAttribute('aria-label', 'All projects');
   home.setAttribute('data-tooltip', 'All projects');
   document.querySelector('.titlebar').prepend(home);

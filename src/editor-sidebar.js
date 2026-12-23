@@ -16,6 +16,7 @@ import { capture as captureVersion, renameHistory } from './history-store.js';
 import { leadingEntries, topLevelStatements } from './preamble.js';
 import { setTheme, themeSvgColors } from './theme.js';
 import { classifyTypstOffset } from './typst-mode.js';
+import { blankInert } from './doc-context.js';
 
 TypstWYSIWYGEditor.prototype.promptImagePasteUpload = function(fileOrBlob) {
   var self = this;
@@ -279,6 +280,28 @@ TypstWYSIWYGEditor.prototype.toggleSidebar = function(forceOpen) {
   }
   this.scheduleSessionSave();
 };
+// A new last page, ahead of the bibliography and what belongs to it (its
+// heading, the break before it), with the caret on it.
+TypstWYSIWYGEditor.prototype.addPage = function() {
+  if (!/\.typ$/i.test(TypstVFS.activeFile)) return;
+  this.destroyActiveInlineCm();
+  var raw = this.rawSource;
+  var bib = /^[ \t]*#bibliography\s*\(/m.exec(blankInert(raw));
+  var at = bib ? bib.index : raw.length;
+  var before = raw.slice(0, at).trimEnd();
+  var lead = /(^|\n)[ \t]*(=+[ \t][^\n]*|#pagebreak\([^)\n]*\))$/;
+  while (bib && lead.test(before)) before = before.replace(lead, '').trimEnd();
+  var rest = raw.slice(before.length).trimStart();
+  var head = (before ? before + '\n\n' : '') + '#pagebreak()\n\n';
+  this.pushUndo();
+  this.rawSource = head + (rest ? '\n\n' + rest : '');
+  this.cursors = [{ anchor: head.length, head: head.length, preferredX: null }];
+  // The page is only there once the compile has placed it.
+  this._scrollAfterLayout = true;
+  this.render();
+  this.jumpToSourceLocation(head.length, TypstVFS.activeFile);
+};
+
 TypstWYSIWYGEditor.prototype.jumpToSourceLocation = function(offset, fileName) {
   if (fileName && fileName !== TypstVFS.activeFile && TypstVFS.getFile(fileName)) {
     this.switchToFile(fileName);
@@ -532,6 +555,8 @@ TypstWYSIWYGEditor.prototype.updateSidebarPanes = function() {
         }
         oHtml += '</nav>';
       }
+      var pageRatio = (TypstWasmBridge.pageWidthPt || 595) + ' / ' + (TypstWasmBridge.pageHeightPt || 842);
+      oHtml += '<button type="button" class="outline-new-page" data-new-page style="aspect-ratio:' + pageRatio + '" data-tooltip="New page" aria-label="New page">' + icon('plus') + '</button>';
       outlinePane.innerHTML = oHtml;
     } else {
       var existingItems = outlinePane.querySelectorAll('.outline-item[data-outline-offset]');

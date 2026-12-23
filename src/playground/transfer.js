@@ -30,12 +30,15 @@ export function exportAll(store) {
   return createZip(entries);
 }
 
+// Files that belong to the system or to other tools, not to the document.
+export function isClutter(path) {
+  return path.split('/').some(function(part) { return part === '__MACOSX' || part === 'node_modules' || part[0] === '.'; });
+}
+
 function cleanFiles(files, keepHidden) {
   return files
     .map(function(file) { return { path: TypstVFS.normalizePath(file.name), data: file.data }; })
-    .filter(function(file) {
-      return file.path && (keepHidden || !file.path.split('/').some(function(part) { return part === '__MACOSX' || part === 'node_modules' || part[0] === '.'; }));
-    });
+    .filter(function(file) { return file.path && (keepHidden || !isClutter(file.path)); });
 }
 
 // A ZIP of a folder has everything inside that folder.
@@ -47,8 +50,11 @@ function withoutOuterFolder(files) {
 
 function addProject(store, name, files) {
   if (!files.some(function(file) { return /\.typ$/i.test(file.path); })) throw new Error('“' + name + '” has no .typ file in it.');
-  var hasMain = files.some(function(file) { return file.path === 'main.typ'; });
-  return store.create(name, files, { active: hasMain ? 'main.typ' : '' });
+  // The document itself: main.typ, or the first one that is not in a folder.
+  var depth = function(path) { return path.split('/').length; };
+  var main = files.map(function(file) { return file.path; }).filter(function(path) { return /\.typ$/i.test(path); })
+    .sort(function(a, b) { return (b === 'main.typ') - (a === 'main.typ') || depth(a) - depth(b) || a.localeCompare(b); })[0];
+  return store.create(name, files, { active: main });
 }
 
 function restoreBackup(store, manifest, files) {
@@ -77,13 +83,27 @@ function restoreBackup(store, manifest, files) {
   return added;
 }
 
-// Adds what is in `files` (File objects) as new projects and returns them.
-// Nothing that is already here is changed.
+// Adds what is in `files` as new projects and returns them: one for each
+// folder and ZIP, and one for all loose files. They are File objects, or
+// { file, path } for files from a dropped folder. Nothing that is already here
+// is changed.
 export async function importFiles(store, files) {
   var added = [];
   var loose = [];
-  for (var file of files) {
+  var folders = new Map();
+  for (var item of files) {
+    var file = item.file || item;
+    var path = item.path || file.webkitRelativePath || file.name;
+    var slash = path.indexOf('/');
+    // Before it is read, as such folders can be huge.
+    if (slash !== -1 && isClutter(path.slice(slash + 1))) continue;
     var bytes = new Uint8Array(await file.arrayBuffer());
+    if (slash !== -1) {
+      var folder = path.slice(0, slash);
+      if (!folders.has(folder)) folders.set(folder, []);
+      folders.get(folder).push({ name: path.slice(slash + 1), data: bytes });
+      continue;
+    }
     if (!/\.zip$/i.test(file.name)) {
       loose.push({ name: file.name, data: bytes });
       continue;
@@ -94,6 +114,7 @@ export async function importFiles(store, files) {
     if (manifest) added.push(...restoreBackup(store, JSON.parse(new TextDecoder().decode(manifest.data)), inside));
     else added.push(addProject(store, file.name.replace(/\.zip$/i, ''), withoutOuterFolder(inside)));
   }
+  folders.forEach(function(inside, name) { added.push(addProject(store, name, cleanFiles(inside))); });
   if (loose.length) {
     var main = loose.find(function(entry) { return /\.typ$/i.test(entry.name); }) || loose[0];
     added.push(addProject(store, main.name.replace(/\.[^.]+$/, ''), cleanFiles(loose)));

@@ -12,9 +12,9 @@ import { placeField } from './field-editor.js';
 import { placeAreas } from './file-areas.js';
 import { columnAt, columnLeftPt, columnWidthPt, pageGeometry, regionKey } from './page-geometry.js';
 import { clearBreaksIn, splitIntoTail, touchBlock } from './paragraph-layout.js';
-import { linesBetween, markerBefore, textOfPage } from './page-text.js';
+import { lettersOf, linesBetween, markerBefore, textOfPage } from './page-text.js';
 import { lightSvg } from './svg-light.js';
-import { themeCssColors, themeSvgColors } from './theme.js';
+import { themeSvgColors } from './theme.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 
@@ -197,14 +197,12 @@ function setClass(el, name, on) {
   if (el.classList.contains(name) !== Boolean(on)) el.classList.toggle(name, Boolean(on));
 }
 
-// The bullet, number or checkbox as Typst draws it.
+// The bullet or number as Typst draws it. A checkbox already is (checklist.js).
 function setMarker(item, raw) {
   var gutter = item.line.querySelector('.list-marker-gutter');
   var style = item.node.type === 'list-item' && TypstWasmBridge.styleAt(item.start, raw, 'text');
-  if (!gutter || !style) return;
+  if (!gutter || !style || gutter.classList.contains('typ-check')) return;
   var mark = markerBefore(TypstWasmBridge.pageDrawing(item.anchor.p), item.anchor.x, item.anchor.y + style.cap, style.size);
-  var check = gutter.querySelector('.typ-check');
-  if (check) { if (mark && mark.stroke) check.style.color = themeCssColors(mark.stroke); return; }
   if (!mark || !mark.text) return;
   if (gutter.getAttribute('data-mark') !== mark.text) gutter.setAttribute('data-mark', mark.text);
   gutter.style.left = ((mark.x - item.anchor.x) * K + (parseFloat(item.indent) || 0) * K).toFixed(2) + 'px';
@@ -223,47 +221,85 @@ function isAcross(item) {
   });
 }
 
-// The lines Typst broke each paragraph into, read from the compiled pages. The
-// paragraph being typed in keeps the lines it has.
-function readShownLines(items, raw) {
+// Where what follows an item starts, if anything of this file does.
+function anchorAfter(items, i, raw) {
+  for (var n = i + 1; n < items.length; n++) {
+    var next = items[n].kind !== 'float' && anchorIn(items[n].start, items[n].end, raw);
+    if (next) return next;
+  }
+  return null;
+}
+
+// The lines Typst broke a paragraph into, read from the compiled pages:
+// { lines, at }, the text of each and where its baseline is.
+function linesOf(items, i, raw) {
   var W = TypstWasmBridge;
+  var item = items[i];
+  var from = anchorIn(item.start, item.end, raw);
+  var style = W.styleAt(item.start, raw, 'text');
+  if (!from || !style) return null;
+  var next = anchorAfter(items, i, raw);
+  // The end of the file is marked on its last line, not below it.
+  var onLastLine = !next && !/\n\s*\n/.test(raw.slice(item.end));
+  next = next || W.fileEnd;
+  var g = from.g;
+  var start = regionKey(from.p, columnAt(g, from.x));
+  var end = next ? regionKey(next.p, columnAt(g, next.x)) : start;
+  var geo = pageGeometry(g);
+  var lines = [];
+  var at = [];
+  for (var page = from.p; page <= Math.floor(end / 100) && page < from.p + 4; page++) {
+    for (var col = 0; col < geo.columns; col++) {
+      var key = regionKey(page, col);
+      if (key < start || key > end || (item.across && key !== start)) continue;
+      var left = columnLeftPt(geo, col);
+      linesBetween(W.pageDrawing(page), {
+        top: key === start ? from.y + style.cap - 2 : geo.top,
+        bottom: (key === end || item.across) && next && next.p === page ? next.y + (onLastLine ? style.cap + 2 : next.y > geo.top + 2 ? -0.5 : 0) : geo.height - geo.bottom + 4,
+        left: left, right: item.across ? geo.width : left + columnWidthPt(geo),
+      }, style.size).forEach(function(line) { lines.push(line.text); at.push({ y: line.y, region: key }); });
+    }
+  }
+  return { lines: lines, at: at, size: style.size };
+}
+
+// Keeps those lines for setting each paragraph the same way. The paragraph
+// being typed in is left alone: an edit drops these lines, so taking them up
+// again after every compile would make its text move back and forth.
+function readShownLines(items, raw) {
   items.forEach(function(item, i) {
     var el = item.el;
     if (!item.line || item.node.type === 'heading' || item.hidden) return;
     var known = el._shownLines;
     var width = el._colW || 0;
     if (known && known.key === el._relKey && known.width === width) return;
-    if (item.caret && el._justKey && el._relKey !== undefined && known) return;
-    var from = anchorIn(item.start, item.end, raw);
-    var style = W.styleAt(item.start, raw, 'text');
-    if (!from || !style) return;
-    var next = null;
-    for (var n = i + 1; n < items.length && !next; n++) {
-      if (items[n].kind !== 'float') next = anchorIn(items[n].start, items[n].end, raw);
-    }
-    // The end of the file is marked on its last line, not below it.
-    var onLastLine = !next && !/\n\s*\n/.test(raw.slice(item.end));
-    next = next || W.fileEnd;
-    var g = from.g;
-    var start = regionKey(from.p, columnAt(g, from.x));
-    var end = next ? regionKey(next.p, columnAt(g, next.x)) : start;
-    var geo = pageGeometry(g);
-    var lines = [];
-    var at = [];
-    for (var page = from.p; page <= Math.floor(end / 100) && page < from.p + 4; page++) {
-      for (var col = 0; col < geo.columns; col++) {
-        var key = regionKey(page, col);
-        if (key < start || key > end || (item.across && key !== start)) continue;
-        var left = columnLeftPt(geo, col);
-        linesBetween(W.pageDrawing(page), {
-          top: key === start ? from.y + style.cap - 2 : geo.top,
-          bottom: (key === end || item.across) && next && next.p === page ? next.y + (onLastLine ? style.cap + 2 : next.y > geo.top + 2 ? -0.5 : 0) : geo.height - geo.bottom + 4,
-          left: left, right: item.across ? geo.width : left + columnWidthPt(geo),
-        }, style.size).forEach(function(line) { lines.push(line.text); at.push({ y: line.y, region: key }); });
-      }
-    }
-    el._shownLines = lines.length ? { key: el._relKey, width: width, lines: lines, at: at } : null;
+    if (item.caret && known) return;
+    var shown = linesOf(items, i, raw);
+    if (!shown) return;
+    el._shownLines = shown.lines.length ? { key: el._relKey, width: width, lines: shown.lines, at: shown.at } : null;
     if (el._shownLines) el._justKey = null;
+  });
+}
+
+// A paragraph set in fewer lines than Typst made of it, or cut elsewhere by a
+// page, leaves some of Typst's lines uncovered. They would show a second time,
+// so they are covered as well.
+function coverStrayLines(items, raw, cover) {
+  items.forEach(function(item, i) {
+    if (!item.line || item.node.type === 'heading' || item.hidden || !item.anchor) return;
+    var last = item.tails[item.tails.length - 1] || item;
+    var next = anchorAfter(items, i, raw);
+    // Nothing but the usual space before what follows.
+    if (next && regionKey(next.p, columnAt(next.g, next.x)) === last.pos.region && next.y - last.pos.y - last.height < 11) return;
+    var shown = linesOf(items, i, raw);
+    if (!shown) return;
+    var own = lettersOf(item.el.textContent).text;
+    shown.lines.forEach(function(text, n) {
+      // Something else, such as what a template prints, can be in between.
+      var letters = lettersOf(text).text;
+      if (!letters || (own.indexOf(letters.slice(0, 12)) === -1 && own.indexOf(letters.slice(-12)) === -1)) return;
+      cover(shown.at[n].region, shown.at[n].y - shown.size, shown.size * 1.35, item.across);
+    });
   });
 }
 
@@ -507,6 +543,8 @@ export function placeBlocks(editor) {
       cover(current, t.pos.y, t.height + 1.5, false);
     });
   });
+
+  if (fresh) coverStrayLines(items, editor.rawSource, cover);
 
   // All writes.
   var pitch = pitchPx(placed);

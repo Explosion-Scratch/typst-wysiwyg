@@ -165,7 +165,7 @@ var menuSearch = initMenuSearch(editor);
 var docTitle = initDocTitle(editor);
 editor._ui = { toggleMenus: headerLayout.toggleMenus, openMenuSearch: menuSearch.open, syncDocTitle: docTitle.sync };
 initRulers(editor);
-if (!TypstVFS.inBrowser) initSpellCheck(editor);
+initSpellCheck(editor);
 editor._history = initHistoryView(editor);
 
 var workspaceSync = null;
@@ -830,6 +830,11 @@ document.getElementById('sidePane-outline').addEventListener('click', function(e
   var switchPill = e.target.closest ? e.target.closest('[data-vfs-switch]') : null;
   if (switchPill) {
     editor.switchToFile(switchPill.getAttribute('data-vfs-switch'));
+    return;
+  }
+  if (e.target.closest && e.target.closest('[data-new-page]')) {
+    editor.addPage();
+    closeMobileSidebar();
     return;
   }
   var item = e.target.closest ? e.target.closest('[data-outline-offset]') : null;

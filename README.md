@@ -55,9 +55,9 @@ With `--read-only` the server refuses every change to the folder. You can still 
 
 `just build-playground` (or `bun run build:playground`) writes `dist-playground/typst-playground.html`: the whole editor, with the compiler, fonts, and language server, in one file of about 37 MB. Open it from disk or put it on any static host; it needs no server. Only Typst Universe packages and their list are downloaded, when a project uses them.
 
-The home page shows your projects. Each can be renamed, duplicated, downloaded as a ZIP, or deleted. **Import** (or dropping files on the page) takes a ZIP of a project, loose `.typ` files, or a backup made by **Export all**, and always adds new projects without touching existing ones.
+The home page shows your projects. Each can be renamed, duplicated, downloaded as a ZIP, or deleted. To start a new one, type its title anywhere on the page and press Enter. **Import** (or dropping onto the page) takes a folder, loose `.typ` files, a ZIP of a project, or a backup made by **Export all**, and always adds new projects without touching existing ones. A single project opens right away.
 
-Projects are kept in local storage, which holds about 5 MB for all of them together, images included. When it is full, page pictures and old versions are removed to make room for your files; if that is not enough, saving fails with a message. Clearing the browser's site data deletes the projects, so export what you want to keep. The binary's system fonts and spell check are not available in the playground.
+Projects are kept in local storage, which holds about 5 MB for all of them together, images included. When it is full, page pictures and old versions are removed to make room for your files; if that is not enough, saving fails with a message. Clearing the browser's site data deletes the projects, so export what you want to keep. The binary's system fonts are not available in the playground, and its spell check uses a built-in US English dictionary instead of the Mac's.
 
 ## Theme
 

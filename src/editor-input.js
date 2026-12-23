@@ -4,7 +4,9 @@ import { renderTypstMarkdownHtml } from './highlight.js';
 import { TypstCompletionEngine, contentCallInsert } from './completion.js';
 import { TypstVFS } from './vfs.js';
 import { TypstWYSIWYGEditor } from './editor.js';
+import { isCheckbox } from './doc-context.js';
 import { captionKey, clampToCaption, openCaptionAt, setupImageTools } from './figure-tools.js';
+import { fitOpenCode } from './placed-layout.js';
 
 /*************************************************************************
  * 11. CONTEXT-AWARE AUTOCOMPLETE, LOSSLESS TABLES & INPUT HANDLERS
@@ -736,6 +738,9 @@ TypstWYSIWYGEditor.prototype.handleEnterKey = function(e) {
   // Fenced code block indentation preservation
   var indentMatch = lineStr.match(/^(\s+)/);
   var listMatch = lineStr.match(/^(\s*[-+]\s+)(.*)$/);
+  // The next item of a checklist is one more thing to do.
+  var checkMatch = lineStr.match(/^(\s*-\s+)\[[^\[\]\\]\](?:\s+(.*))?$/);
+  if (checkMatch && isCheckbox(this.rawSource, ' ')) listMatch = [checkMatch[0], checkMatch[1] + '[ ] ', checkMatch[2] || ''];
   if (listMatch) {
     var prefix = listMatch[1];
     var body = listMatch[2];
@@ -750,8 +755,14 @@ TypstWYSIWYGEditor.prototype.handleEnterKey = function(e) {
     return;
   }
 
-  // When pressing Enter on a directive/code line (#let, #set, #import, etc.), groupConsecutiveCodeNodes
-  // automatically keeps the new blank line in the code-group until the user types non-code text!
+  // A one-line comment is edited in place rather than in a code editor. Enter
+  // in it opens one, which stays until something other than code is typed.
+  var self = this;
+  var comment = this.cursors.length === 1 && !this.hasActiveRangeSelection() && this.lastCompile && this.lastCompile.astNodes.find(function(n) {
+    return n.type === 'comment-line' && head > n.callStart && self.isCodeBlockFocused(n.callStart, n.end);
+  });
+  if (comment) this._enteredCode = { start: comment.callStart, end: comment.end + 1 };
+
   if (indentMatch && this.isCursorInsideCodeblockFence(head)) {
     this.insertTextAtCursors('\n' + indentMatch[1]);
     return;
@@ -1172,7 +1183,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     if (e.metaKey || e.ctrlKey) {
       self.cursors.push({ anchor: clickedOffset, head: clickedOffset, preferredX: modelX });
     } else if (e.shiftKey && self.cursors.length > 0) {
-      self.cursors[0].head = clickedOffset;
+      Object.assign(self.cursors[0], self.cursorEngine.snapSelection(self.cursors[0].anchor, clickedOffset));
       self.cursors[0].preferredX = modelX;
     } else {
       self.cursors = [{ anchor: clickedOffset, head: clickedOffset, preferredX: modelX }];
@@ -1194,7 +1205,12 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
     self._pointerEditClick = false;
     self.isMouseSelecting = !self._activeInlineCm;
     // This press opened a code block, so CodeMirror never saw the mousedown.
-    if (self._activeInlineCm) self._cmDrag = { anchor: self.cursors[0].anchor };
+    if (self._activeInlineCm) {
+      self._cmDrag = { anchor: self.cursors[0].anchor };
+      // The code opens under what it draws, which may be pages long.
+      self.scrollCursorIntoView();
+      if (self._placed) fitOpenCode(self);
+    }
     if (!self._activeInlineCm) self.hiddenInput.focus({ preventScroll: true });
   });
 
@@ -1279,6 +1295,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       self.cursors = [{ anchor: from, head: from, preferredX: null }];
       self.render(true);
       self.isMouseSelecting = true;
+      self._dragFrom = from;
       self.hasExceededDragThreshold = true;
       self.dragSelectionGranularity = 'char';
       self.dragInitialRange = null;
@@ -1293,6 +1310,7 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       if (distMoved < EditorConfig.hitTest.dragSelectThresholdPx) {
         return;
       }
+      self._dragFrom = self.cursors[self.cursors.length - 1].anchor;
       self.hasExceededDragThreshold = true;
     }
 
@@ -1329,6 +1347,9 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       var dragWord = self.getWordBoundsAt(dragOffset);
       var newAnchor = dragOffset < self.dragInitialRange.start ? self.dragInitialRange.end : self.dragInitialRange.start;
       var newHead = dragOffset < self.dragInitialRange.start ? dragWord.start : Math.max(self.dragInitialRange.end, dragWord.end);
+      var words = self.cursorEngine.snapSelection(newAnchor, newHead);
+      newAnchor = words.anchor;
+      newHead = words.head;
       if (primary.anchor !== newAnchor || primary.head !== newHead) {
         primary.anchor = newAnchor;
         primary.head = newHead;
@@ -1356,17 +1377,24 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
       return;
     }
 
-    if (primary.head !== dragOffset) {
+    var pick = function() {
+      var range = self.cursorEngine.snapSelection(self._dragFrom, dragOffset);
+      return { anchor: range.anchor, head: clampToCaption(self, range.head) };
+    };
+    var picked = pick();
+    if (primary.anchor !== picked.anchor || primary.head !== picked.head) {
       var wasCollapsed = primary.anchor === primary.head;
-      primary.head = dragOffset;
+      Object.assign(primary, picked);
       primary.preferredX = dragModelX;
       if (wasCollapsed) {
         self.render(true);
-      } else {
-        self.cursorEngine.renderSelections(self.cursors);
-        self.cursorEngine.renderCarets(self.cursors);
-        self.scheduleChromeUpdate();
+        if (self._activeInlineCm) return;
+        // What was open for editing where the drag began is drawn again.
+        Object.assign(primary, pick());
       }
+      self.cursorEngine.renderSelections(self.cursors);
+      self.cursorEngine.renderCarets(self.cursors);
+      self.scheduleChromeUpdate();
     }
   };
 
@@ -1630,6 +1658,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
           cur.head = nextOff;
           if (!e.shiftKey) cur.anchor = nextOff;
         }
+        var passed = e.shiftKey && self.cursorEngine.pillAround(cur.head);
+        if (passed) cur.head = dir > 0 ? passed.end : passed.start;
         cur.head = clampToCaption(self, cur.head);
         if (!e.shiftKey) cur.anchor = cur.head;
         cur.preferredX = null;
@@ -1672,7 +1702,8 @@ TypstWYSIWYGEditor.prototype.bindEditorEvents = function() {
           cObj.preferredX = self.cursorEngine.sourceToVisualPosition(cObj.head).x;
         }
         var newOff = self.cursorEngine.moveByVisualLine(cObj.head, lineDelta, cObj.preferredX);
-        cObj.head = newOff;
+        var crossed = e.shiftKey && self.cursorEngine.pillAround(newOff);
+        cObj.head = crossed ? (lineDelta > 0 ? crossed.end : crossed.start) : newOff;
         if (!e.shiftKey) cObj.anchor = newOff;
       }
       self.render(true);

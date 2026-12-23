@@ -1,14 +1,19 @@
 import { TypstWYSIWYGEditor } from './editor.js';
 import { attachGlass } from './glass.js';
+import { TypstVFS } from './vfs.js';
 
 // Spell check with the Mac's own spell checker, reached through the local
 // server (/api/spell): the page is not a native text field, so the browser
-// does not check it, and offers scripts no way to ask. Misspelled words are
-// painted with CSS highlights, which leave the DOM and the layout alone.
+// does not check it, and offers scripts no way to ask. Without that server
+// (the playground, or not on a Mac) an English dictionary takes its place, see
+// dictionary.js. Misspelled words are painted with CSS highlights, which leave
+// the DOM and the layout alone.
 
 var BATCH = 1500;
 var NAME = 'misspelled';
 var IGNORED_KEY = 'typst-wysiwyg:ignored-words';
+// The language set for the whole document, if any.
+var LANGUAGE = /#set\s+text\((?:[^()]|\([^()]*\))*?\blang:\s*"([a-z]+)"/;
 var WORD = /\p{L}[\p{L}\p{M}'’]*/gu;
 
 // The words of `text` worth checking, as { word, start }. Leaves out names in
@@ -42,10 +47,30 @@ function SpellChecker(editor) {
   this.version = 0;
   this.timer = 0;
   this.asking = false;
-  this.available = true;
+  this.available = !TypstVFS.inBrowser;
+  this.dictionary = null; // dictionary.js, once it is needed
+  this.foreign = false; // is the document in a language the dictionary lacks?
   this.menu = null;
   try { this.ignored = new Set(JSON.parse(localStorage.getItem(IGNORED_KEY) || '[]')); } catch (_) { this.ignored = new Set(); }
 }
+
+SpellChecker.prototype.useDictionary = async function() {
+  this.available = false;
+  try {
+    this.dictionary = await import('./dictionary.js');
+  } catch (err) {
+    console.warn('The spelling dictionary did not load:', err);
+    return;
+  }
+  this.available = true;
+  this.version++;
+  this.schedule();
+};
+
+SpellChecker.prototype.guess = async function(word) {
+  if (this.dictionary) return this.dictionary.suggest(word);
+  return (await this.request({ guess: word })).guesses || [];
+};
 
 SpellChecker.prototype.request = async function(body) {
   var response = await fetch('/api/spell', {
@@ -57,7 +82,7 @@ SpellChecker.prototype.request = async function(body) {
   var type = response.headers.get('content-type') || '';
   if (!response.ok || !type.includes('application/json')) {
     // Not on a Mac, or a build served without the local server.
-    if ([404, 405, 501].includes(response.status) || response.ok) this.available = false;
+    if ([404, 405, 501].includes(response.status) || response.ok) this.useDictionary();
     throw new Error('Spell check is unavailable (' + response.status + ')');
   }
   return response.json();
@@ -101,7 +126,7 @@ function wordStart(hit) {
 }
 
 SpellChecker.prototype.isMisspelled = function(word) {
-  return this.known.get(word.replace(/’/g, "'")) === true && !this.ignored.has(word);
+  return !this.foreign && this.known.get(word.replace(/’/g, "'")) === true && !this.ignored.has(word);
 };
 
 // Paint what is known and collect what is not. Blocks that did not change
@@ -113,6 +138,12 @@ SpellChecker.prototype.update = function() {
   var ranges = [];
   var unknown = new Set();
   var heads = editor.cursors.map(function(c) { return c.head; });
+  if (this.dictionary) {
+    var language = LANGUAGE.exec(editor.rawSource);
+    var foreign = Boolean(language) && language[1] !== 'en';
+    if (foreign !== this.foreign) this.version++;
+    this.foreign = foreign;
+  }
   for (var block = editor.contentEl.firstElementChild; block; block = block.nextElementSibling) {
     var words = this.wordsOf(block);
     var kept = block._misspelled;
@@ -120,8 +151,16 @@ SpellChecker.prototype.update = function() {
       kept = { words: words, version: this.version, hits: [] };
       words.forEach(function(w) {
         var key = w.word.replace(/’/g, "'");
-        if (!self.known.has(key)) unknown.add(key);
-        else if (self.isMisspelled(w.word)) kept.hits.push(w);
+        if (!self.known.has(key)) {
+          // The word at the caret is unfinished; look again once it is done.
+          if (heads.indexOf(wordStart(w) + w.word.length) !== -1) {
+            kept.words = null;
+            return;
+          }
+          if (self.dictionary) self.known.set(key, !self.dictionary.isCorrect(key));
+          else unknown.add(key);
+        }
+        if (self.isMisspelled(w.word)) kept.hits.push(w);
       });
       kept.hits.forEach(function(hit) {
         hit.ranges = hit.parts.map(function(p) {
@@ -145,8 +184,6 @@ SpellChecker.prototype.ask = async function(words) {
   this.asking = true;
   var self = this;
   try {
-    // The word at the caret is unfinished; it is asked about on a later pass.
-    await new Promise(function(resolve) { setTimeout(resolve, 400); });
     var batch = words.slice(0, BATCH);
     var reply = await this.request({ words: batch });
     var wrong = new Set(reply.misspelled || []);
@@ -162,10 +199,13 @@ SpellChecker.prototype.ask = async function(words) {
 };
 
 SpellChecker.prototype.schedule = function() {
-  if (!this.available) return;
+  // Not put off by the next keystroke, so words are checked during typing.
+  if (!this.available || this.timer) return;
   var self = this;
-  clearTimeout(this.timer);
-  this.timer = setTimeout(function() { self.update(); }, 60);
+  this.timer = setTimeout(function() {
+    self.timer = 0;
+    self.update();
+  }, 0);
 };
 
 SpellChecker.prototype.hitAt = function(offset) {
@@ -223,13 +263,17 @@ SpellChecker.prototype.openMenu = function(hit, x, y) {
   guesses.appendChild(note('Looking up suggestions…'));
   var divider = document.createElement('div');
   divider.className = 'ctx-divider';
-  menu.append(guesses, divider,
-    item('Ignore', function() {
-      self.ignored.add(hit.word);
-      try { localStorage.setItem(IGNORED_KEY, JSON.stringify(Array.from(self.ignored))); } catch (_) {}
-      self.version++;
-      self.update();
-    }),
+  var ignore = function() {
+    self.ignored.add(hit.word);
+    try { localStorage.setItem(IGNORED_KEY, JSON.stringify(Array.from(self.ignored))); } catch (_) {}
+    self.version++;
+    self.update();
+  };
+  menu.append(guesses, divider);
+  // Without the Mac's dictionary there is only the list kept in this browser.
+  if (this.dictionary) menu.append(item('Add to dictionary', ignore));
+  else menu.append(
+    item('Ignore', ignore),
     item('Add to dictionary', function() {
       self.known.set(hit.word.replace(/’/g, "'"), false);
       self.version++;
@@ -253,9 +297,8 @@ SpellChecker.prototype.openMenu = function(hit, x, y) {
   place();
   menu.querySelector('button').focus({ preventScroll: true });
 
-  this.request({ guess: hit.word }).then(function(reply) {
+  this.guess(hit.word).then(function(list) {
     if (self.menu !== menu) return;
-    var list = reply.guesses || [];
     // Names are in no dictionary, but perhaps elsewhere in this document.
     if (hit.word.length > 3) {
       self.known.forEach(function(_wrong, word) {
@@ -304,5 +347,6 @@ export function initSpellCheck(editor) {
     if (spell.menu && !spell.menu.contains(e.target)) spell.closeMenu();
   }, true);
   editor.workspaceEl.addEventListener('scroll', function() { spell.closeMenu(); }, { passive: true });
-  spell.schedule();
+  if (TypstVFS.inBrowser) spell.useDictionary();
+  else spell.schedule();
 }

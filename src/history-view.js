@@ -15,6 +15,7 @@ import { semanticRanges } from './highlight.js';
 import { CHANGE_COLOR, renderDiff } from './typst-diff.js';
 import { themeSvgColors } from './theme.js';
 import { icon } from './icons.js';
+import { attachGlass } from './glass.js';
 import { documentFiles, projectRoot } from './doc-context.js';
 
 var MINUTE = 60 * 1000;
@@ -104,6 +105,7 @@ export function initHistoryView(editor) {
     dlg.setAttribute('aria-labelledby', 'historyTitle');
     dlg.innerHTML =
       '<section class="history-main">' +
+        '<div class="history-chrome">' +
         '<header class="history-head">' +
           '<button type="button" class="tb-btn history-back" data-tooltip="Back to document" data-kbd="Esc" aria-label="Back to document">' + icon('arrowLeft') + '</button>' +
           '<h1 class="history-title" id="historyTitle"></h1>' +
@@ -126,6 +128,7 @@ export function initHistoryView(editor) {
           '<button type="button" class="tb-btn" data-history-step="-1" data-tooltip="Previous edit" aria-label="Previous edit">' + icon('caretUp') + '</button>' +
           '<button type="button" class="tb-btn" data-history-step="1" data-tooltip="Next edit" aria-label="Next edit">' + icon('caretDown') + '</button>' +
         '</div>' +
+        '</div>' +
         '<div class="history-stage" tabindex="0" role="region" aria-label="Selected version"></div>' +
       '</section>' +
       '<aside class="history-panel" aria-label="Versions">' +
@@ -136,6 +139,7 @@ export function initHistoryView(editor) {
         '</div>' +
       '</aside>';
     document.body.appendChild(dlg);
+    attachGlass(dlg);
 
     el.title = dlg.querySelector('.history-title');
     el.restore = dlg.querySelector('.history-restore');

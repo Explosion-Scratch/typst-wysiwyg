@@ -618,7 +618,7 @@ var TypstWasmBridge = {
     try {
       await this._docCall('init', {
         fontUrls: fontUrls,
-        localMode: Boolean(TypstVFS.localMode),
+        localMode: Boolean(TypstVFS.localMode && !TypstVFS.inBrowser),
         packages: this._newPackageEntries(),
       });
     } catch (err) {
@@ -807,7 +807,7 @@ var TypstWasmBridge = {
           // the workspace names (plus Typst's default families) so layout matches
           // what native Typst produces on this machine.
           var systemFontUrls = [];
-          if (TypstVFS.localMode) {
+          if (TypstVFS.localMode && !TypstVFS.inBrowser) {
             var typSources = Object.keys(TypstVFS.files)
               .filter(function(name) { return /\.typ$/i.test(name); })
               .map(function(name) { return TypstVFS.files[name].content; });

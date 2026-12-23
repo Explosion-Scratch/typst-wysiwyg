@@ -1,7 +1,7 @@
 import { EditorConfig } from './config.js';
 import { TypstWYSIWYGEditor } from './editor.js';
 
-// Google-Docs-style rulers for the Editing view. Both rulers sit outside the
+// Google-Docs-style rulers for the Editing view. Both rulers lie over the
 // scrolling workspace, so they stay put at any zoom or scroll position; their
 // tracks follow the page. The margin markers can be dragged to change the
 // page margins, which are written back to `#set page(margin: …)`.

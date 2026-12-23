@@ -37,6 +37,7 @@ import { linter, setDiagnostics } from '@codemirror/lint';
 import { tags } from '@lezer/highlight';
 
 import { TypstScopeEvaluator } from './scope.js';
+import { coveredBy } from './view-insets.js';
 import { parsePastedLinkUrl, createTypstLink } from './config.js';
 import { TypstSyntaxHighlighter, semanticRanges, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
@@ -394,7 +395,8 @@ function buildTypstTheme(isFullSource) {
       overflow: isFullSource ? 'auto' : 'visible',
     },
     '.cm-content': {
-      padding: isFullSource ? '16px 20px' : '0',
+      // The text scrolls underneath the header and the status bar.
+      padding: isFullSource ? 'calc(16px + var(--view-top, 0px)) 20px calc(16px + var(--view-bottom, 0px))' : '0',
       caretColor: 'var(--accent)',
     },
     '.cm-line': {
@@ -423,9 +425,10 @@ function buildTypstTheme(isFullSource) {
       borderRadius: '2px',
     },
     '.cm-tooltip': {
-      backgroundColor: 'light-dark(#ffffff, #212325)',
-      border: '1px solid light-dark(#e6e6e4, #35383c)',
-      borderRadius: '7px',
+      backgroundColor: 'var(--glass-menu)',
+      backdropFilter: 'blur(18px) saturate(1.7)',
+      border: '1px solid var(--border-subtle)',
+      borderRadius: '12px',
       boxShadow: '0 10px 28px light-dark(rgba(15, 23, 42, 0.12), rgba(0, 0, 0, 0.36)), 0 1px 3px light-dark(rgba(15, 23, 42, 0.06), rgba(0, 0, 0, 0.18))',
       fontFamily: 'var(--font-sans)',
       fontSize: '12px',
@@ -1040,6 +1043,10 @@ export function createTypstCodeEditor(opts) {
       activateOnTyping: true,
       icons: true,
     }),
+    ...(isFullSource ? [EditorView.scrollMargins.of((v) => {
+      const { top, bottom } = coveredBy(v.dom.closest('.workspace'));
+      return { top, bottom };
+    })] : []),
     ...(isFullSource ? [] : [tooltips({ parent: document.body, position: 'fixed' })]),
     createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource }),
     createReferenceHover({ isFullSource, getBlockStart, getRawSource }),
@@ -1152,7 +1159,8 @@ export function createTypstCodeEditor(opts) {
       const { scrollTop } = view.scrollDOM;
       if (scrollTop < 4) return null;
       const box = view.scrollDOM.getBoundingClientRect();
-      return view.posAtCoords({ x: view.contentDOM.getBoundingClientRect().left + 30, y: box.top + 4 }, false);
+      const covered = coveredBy(view.dom.closest('.workspace')).top;
+      return view.posAtCoords({ x: view.contentDOM.getBoundingClientRect().left + 30, y: box.top + covered + 4 }, false);
     },
     // Source offset of the line at a viewport height.
     offsetAtClientY: (clientY) => view.lineBlockAtHeight(clientY - view.documentTop).from,

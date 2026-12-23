@@ -5,13 +5,13 @@ import { LocalAPIError, LocalWorkspaceAPI } from './local-api.js';
 
 var PREFIX = 'typst-draft:v1:';
 
-function toBase64(bytes) {
+export function toBase64(bytes) {
   var out = '';
   for (var i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
   return btoa(out);
 }
 
-function fromBase64(text) {
+export function fromBase64(text) {
   return Uint8Array.from(atob(text), function(c) { return c.charCodeAt(0); });
 }
 

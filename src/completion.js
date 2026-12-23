@@ -524,9 +524,10 @@ var TypstCompletionEngine = {
       };
     }
     var labelOpen = beforeAll.match(/<([a-zA-Z0-9_:-]*)$/);
-    if (labelOpen && /#ref\s*\($/.test(beforeAll.slice(0, beforeAll.length - labelOpen[0].length))) {
+    if (labelOpen && /(?:ref|cite)\s*\(\s*$/.test(beforeAll.slice(0, beforeAll.length - labelOpen[0].length))) {
       return {
         mode: 'label-ref',
+        angle: true,
         query: isMidToken ? '' : labelOpen[1],
         triggerCharacter: labelOpen[1] ? null : '<',
         midToken: isMidToken,
@@ -904,13 +905,14 @@ var TypstCompletionEngine = {
     // suggestions appear even before Tinymist has indexed the .bib file.
     if (ctx.mode === 'label-ref') {
       const refs = getReferenceIndex(rawSource).entries;
+      const closeAngle = ctx.angle && rawSource[ctx.tokenEnd] !== '>' ? '>' : '';
       for (let r = 0; r < refs.length; r++) {
         const ref = refs[r];
         putFallback({
           modeLabel: ref.kind === 'cite' ? 'Citation' : 'Reference',
           label: ref.key,
           kind: ref.kind === 'cite' ? 'cite' : 'label',
-          insert: ref.key,
+          insert: ref.key + closeAngle,
           cursorBack: 0,
           detail: describeReference(ref),
           sortText: (ref.kind === 'cite' ? '1_' : '0_') + ref.key,

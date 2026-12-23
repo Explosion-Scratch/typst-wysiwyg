@@ -24,7 +24,17 @@ To open a folder that is itself called "new", use ./new
 
 Flags:
 `, name)
-	flags.PrintDefaults()
+	// Like flags.PrintDefaults, but with the two dashes people type.
+	flags.VisitAll(func(f *flag.Flag) {
+		value, usage := flag.UnquoteUsage(f)
+		if value != "" {
+			value = " " + value
+		}
+		if f.DefValue != "" && f.DefValue != "0" && f.DefValue != "false" {
+			usage += " (default " + f.DefValue + ")"
+		}
+		fmt.Fprintf(w, "  %-28s %s\n", "--"+f.Name+value, usage)
+	})
 }
 
 // parseInterspersed accepts flags before, between, and after positional

@@ -82,7 +82,8 @@ function thin(versions) {
 function write(key, record) {
   for (;;) {
     var json = JSON.stringify(record);
-    if (json.length <= MAX_CHARS || record.items.length === 1) {
+    // The playground's projects share the space.
+    if (json.length <= (TypstVFS.inBrowser ? MAX_CHARS / 4 : MAX_CHARS) || record.items.length === 1) {
       try {
         localStorage.setItem(key, json);
         return true;

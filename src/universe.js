@@ -17,7 +17,7 @@ var TypstUniverseRegistry = {
     if (statusEl && !this.loaded) statusEl.textContent = 'Loading packages…';
 
     try {
-      var registryUrl = TypstVFS.localMode ? '/api/universe' : EditorConfig.cdn.universeIndexUrl;
+      var registryUrl = TypstVFS.localMode && !TypstVFS.inBrowser ? '/api/universe' : EditorConfig.cdn.universeIndexUrl;
       var resp = await fetch(registryUrl, { credentials: 'same-origin' });
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       var data = await resp.json();

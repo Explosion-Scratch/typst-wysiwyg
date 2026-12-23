@@ -1306,11 +1306,16 @@ TypstWYSIWYGEditor.prototype.reconcileWysiwygBlocks = function(blocks, fromInlin
   }
 };
 
+// A file such as a template, that has nothing to show but its code.
+export function isCodeOnly(nodes) {
+  var isCode = function(n) { return n.type === 'code-group' || n.type === 'directive' || n.type === 'comment-line'; };
+  return nodes.some(isCode) && nodes.every(function(n) { return isCode(n) || n.type === 'empty-line'; });
+}
+
 TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   var self = this;
   var sourceChanged = this.syncToVFS();
   if (sourceChanged) this.scheduleAutosave();
-  syncPlacedMode(this);
   this.scheduleSessionSave();
   this.applyPageDimensionsFromConfig();
   trimSvgIds();
@@ -1328,8 +1333,10 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   }
 
   var activeHeads = this.cursors.map(function(c) { return c.head; });
-  this._footnoteSeq = this._placed ? this._placed.footnotes : 0;
   var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads);
+  this._codeOnly = isCodeOnly(compiled.astNodes);
+  syncPlacedMode(this);
+  this._footnoteSeq = this._placed ? this._placed.footnotes : 0;
   this.lastCompile = compiled;
   this.ownerSeq = 0;
   this._slotCounters = {};
@@ -1921,10 +1928,11 @@ TypstWYSIWYGEditor.prototype.renderCodeEditorBox = function(startOffset, endOffs
   var out = '<div class="code-group-box' + errCls + '">';
   out += '<span class="code-group-icon" aria-hidden="true">' + escapeHtml(badgeIcon || '⟨/⟩') + '</span>' + errBadgeHtml;
   // Long unfocused code collapses to its first lines; clicking (or moving the
-  // caret into) the "more lines" row focuses the block and expands it.
+  // caret into) the "more lines" row focuses the block and expands it. In a
+  // file of nothing but code it is all shown.
   var COLLAPSE_AFTER = 10;
   var SHOW_LINES = 6;
-  var visibleCount = lines.length > COLLAPSE_AFTER ? SHOW_LINES : lines.length;
+  var visibleCount = lines.length > COLLAPSE_AFTER && !this._codeOnly ? SHOW_LINES : lines.length;
   var syntaxState = {};
   for (var i = 0; i < visibleCount; i++) {
     var lStr = lines[i];
@@ -1980,7 +1988,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       if (groupFocused) {
         html = this.renderCodeEditorBox(n.callStart, n.end, allComments ? '//' : '⟨/⟩', true, scope);
         cmConfig = { key: 'cg:' + n.callStart, start: n.callStart, end: n.end };
-      } else if (allComments && firstCommentLine) {
+      } else if (allComments && firstCommentLine && !this._codeOnly) {
         var previewSummary = firstCommentLine.length > 72 ? firstCommentLine.slice(0, 71) + '…' : firstCommentLine;
         html =
           '<div class="vline" data-line-start="' + n.callStart + '" data-line-end="' + n.end + '">' +
@@ -1999,6 +2007,8 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
         if (dFocused) {
           html = this.renderCodeEditorBox(dStart, n.end, '//', true, scope);
           cmConfig = { key: 'dir:' + dStart, start: dStart, end: n.end };
+        } else if (this._codeOnly) {
+          html = this.renderCodeEditorBox(dStart, n.end, '//', false, scope);
         } else {
           var dFirstLine = dRaw.split('\n')[0].trim();
           var dLabel = (dFirstLine.length > 72 ? dFirstLine.slice(0, 71) + '…' : dFirstLine) + ' …';

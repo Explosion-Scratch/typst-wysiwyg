@@ -3,6 +3,7 @@
 // the same control the user would have clicked, so behaviour never diverges.
 import { TypstVFS } from './vfs.js';
 import { icon } from './icons.js';
+import { fuzzyMatch } from './fuzzy.js';
 import { closeFileViewer, isActionAllowed, isFileViewerOpen, isViewerFile, openFileViewer } from './file-viewer.js';
 
 // The control's own icon, else the one on the submenu that holds it.
@@ -18,6 +19,7 @@ function collectFiles(editor) {
     var entry = TypstVFS.files[path];
     return {
       label: path,
+      nameStart: path.lastIndexOf('/') + 1,
       group: 'File',
       kbd: '',
       icon: icon(entry.kind === 'image' ? 'image' : /\.typ$/i.test(path) ? 'file' : 'fileCode'),
@@ -81,22 +83,44 @@ function collectCommands(editor) {
   return collectFiles(editor).concat(cmds);
 }
 
-function score(cmd, words) {
-  var label = cmd.label.toLowerCase();
-  var hay = label + ' ' + cmd.group.toLowerCase();
+// Every word must match the label or the group, in any order. Returns the total
+// score and the matched indexes of each, or null.
+function matchCommand(cmd, words) {
+  var result = { cmd: cmd, score: 0, label: [], group: [] };
   for (var i = 0; i < words.length; i++) {
-    if (hay.indexOf(words[i]) === -1) return -1;
+    var inLabel = fuzzyMatch(words[i], cmd.label, cmd.nameStart);
+    var inGroup = fuzzyMatch(words[i], cmd.group);
+    // The group only breaks in when it fits clearly better than the label.
+    var groupScore = inGroup ? inGroup.score / 2 : -1;
+    if (!inLabel && !inGroup) return null;
+    if (inLabel && inLabel.score >= groupScore) {
+      result.score += inLabel.score;
+      result.label.push(...inLabel.at);
+    } else {
+      result.score += groupScore;
+      result.group.push(...inGroup.at);
+    }
   }
-  var q = words.join(' ');
-  if (label.indexOf(q) === 0) return 0;
-  if (label.indexOf(q) !== -1) return 1;
-  return 2;
+  return result;
 }
 
 function escapeHtml(s) {
   return String(s).replace(/[&<>"]/g, function(c) {
     return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c];
   });
+}
+
+// Escapes `s`, with the characters at the matched indexes in <mark>.
+function highlight(s, at) {
+  var hits = new Set(at);
+  var html = '';
+  for (var i = 0, j; i < s.length; i = j) {
+    var hit = hits.has(i);
+    for (j = i + 1; j < s.length && hits.has(j) === hit; j++);
+    var part = escapeHtml(s.slice(i, j));
+    html += hit ? '<mark>' + part + '</mark>' : part;
+  }
+  return html;
 }
 
 export function initMenuSearch(editor) {
@@ -111,22 +135,21 @@ export function initMenuSearch(editor) {
   var activeIdx = 0;
 
   function render() {
-    var words = input.value.toLowerCase().split(/\s+/).filter(Boolean);
-    results = commands
-      .map(function(c) { return { c: c, s: words.length ? score(c, words) : 0 }; })
-      .filter(function(r) { return r.s >= 0; })
-      .sort(function(a, b) { return a.s - b.s; })
-      .map(function(r) { return r.c; });
+    var words = input.value.split(/\s+/).filter(Boolean);
+    results = commands.map(function(c) { return matchCommand(c, words); }).filter(Boolean);
+    // Equal matches: the shorter label is the closer one.
+    if (words.length) results.sort(function(a, b) { return b.score - a.score || a.cmd.label.length - b.cmd.label.length; });
     activeIdx = Math.min(activeIdx, Math.max(0, results.length - 1));
     if (results.length === 0) {
       list.innerHTML = '<div class="palette-empty">No matching files or commands</div>';
       return;
     }
-    list.innerHTML = results.map(function(c, i) {
+    list.innerHTML = results.map(function(r, i) {
+      var c = r.cmd;
       return '<div class="palette-item' + (i === activeIdx ? ' active' : '') + '" role="option" data-idx="' + i + '" aria-selected="' + (i === activeIdx) + '">' +
         (c.icon || icon('command')) +
-        '<span class="palette-label">' + escapeHtml(c.label) + '</span>' +
-        '<span class="palette-group">' + escapeHtml(c.group) + '</span>' +
+        '<span class="palette-label">' + highlight(c.label, r.label) + '</span>' +
+        '<span class="palette-group">' + highlight(c.group, r.group) + '</span>' +
         (c.kbd ? '<span class="menu-kbd">' + escapeHtml(c.kbd) + '</span>' : '') +
         '</div>';
     }).join('');
@@ -148,7 +171,7 @@ export function initMenuSearch(editor) {
   }
 
   function run(idx) {
-    var cmd = results[idx];
+    var cmd = results[idx]?.cmd;
     close();
     if (!cmd) return;
     cmd.run();

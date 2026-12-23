@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { TypstBidirectionalCursor } from '../src/cursor.js';
 import { TypstBidirectionalTranspiler } from '../src/transpiler.js';
 import { normalizeSnippetSvg, stripSvgFileUris } from '../src/wasm-svg-utils.js';
-import { TypstWYSIWYGEditor } from '../src/editor.js';
+import { TypstWYSIWYGEditor, isCodeOnly } from '../src/editor.js';
 import '../src/editor-sidebar.js';
 import { contentCallInsert } from '../src/completion.js';
 import { mergeSources } from '../src/source-diff.js';
@@ -472,4 +472,12 @@ test('letter outlines keep their place when drawings are simplified', () => {
   assert.equal(transformPath('M 0 0 L 1 0 L 1 1 Z M 3 3 L 4 3 Z ', [1, 0, 0, 1, 5, 5]), 'M5 5l1 0l0 1zm3 3l1 0z');
   assert.equal(transformPath('m 1 2', m), null);
   assert.equal(parseTransform('rotate(3)'), null);
+});
+
+test('a file of nothing but code is told apart from a document', () => {
+  const codeOnly = (src) => isCodeOnly(TypstBidirectionalTranspiler.compile(src, []).astNodes);
+  expect(codeOnly('#import "a.typ": b\n\n// Styles\n#let project(body) = {\n  set text(size: 10pt)\n\n  body\n}\n')).toBe(true);
+  expect(codeOnly('#let x = 1\n\nSome words.\n')).toBe(false);
+  expect(codeOnly('#set page(width: 10cm)\n#include "part.typ"\n')).toBe(false);
+  expect(codeOnly('')).toBe(false);
 });

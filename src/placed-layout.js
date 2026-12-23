@@ -29,7 +29,8 @@ export function syncPlacedMode(editor) {
   var W = TypstWasmBridge;
   var anchors = W.svgAnchorPoints;
   var placed = null;
-  if (editor.viewMode === 'wysiwyg' && anchors.length && W.pageSvgs.length && anchors[0].g) {
+  // Code alone prints nothing to place it by, and is shown in full.
+  if (editor.viewMode === 'wysiwyg' && !editor._codeOnly && anchors.length && W.pageSvgs.length && anchors[0].g) {
     var geo = pageGeometry(anchors[0].g);
     if (samePages(W.pageSvgs, geo)) {
       placed = {
@@ -45,7 +46,7 @@ export function syncPlacedMode(editor) {
   editor._placed = placed;
   editor.pageEl.classList.toggle('is-placed', Boolean(placed));
   // Its pages are not known yet: what is shown is about to move.
-  editor.pageEl.classList.toggle('is-unplaced', Boolean(!placed && W._layoutPending && TypstVFS.activeFile && projectRoot(editor.rawSource) !== TypstVFS.activeFile));
+  editor.pageEl.classList.toggle('is-unplaced', Boolean(!placed && !editor._codeOnly && W._layoutPending && TypstVFS.activeFile && projectRoot(editor.rawSource) !== TypstVFS.activeFile));
   editor.cursorEngine.regionAt = placed ? function(x, y) { return regionAt(placed, x, y); } : null;
   return placed;
 }

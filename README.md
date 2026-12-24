@@ -1,7 +1,7 @@
 ---
 
 <div align="center">
-  <img src="docs/images/editor.png" alt="The editor with a homework document open, editing an equation with a live preview" width="80%">
+  <img src="docs/images/editor.png" alt="The editor with page thumbnails and a homework document open, editing an equation with a live preview" width="80%">
   <h1>Typst WYSIWYG Editor</h1>
 </div>
 

@@ -1,0 +1,39 @@
+# Push a tag such as v0.1.0 to publish the macOS binary and the playground.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+      - run: VERSION="${GITHUB_REF_NAME#v}" bash scripts/build-macos-universal.sh
+      - run: bun run build:playground
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cat > notes.md <<'NOTES'
+          - `tpst`: the editor as a single macOS binary (Apple Silicon and Intel)
+          - `typst-playground.html`: the whole editor in one HTML file; open it in a browser
+
+          The binary is not signed, so after downloading it run:
+
+          ```sh
+          chmod +x tpst
+          xattr -d com.apple.quarantine tpst
+          ```
+          NOTES
+          gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file notes.md \
+            bin/tpst dist-playground/typst-playground.html

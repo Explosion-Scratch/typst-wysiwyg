@@ -6,7 +6,7 @@ cd "$ROOT"
 
 VERSION="${VERSION:-$(bun -p "require('./package.json').version")}"
 OUT_DIR="$ROOT/build/universal"
-BINARY="$ROOT/bin/typst-wysiwyg"
+BINARY="$ROOT/bin/tpst"
 
 bun install
 bun test
@@ -19,13 +19,13 @@ for arch in arm64 amd64; do
     -tags embed \
     -trimpath \
     -ldflags "-s -w -X main.version=$VERSION" \
-    -o "$OUT_DIR/typst-wysiwyg-$arch" . &
+    -o "$OUT_DIR/tpst-$arch" . &
 done
 wait
 
 lipo -create \
-  "$OUT_DIR/typst-wysiwyg-arm64" \
-  "$OUT_DIR/typst-wysiwyg-amd64" \
+  "$OUT_DIR/tpst-arm64" \
+  "$OUT_DIR/tpst-amd64" \
   -output "$BINARY"
 
 chmod 755 "$BINARY"

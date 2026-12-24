@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-BINARY="$ROOT/bin/typst-wysiwyg"
+BINARY="$ROOT/bin/tpst"
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/typst-wysiwyg-test.XXXXXX")"
 PID=""
 CURL_PID=""
@@ -19,11 +19,11 @@ trap cleanup EXIT
 mkdir -p "$TMP/project/chapters" "$TMP/cache"
 printf '= Integration\n' > "$TMP/project/main.typ"
 printf '= Chapter\n' > "$TMP/project/chapters/part.typ"
-cp "$BINARY" "$TMP/typst-wysiwyg"
+cp "$BINARY" "$TMP/tpst"
 
 (
   cd "$TMP"
-  ./typst-wysiwyg --no-open --package-cache-dir "$TMP/cache" "$TMP/project" >"$TMP/server.log" 2>&1
+  ./tpst --no-open --package-cache-dir "$TMP/cache" "$TMP/project" >"$TMP/server.log" 2>&1
 ) &
 PID=$!
 

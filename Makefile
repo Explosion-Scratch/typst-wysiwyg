@@ -1,4 +1,4 @@
-BINARY := bin/typst-wysiwyg
+BINARY := bin/tpst
 PREFIX ?= $(HOME)/.local
 VERSION ?= $(shell bun -p "require('./package.json').version")
 
@@ -22,7 +22,7 @@ test-integration: build
 
 install: build-macos-universal
 	mkdir -p $(PREFIX)/bin
-	install -m 755 $(BINARY) $(PREFIX)/bin/typst-wysiwyg
+	install -m 755 $(BINARY) $(PREFIX)/bin/tpst
 
 clean:
 	rm -rf bin build

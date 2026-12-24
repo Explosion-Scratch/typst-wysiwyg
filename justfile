@@ -7,7 +7,7 @@
 set shell := ["bash", "-euo", "pipefail", "-c"]
 
 prefix  := env('PREFIX', home_directory() + '/.local')
-binary  := 'bin/typst-wysiwyg'
+binary  := 'bin/tpst'
 # Stamped with the commit and build time, so an old build is easy to spot.
 version := `bun -p "require('./package.json').version"` + "+" + `git rev-parse --short HEAD 2>/dev/null || echo nogit` + "." + `date +%Y%m%d-%H%M%S`
 
@@ -44,13 +44,13 @@ build-cli: build-web
         GOOS=darwin GOARCH=$arch CGO_ENABLED=0 go build \
             -tags embed -trimpath \
             -ldflags "-s -w -X main.version={{version}}" \
-            -o build/universal/typst-wysiwyg-$arch . &
+            -o build/universal/tpst-$arch . &
         pids+=($!)
     done
     for pid in "${pids[@]}"; do wait "$pid"; done
     lipo -create \
-        build/universal/typst-wysiwyg-arm64 \
-        build/universal/typst-wysiwyg-amd64 \
+        build/universal/tpst-arm64 \
+        build/universal/tpst-amd64 \
         -output {{binary}}
     chmod 755 {{binary}}
     lipo {{binary}} -verify_arch arm64 x86_64

@@ -24,14 +24,14 @@ func TestSpellHandler(t *testing.T) {
 		t.Fatalf("too many words: got %d", rec.Code)
 	}
 
-	rec := post(`{"words":["hello","recieve"],"guess":"recieve"}`)
+	rec := post(`{"words":["hello","recieve"],"guess":"recieve","suggest":["teh"]}`)
 	if runtime.GOOS != "darwin" {
 		if rec.Code != http.StatusNotImplemented {
 			t.Fatalf("got %d", rec.Code)
 		}
 		return
 	}
-	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `"misspelled":["recieve"]`) || !strings.Contains(body, `"receive"`) {
+	if body := rec.Body.String(); rec.Code != http.StatusOK || !strings.Contains(body, `"misspelled":["recieve"]`) || !strings.Contains(body, `"receive"`) || !strings.Contains(body, `"suggestions":{"teh":["`) {
 		t.Fatalf("got %d %s", rec.Code, body)
 	}
 }

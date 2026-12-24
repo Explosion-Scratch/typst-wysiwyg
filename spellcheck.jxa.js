@@ -1,9 +1,10 @@
 // Asks the macOS spell checker (NSSpellChecker), so the user's languages and
 // learned words apply. Run by spell.go and the Vite dev server as
 //   osascript -l JavaScript spellcheck.jxa.js
-// with a JSON request on stdin: { words, guess, learn }
+// with a JSON request on stdin: { words, guess, suggest, learn }
 //   words: which of these are misspelled?   -> { misspelled: [...] }
 //   guess: corrections for one word         -> { guesses: [...] }
+//   suggest: the same for several words  -> { suggestions: { word: [...] } }
 //   learn: add one word to the dictionary   -> {}
 ObjC.import('AppKit');
 
@@ -67,6 +68,10 @@ function run() {
   }
   if (request.guess) {
     reply.guesses = suggestions(checker, request.guess);
+  }
+  if (request.suggest) {
+    reply.suggestions = {};
+    request.suggest.forEach(function(word) { reply.suggestions[word] = suggestions(checker, word); });
   }
   if (request.learn) checker.learnWord($(request.learn));
   return JSON.stringify(reply);

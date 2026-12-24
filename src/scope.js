@@ -20,6 +20,7 @@ var TypstScopeEvaluator = {
     return {
       vars: vars,
       fns: {},
+      brokenSets: [], // functions whose `#set` rule cannot be read for now
       setRules: {
         par: {},
         text: {},

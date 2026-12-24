@@ -516,3 +516,27 @@ test('a drag onto a drawn equation selects all of it', () => {
   assert.deepEqual(snap(2, 10), [2, 10]);
   assert.deepEqual(snap(32, 35), [32, 35]);
 });
+
+test('web addresses in text are links, not comments', () => {
+  const inlines = (src) => TypstBidirectionalTranspiler.compile(src, []).astNodes[0].inlines;
+  const shown = (src) => inlines(src).map((t) => [t.type, src.slice(t.start, t.end), Boolean(t.url)]);
+  assert.deepEqual(shown('See https://a.b/c_d(e), then *go*'), [
+    ['text', 'See ', false], ['text', 'https://a.b/c_d(e)', true], ['text', ', then ', false], ['styled-span', '*go*', false],
+  ]);
+  assert.equal(inlines('Text // comment')[1].type, 'inline-comment');
+  const link = inlines('A #link("https://a.b")[see https://c.d] end');
+  assert.deepEqual(link.map((t) => t.type), ['text', 'inline-func', 'text']);
+  assert.equal(link[1].children[1].text, 'https://c.d');
+});
+
+test('an equation on its own line is only a block with space inside both dollar signs', () => {
+  const types = (src) => TypstBidirectionalTranspiler.compile(src, []).astNodes.map((n) => n.type);
+  assert.deepEqual(types('so:\n$ a = b $\nThis'), ['paragraph', 'block-math', 'paragraph']);
+  assert.deepEqual(types('so:\n$\n  a = b\n$\nThis'), ['paragraph', 'block-math', 'paragraph']);
+  for (const math of ['$ a = b$', '$a = b $', '$a = b$', '$a\n = b$', '$n$ is even']) {
+    assert.deepEqual(types('so:\n' + math + '\nThis'), ['paragraph'], math);
+    assert.deepEqual(types(math + '\nThis'), ['paragraph'], math);
+  }
+  const inlines = TypstBidirectionalTranspiler.compile('so:\n$a\n = b$\nThis', []).astNodes[0].inlines;
+  assert.deepEqual(inlines.map((t) => t.type), ['text', 'soft-nl', 'math', 'soft-nl', 'text']);
+});

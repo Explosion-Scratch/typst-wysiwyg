@@ -188,6 +188,37 @@ function parsePastedLinkUrl(text) {
   return url;
 }
 
+// Where the web address that starts at `start` ends, by the rules Typst has for
+// addresses in plain text, or -1 when none starts there.
+function bareUrlEnd(src, start, limit) {
+  var prefix = /^https?:\/\//.exec(src.slice(start, start + 8));
+  if (!prefix) return -1;
+  var first = start + prefix[0].length;
+  var open = [];
+  var i = first;
+  for (; i < limit; i++) {
+    var ch = src[i];
+    if (ch === '[' || ch === '(') open.push(ch);
+    else if (ch === ']' || ch === ')') {
+      if (open.pop() !== (ch === ']' ? '[' : '(')) break;
+    } else if (!/[0-9A-Za-z!#$%&*+,\-.\/:;=?@_~']/.test(ch)) break;
+  }
+  while (i > first && /[!,.:;?']/.test(src[i - 1])) i--;
+  return first > limit ? -1 : i;
+}
+
+// Whether the `//` at `at` belongs to a web address and starts no comment.
+function isUrlSlashes(src, at) {
+  return /https?:$/.test(src.slice(Math.max(0, at - 6), at));
+}
+
+// What was typed as a link's destination, as Typst needs it.
+function normalizeLinkUrl(text) {
+  var url = String(text || '').trim();
+  if (!url || /^(?:[a-z][a-z0-9+.-]*:\/\/|mailto:|tel:)/i.test(url)) return url;
+  return (/^[^\s@\/:]+@[^\s@\/:]+\.[^\s@\/:]+$/.test(url) ? 'mailto:' : 'https://') + url;
+}
+
 function createTypstLink(url, content) {
   return '#link(' + JSON.stringify(url) + ')[' + content + ']';
 }
@@ -203,4 +234,4 @@ function showToast(msg) {
   }, EditorConfig.overlays.toastDurationMs);
 }
 
-export { EditorConfig, EditorDefaults, escapeHtml, parsePastedLinkUrl, createTypstLink, showToast };
+export { EditorConfig, EditorDefaults, escapeHtml, parsePastedLinkUrl, bareUrlEnd, isUrlSlashes, normalizeLinkUrl, createTypstLink, showToast };

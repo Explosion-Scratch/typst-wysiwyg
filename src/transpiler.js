@@ -1,5 +1,6 @@
-import { EditorConfig } from './config.js';
+import { EditorConfig, bareUrlEnd, isUrlSlashes } from './config.js';
 import { TypstScopeEvaluator } from './scope.js';
+import { isUnclosed, runsOn, statementEnd } from './typst-mode.js';
 
 /*************************************************************************
  * 7. BALANCED AST SCANNER & BIDIRECTIONAL TRANSPILER
@@ -7,6 +8,21 @@ import { TypstScopeEvaluator } from './scope.js';
 // Blocks that draw something but are edited as code.
 var RENDERED_CODE_TYPES = new Set(['typst-wasm-block', 'table-block', 'codeblock', 'block-math']);
 var CODE_NODE_TYPES = new Set(['directive', 'comment-line', 'code-group'].concat(Array.from(RENDERED_CODE_TYPES)));
+
+// The function whose `#set` rule lacks a quote, a bracket or a comma, as it can
+// while it is typed; null for one that is fine.
+function brokenSetRule(code, match) {
+  if (!match) {
+    var open = /^#set\s+([a-zA-Z_][\w-]*)\s*\(/.exec(code);
+    return open && isUnclosed(code) ? open[1] : null;
+  }
+  var args = match[2].replace(/"(?:\\.|[^"\\])*"/g, '0').replace(/\/\/[^\n]*|\/\*[\s\S]*?\*\//g, ' ');
+  for (var before = null; before !== args;) {
+    before = args;
+    args = args.replace(/\[[^\[\]]*\]/g, '0');
+  }
+  return /"|[\w%)]\s+[a-z][\w-]*\s*:/.test(args) ? match[1] : null;
+}
 
 var TypstBidirectionalTranspiler = {
   findBalancedClose: function(src, openIdx, openChar, closeChar, maxEnd) {
@@ -20,6 +36,7 @@ var TypstBidirectionalTranspiler = {
         if (ch === '"') inQuote = false;
       } else {
         if (ch === '/' && src[i + 1] === '/') {
+          if (isUrlSlashes(src, i)) { i++; continue; }
           var nl = src.indexOf('\n', i + 2);
           if (nl === -1 || nl >= limit) break;
           i = nl;
@@ -48,6 +65,13 @@ var TypstBidirectionalTranspiler = {
       }
     }
     return -1;
+  },
+
+  // Whether the equation between two dollar signs is a display one: only with
+  // space inside both of them. Any other is part of the text around it, also
+  // when it has a line to itself.
+  isDisplayMath: function(src, open, close) {
+    return /\s/.test(src[open + 1]) && /\s/.test(src[close - 1]);
   },
 
   // Finds the closing '$' for a Typst math span starting after the opening '$'.
@@ -266,6 +290,7 @@ var TypstBidirectionalTranspiler = {
     if (cur < limit && src[cur] === '(') {
       argsStart = cur;
       var closeParen = this.findBalancedClose(src, cur, '(', ')', limit);
+      if (allowMultilineHeal && closeParen !== -1 && runsOn(src, pos, closeParen + 1)) closeParen = -1;
       if (closeParen === -1) {
         var lineEnd = src.indexOf('\n', cur);
         if (lineEnd === -1 || lineEnd > limit) lineEnd = limit;
@@ -828,7 +853,7 @@ var TypstBidirectionalTranspiler = {
       // 3. Standalone Display Math Block ($ ... $ on its own line or multi-line $ ... $)
       if (trimmedLine.startsWith('$')) {
         var closeDollarIdx = this.findMathClose(src, contentPos + 1, rangeEnd);
-        if (closeDollarIdx !== -1 && closeDollarIdx < rangeEnd) {
+        if (closeDollarIdx !== -1 && closeDollarIdx < rangeEnd && this.isDisplayMath(src, contentPos, closeDollarIdx)) {
           var afterCloseNl = src.indexOf('\n', closeDollarIdx + 1);
           var closeLineEnd = (afterCloseNl === -1 || afterCloseNl > rangeEnd) ? rangeEnd : afterCloseNl;
           var trailingAfterClose = src.slice(closeDollarIdx + 1, closeLineEnd).trim();
@@ -876,7 +901,7 @@ var TypstBidirectionalTranspiler = {
           continue;
         }
         if (/^#(?:let|show|set|import|include)(?=\s|\()/.test(trimmedLine)) {
-          var stmtEnd = this.scanCodeStatementEnd(src, contentPos, rangeEnd);
+          var stmtEnd = statementEnd(src, contentPos, this.scanCodeStatementEnd(src, contentPos, rangeEnd), rangeEnd);
           var stmtRaw = src.slice(pos, stmtEnd);
           var stmtTrim = src.slice(contentPos, stmtEnd);
 
@@ -884,6 +909,8 @@ var TypstBidirectionalTranspiler = {
           var letFnMatch = stmtTrim.match(/^#let\s+([a-zA-Z_][a-zA-Z0-9_-]*)\(([^)]*)\)\s*=\s*([\s\S]+)$/);
           var evalVal = null;
           var varName = null;
+          var brokenSet = brokenSetRule(stmtTrim, setMatch);
+          if (brokenSet) scope.brokenSets.push(brokenSet);
           if (setMatch) {
             var setTarget = setMatch[1];
             var setOpenParen = stmtTrim.indexOf('(');
@@ -1212,6 +1239,8 @@ var TypstBidirectionalTranspiler = {
             var nextNl2 = src.indexOf('\n', nextLineStart);
             var nextLineEnd2 = (nextNl2 === -1 || nextNl2 > rangeEnd) ? rangeEnd : nextNl2;
             var nextTrim = src.slice(nextLineStart, nextLineEnd2).trim();
+            var nextMath = nextTrim.startsWith('$') ? src.indexOf('$', nextLineStart) : -1;
+            var nextMathEnd = nextMath === -1 ? -1 : this.findMathClose(src, nextMath + 1, rangeEnd);
             var isSpecialNext = (
               nextTrim === '' ||
               nextTrim.startsWith('//') ||
@@ -1221,7 +1250,7 @@ var TypstBidirectionalTranspiler = {
               nextTrim.startsWith('+ ') ||
               nextTrim.startsWith('```') ||
               nextTrim.startsWith('#') ||
-              nextTrim.startsWith('$')
+              (nextMath !== -1 && (nextMathEnd === -1 || this.isDisplayMath(src, nextMath, nextMathEnd)))
             );
             if (!isSpecialNext) {
               var isExplicitHardBreak = /(?:^|\s)\\$/.test(curLineStr.trimEnd());
@@ -1269,10 +1298,19 @@ var TypstBidirectionalTranspiler = {
   // following lines must be parsed as one unit, or the call renders empty and
   // its closing `]` shows up as stray text. Returns the end of the last line
   // covered by any inline call that starts on this line (never across a
-  // blank line).
+  // blank line). The same goes for an equation the line starts with.
   extendLineOverInlineCalls: function(src, lineStart, lineEnd, rangeEnd) {
     var i = lineStart;
     var end = lineEnd;
+    var math = lineStart + src.slice(lineStart, lineEnd).search(/\S/);
+    if (src[math] === '$') {
+      var mathEnd = this.findMathClose(src, math + 1, rangeEnd);
+      if (mathEnd >= end) {
+        var mathNl = src.indexOf('\n', mathEnd);
+        end = (mathNl === -1 || mathNl > rangeEnd) ? rangeEnd : mathNl;
+      }
+      if (mathEnd !== -1) i = mathEnd + 1;
+    }
     while (i < end) {
       var hash = src.indexOf('#', i);
       if (hash === -1 || hash >= end) break;
@@ -1387,6 +1425,18 @@ var TypstBidirectionalTranspiler = {
         }
       }
 
+      // A web address in plain text is a link in Typst.
+      if (ch === 'h') {
+        var urlEnd = bareUrlEnd(src, i, end);
+        if (urlEnd !== -1) {
+          flushPlain(i);
+          tokens.push({ type: 'text', url: true, start: i, end: urlEnd, text: src.slice(i, urlEnd) });
+          i = urlEnd;
+          plainStart = i;
+          continue;
+        }
+      }
+
       if (ch === '/' && src[i + 1] === '*') {
         var commentClose = src.indexOf('*/', i + 2);
         if (commentClose !== -1 && commentClose + 2 <= end) {
@@ -1484,7 +1534,7 @@ var TypstBidirectionalTranspiler = {
 
           var innerInlines = fnCall.hasBody
             ? this.parseInlines(src, fnCall.bodyStart, fnCall.bodyEnd, scope, heals, activeCursorOffsets)
-            : (posQuoted ? [{ type: 'text', start: posQuoted.textStart, end: posQuoted.textEnd, text: posQuoted.text }] : []);
+            : (posQuoted ? [{ type: 'text', start: posQuoted.textStart, end: posQuoted.textEnd, text: posQuoted.text, url: fnCall.fnName === 'link' && parsedArgs._quotedStrings.length === 1 }] : []);
 
           tokens.push({
             type: 'inline-func',

@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { classifyTypstOffset, completesMk } from '../src/typst-mode.js';
+import { classifyTypstOffset, closeStatements, closesFence, completesMk, fencePairAt, opensFence } from '../src/typst-mode.js';
 import { TypstBidirectionalTranspiler } from '../src/transpiler.js';
-import { extractPreambleLines } from '../src/preamble.js';
+import { extractPreambleLines, topLevelStatements } from '../src/preamble.js';
 
 const modeAt = (marked) => {
   const i = marked.indexOf('|');
@@ -127,4 +127,56 @@ test('"mk" starts an equation as a word of its own in prose', () => {
   const completes = (marked) => completesMk(marked.replace('|', ''), marked.indexOf('|'));
   for (const text of ['m|', 'let m|', '- m|', '(m|)', '#rect[m|]', 'line\nm| more']) assert.ok(completes(text), text);
   for (const text of ['hm|', 'm|e', '$m|$', '#m|', '#rect(m|)', '`m|`', '// m|', '@m|', 'a_m|']) assert.ok(!completes(text), text);
+});
+
+test('a third backtick opens a fence, except in raw text, comments and escapes', () => {
+  const at = (fn, marked) => fn(marked.replace('|', ''), marked.indexOf('|'));
+  for (const s of ['``|', 'text\n\n``|\n\nmore', '  ``|', '#let a = ``|']) assert.equal(at(opensFence, s), true, s);
+  for (const s of ['`|', '```|', '\\``|', '``|word', '```\ncode\n``|\n```', '// ``|']) assert.equal(at(opensFence, s), false, s);
+});
+
+test('the caret between two fences is found, with the language and indentation', () => {
+  const at = (marked) => fencePairAt(marked.replace('|', ''), marked.indexOf('|'));
+  assert.deepEqual(at('```|```'), { ticks: 3, lang: '', indent: '' });
+  assert.deepEqual(at('text\n  ```py|```\nmore'), { ticks: 3, lang: 'py', indent: '  ' });
+  for (const s of ['```py|\n```', '```print(1) |```', '```\na\n```|', '``|``']) assert.equal(at(s), null, s);
+});
+
+test('typing the closing fence steps over the one that is there', () => {
+  const at = (marked) => closesFence(marked.replace('|', ''), marked.indexOf('|'));
+  for (const s of ['```|```', '````|``', '`````|`', '```py x|```', '```py x``|`']) assert.equal(at(s), true, s);
+  for (const s of ['``````|', '``|', '```\nx\n|```', '```\nx\n```|']) assert.equal(at(s), false, s);
+});
+
+test('a missing quote or bracket in a statement leaves the rest of the document alone', () => {
+  const rest = '\n#set par(justify: true)\n\n= Title\nSome "quoted" prose (here).\n';
+  for (const broken of ['#set text(font: "Arial, size: 11pt)', '#set text(font: Arial", size: 11pt)', '#set text(font: "Arial"', '#set text(\n  font: "Arial,\n  size: 11pt,\n)']) {
+    const src = broken + rest;
+    assert.deepEqual(topLevelStatements(src).map((s) => s.text), [broken, '#set par(justify: true)'], broken);
+    const { astNodes, scope } = TypstBidirectionalTranspiler.compile(src, []);
+    assert.ok(astNodes.some((n) => n.type === 'heading'), broken);
+    assert.ok(astNodes.some((n) => n.type === 'paragraph'), broken);
+    assert.deepEqual(scope.brokenSets, ['text'], broken);
+  }
+});
+
+test('statements that rightly span lines are kept whole', () => {
+  for (const code of ['#let note(body) = [\n#set text(red)\n\n= Title\nDon\'t stop #body\n]', '#let f(x) = {\n  let y = "a"\n\n  y\n}', '#set page(\n  margin: 1cm,\n\n  header: [Name: x],\n)']) {
+    assert.deepEqual(topLevelStatements(code + '\n\nText').map((s) => s.text), [code]);
+    assert.deepEqual(TypstBidirectionalTranspiler.compile(code + '\n\nText', []).scope.brokenSets, []);
+  }
+});
+
+test('a missing comma marks the set rule as broken', () => {
+  const broken = (src) => TypstBidirectionalTranspiler.compile(src, []).scope.brokenSets;
+  assert.deepEqual(broken('#set text(font: "Arial" size: 11pt)\n\nText'), ['text']);
+  assert.deepEqual(broken('#set text(font: "Arial", size: 11pt)\n\nText'), []);
+});
+
+test('code is closed for colouring, and offsets lead back', () => {
+  const src = '#set text(font: "Arial)\nText';
+  const closed = closeStatements(src, topLevelStatements(src));
+  assert.equal(closed.source, '#set text(font: "Arial")\nText');
+  assert.equal(closed.toSource(closed.source.indexOf('Text')), src.indexOf('Text'));
+  assert.equal(closed.toSource(5), 5);
 });

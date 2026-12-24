@@ -43,7 +43,9 @@ import { parsePastedLinkUrl, createTypstLink } from './config.js';
 import { TypstSyntaxHighlighter, semanticRanges, renderTypstMarkdownHtml } from './highlight.js';
 import { TypstVFS } from './vfs.js';
 import { openColorPicker } from './color-picker.js';
-import { completesMk } from './typst-mode.js';
+import { closeStatements, closesFence, completesMk, fencePairAt, opensFence } from './typst-mode.js';
+import { rawHighlighting } from './raw-highlight.js';
+import { topLevelStatements } from './preamble.js';
 import { fileUriFor, offsetToPosition, positionToOffset } from './tinymist/client.js';
 import { TypstWasmBridge } from './wasm-bridge.js';
 import { referenceAt, referenceCardHtml } from './references.js';
@@ -802,7 +804,9 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
           try {
             // Typst's own parser, from the bundled compiler. Tinymist keeps
             // answering with tokens of an older revision after an edit.
-            const tokens = await TypstWasmBridge.getSemanticTokens(fullText);
+            // A missing quote would turn everything after it into a string.
+            const closed = closeStatements(fullText, topLevelStatements(fullText));
+            const tokens = await TypstWasmBridge.getSemanticTokens(closed.source);
             if (this._destroyed || seq !== this._seq) return;
 
             const currentFull = isFullSource ? view.state.doc.toString() : (getRawSource ? getRawSource() : '');
@@ -811,9 +815,9 @@ function createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource 
 
             const docLen = view.state.doc.length;
             const marks = [];
-            semanticRanges(fullText, tokens).forEach((t) => {
-              const from = t.from - blockStart;
-              const to = t.to - blockStart;
+            semanticRanges(closed.source, tokens).forEach((t) => {
+              const from = closed.toSource(t.from) - blockStart;
+              const to = closed.toSource(t.to) - blockStart;
               if (from < 0 || to > docLen || to <= from) return;
               marks.push(Decoration.mark({ class: t.cls }).range(from, to));
             });
@@ -954,7 +958,53 @@ export function createTypstCodeEditor(opts) {
     return true;
   });
 
+  // Three backticks bring the closing three along; typing those steps over them.
+  const sourceAt = (s, pos) => (isFullSource ? [s.doc.toString(), pos] : [getRawSource(), getBlockStart() + pos]);
+  const fenceInput = EditorView.inputHandler.of((cmView, from, to, text) => {
+    const s = cmView.state;
+    if (text !== '`' || from !== to || s.selection.ranges.length !== 1) return false;
+    const at = sourceAt(s, from);
+    const steps = closesFence(...at);
+    if (!steps && !opensFence(...at)) return false;
+    cmView.dispatch({
+      changes: steps ? undefined : { from, insert: '````' },
+      selection: { anchor: from + 1 },
+      userEvent: 'input',
+    });
+    return true;
+  });
+  const fenceAtCaret = (s) => {
+    const sel = s.selection.main;
+    return !s.readOnly && s.selection.ranges.length === 1 && sel.empty ? fencePairAt(...sourceAt(s, sel.head)) : null;
+  };
+
   const extraKeymaps = [
+    {
+      key: 'Enter',
+      run: (cmView) => {
+        const fence = fenceAtCaret(cmView.state);
+        if (!fence) return false;
+        const { head } = cmView.state.selection.main;
+        const line = '\n' + fence.indent;
+        cmView.dispatch({
+          changes: { from: head, insert: line + line },
+          selection: { anchor: head + line.length },
+          scrollIntoView: true,
+          userEvent: 'input',
+        });
+        return true;
+      },
+    },
+    {
+      key: 'Backspace',
+      run: (cmView) => {
+        const fence = fenceAtCaret(cmView.state);
+        if (!fence || fence.lang || fence.ticks !== 3) return false;
+        const { head } = cmView.state.selection.main;
+        cmView.dispatch({ changes: { from: head - 1, to: head + 3 }, userEvent: 'delete.backward' });
+        return true;
+      },
+    },
     {
       key: 'Backspace',
       run: (cmView) => {
@@ -1059,6 +1109,7 @@ export function createTypstCodeEditor(opts) {
     highlightSelectionMatches(),
     colorSwatchPlugin,
     mkInput,
+    fenceInput,
     EditorView.domEventHandlers({
       paste(event) {
         if (!isFullSource) return false;
@@ -1095,6 +1146,7 @@ export function createTypstCodeEditor(opts) {
       return { top, bottom };
     })] : []),
     ...(isFullSource ? [] : [tooltips({ parent: document.body, position: 'fixed' })]),
+    rawHighlighting(typstStreamLanguage),
     createSemanticTokensPlugin({ isFullSource, getBlockStart, getRawSource }),
     createReferenceHover({ isFullSource, getBlockStart, getRawSource }),
     keymap.of([

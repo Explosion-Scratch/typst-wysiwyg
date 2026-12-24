@@ -3319,6 +3319,10 @@ button.ctx-item:focus-visible {
     margin-top: 18px;
 }
 
+.modal-actions .side-btn[hidden] {
+    display: none;
+}
+
 .modal-actions .side-btn {
     height: 30px;
     padding: 0 14px;
@@ -3773,10 +3777,17 @@ body.file-viewer-open .fab-outline {
     vertical-align: text-bottom;
 }
 
-/* Match Typst's default link appearance: inherited text styling. */
-.typst-link {
-    color: inherit;
-    text-decoration: inherit;
+/* Marks links while editing; the compiled document has no line under them. */
+.typst-link,
+.typst-url {
+    text-decoration: underline dotted;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.18em;
+}
+
+/* The link around it is underlined already. */
+.typst-link .typst-url {
+    text-decoration: none;
 }
 
 .t-bold {
@@ -5456,6 +5467,9 @@ button.typ-include-result:focus-visible {
 .cm-line :is(.cm-sem-raw, .cm-sem-markup-raw) {
     color: light-dark(#a31515, #ce9178);
 }
+.cm-line .cm-raw-code {
+    color: light-dark(#191919, #e6e6e6);
+}
 .cm-lsp-info-md {
     max-width: 340px;
     font-size: 11.5px;
@@ -6384,7 +6398,7 @@ body.ruler-dragging-y * {
     border-radius: 0 0 var(--radius-panel) var(--radius-panel);
     overflow: hidden auto;
     overscroll-behavior: contain;
-    scroll-snap-type: y proximity;
+    scroll-snap-type: y mandatory;
     /* Centres snapped rows on the marker. */
     scroll-padding-bottom: calc(100% - 2 * var(--marker-y));
 }
@@ -6506,6 +6520,8 @@ body.ruler-dragging-y * {
 }
 
 .history-meta:empty { display: none; }
+/* Keeps the room of the word count that is filled in later. */
+.history-stats:empty::before { content: "\200b"; }
 .history-meta:empty + .history-stats { grid-column: 1 / -1; }
 
 .is-child .history-meta:empty + .history-stats {

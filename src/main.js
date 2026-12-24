@@ -1064,6 +1064,20 @@ document.getElementById('btnConfirmPageSize').addEventListener('click', function
   });
 });
 
+// Link Modal
+document.getElementById('btnCancelLink').addEventListener('click', function() { editor.closeLinkPrompt(); });
+document.getElementById('btnRemoveLink').addEventListener('click', function() { editor.confirmLink(true); });
+document.getElementById('btnConfirmLink').addEventListener('click', function() { editor.confirmLink(); });
+document.getElementById('linkUrlInput').addEventListener('keydown', function(e) {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    editor.confirmLink();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    editor.closeLinkPrompt();
+  }
+});
+
 // Clicking the dimmed backdrop dismisses a dialog.
 document.querySelectorAll('.modal-backdrop').forEach(function(backdrop) {
   backdrop.addEventListener('mousedown', function(e) {

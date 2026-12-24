@@ -272,7 +272,7 @@
                             <button class="tb-btn tb-color tb-color-hl" data-action="highlight-color" data-tooltip="Highlight color" aria-label="Highlight color"><i data-icon="highlight"></i><span class="tb-color-bar"></span></button>
                         </div>
                         <div class="tb-group" data-priority="2">
-                            <button class="tb-btn" data-action="link" data-tooltip="Insert link" data-kbd="⇧⌘K" aria-label="Insert link"><i data-icon="link"></i></button>
+                            <button class="tb-btn" data-action="link" data-tooltip="Insert or edit link" data-kbd="⇧⌘K" aria-label="Insert link"><i data-icon="link"></i></button>
                             <button class="tb-btn" data-action="upload-image" data-tooltip="Insert image" aria-label="Insert image"><i data-icon="image"></i></button>
                             <div class="menu-wrap" id="toolbarTableWrap">
                                 <button class="tb-btn" id="btnToolbarTable" data-tooltip="Insert table" aria-label="Insert table"><i data-icon="table"></i></button>
@@ -518,6 +518,21 @@
                 <div class="modal-actions">
                     <button class="side-btn" id="btnCancelPageSize">Cancel</button>
                     <button class="side-btn modal-primary-btn" id="btnConfirmPageSize">Apply</button>
+                </div>
+            </div>
+        </div>
+
+        <!-- Link Modal -->
+        <div class="modal-backdrop" id="linkModal">
+            <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="linkModalTitle">
+                <div class="modal-title" id="linkModalTitle">Add link</div>
+                <label class="modal-label" for="linkUrlInput">Link to</label>
+                <input type="text" class="modal-input" id="linkUrlInput" placeholder="https://example.com" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" />
+                <div class="modal-hint">A web or email address, or a label such as &lt;intro&gt;.</div>
+                <div class="modal-actions">
+                    <button class="side-btn" id="btnRemoveLink" hidden>Remove link</button>
+                    <button class="side-btn" id="btnCancelLink">Cancel</button>
+                    <button class="side-btn modal-primary-btn" id="btnConfirmLink">Add link</button>
                 </div>
             </div>
         </div>

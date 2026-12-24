@@ -9,7 +9,7 @@ import { TypstWasmBridge } from './wasm-bridge.js';
 // lines with justif (TeX's algorithm, as Typst does), and page breaks go
 // between the resulting lines.
 
-var EDITING = '.src-expanded, .math-wrapper, .cm-editor, .typ-inline-quote, .typ-inline-footnote';
+export var EDITING = '.src-expanded, .math-wrapper, .cm-editor, .typ-inline-quote, .typ-inline-footnote';
 // What is opened for editing within a line that is still set like the others.
 var OPENED = '.typ-cite-src, .math-wrapper';
 var ATOMIC = '.code-chip, .typ-label-chip, .typ-inline-rect, .var-substituted, .typ-ref-rendered, .typ-cite-word';
@@ -64,7 +64,7 @@ function readLine(line) {
     var s = getComputedStyle(el);
     var font = [s.fontStyle, s.fontVariantCaps === 'small-caps' ? 'small-caps' : 'normal', s.fontWeight, s.fontSize, s.fontFamily].join(' ');
     var letterSpacing = s.letterSpacing === 'normal' ? '0px' : s.letterSpacing;
-    var noHyphens = Boolean(el.closest('.t-code, .src-expanded'));
+    var noHyphens = Boolean(el.closest('.t-code, .typst-url, .src-expanded'));
     var key = font + '|' + letterSpacing + '|' + noHyphens;
     if (!runIndex.has(key)) {
       var run = { fontKey: key, font: font, letterSpacing: letterSpacing, ratioAtMax: 1, ratioAtMin: 1, noHyphens: noHyphens };

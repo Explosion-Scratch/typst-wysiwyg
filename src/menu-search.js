@@ -1,4 +1,4 @@
-// Command palette (⌘K): one box that finds every file in the workspace and
+// Command palette (⌘K without a selection): one box that finds every file in the workspace and
 // every command in the menubar, toolbar, status bar and sidebar. Commands run
 // the same control the user would have clicked, so behaviour never diverges.
 import { TypstVFS } from './vfs.js';
@@ -188,6 +188,14 @@ export function initMenuSearch(editor) {
     if (cmdK || (e.altKey && !e.metaKey && !e.ctrlKey && e.code === 'Slash')) {
       e.preventDefault();
       e.stopPropagation();
+      if (document.getElementById('linkModal').classList.contains('open')) return;
+      // With text selected in the document, ⌘K links it.
+      var focused = document.activeElement;
+      var inText = focused === editor.hiddenInput || Boolean(focused && focused.closest('.cm-content'));
+      if (cmdK && inText && editor.hasActiveRangeSelection() && !isFileViewerOpen()) {
+        editor.executeAction('link');
+        return;
+      }
       if (modal.classList.contains('open')) close();
       else open();
     }

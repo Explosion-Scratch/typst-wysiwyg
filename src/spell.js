@@ -11,6 +11,7 @@ import { windowHeight } from './view-insets.js';
 // the DOM and the layout alone.
 
 var BATCH = 1500;
+var GUESS_BATCH = 20;
 var NAME = 'misspelled';
 var IGNORED_KEY = 'typst-wysiwyg:ignored-words';
 // The language set for the whole document, if any.
@@ -45,6 +46,8 @@ export function nearlyEqual(a, b) {
 function SpellChecker(editor) {
   this.editor = editor;
   this.known = new Map(); // word -> is it misspelled?
+  this.guesses = new Map(); // word -> its corrections
+  this.guessing = false;
   this.version = 0;
   this.timer = 0;
   this.asking = false;
@@ -69,8 +72,33 @@ SpellChecker.prototype.useDictionary = async function() {
 };
 
 SpellChecker.prototype.guess = async function(word) {
-  if (this.dictionary) return this.dictionary.suggest(word);
-  return (await this.request({ guess: word })).guesses || [];
+  var list = this.guesses.get(word);
+  if (!list) {
+    list = this.dictionary ? this.dictionary.suggest(word) : (await this.request({ guess: word })).guesses || [];
+    this.guesses.set(word, list);
+  }
+  return list.slice();
+};
+
+// Asking takes the Mac up to a second, so corrections for the words marked on
+// the page are fetched before anyone asks for them.
+SpellChecker.prototype.guessAhead = async function(words) {
+  var self = this;
+  if (this.guessing || this.dictionary) return;
+  this.guessing = true;
+  try {
+    for (;;) {
+      var batch = words.filter(function(word) { return !self.guesses.has(word); }).slice(0, GUESS_BATCH);
+      if (!batch.length) break;
+      var found = (await this.request({ suggest: batch })).suggestions;
+      if (!found) throw new Error('The server is of an older version');
+      batch.forEach(function(word) { self.guesses.set(word, found[word] || []); });
+    }
+    this.guessing = false;
+  } catch (err) {
+    // Left as it is, so this is not tried again: words are looked up one by one.
+    console.warn('Could not fetch spelling suggestions ahead:', err);
+  }
 };
 
 SpellChecker.prototype.request = async function(body) {
@@ -113,7 +141,7 @@ SpellChecker.prototype.wordsOf = function(block) {
   };
   segs.forEach(function(seg) {
     var prose = seg.kind === 'run' && seg.textNode && seg.textNode.nodeValue.length === seg.end - seg.start &&
-      !seg.el.closest('.t-code, .cm-editor, .src-expanded, .code-group-box, pre, code');
+      !seg.el.closest('.t-code, .typst-url, .cm-editor, .src-expanded, .code-group-box, pre, code');
     if (!prose || (group.length && group[group.length - 1].end !== seg.start)) flush();
     if (prose) group.push(seg);
   });
@@ -177,6 +205,11 @@ SpellChecker.prototype.update = function() {
     });
   }
   CSS.highlights.set(NAME, new Highlight(...ranges));
+  var marked = new Set();
+  for (var el = editor.contentEl.firstElementChild; el; el = el.nextElementSibling) {
+    ((el._misspelled && el._misspelled.hits) || []).forEach(function(hit) { if (!self.guesses.has(hit.word)) marked.add(hit.word); });
+  }
+  if (marked.size) this.guessAhead(Array.from(marked));
   if (unknown.size) this.ask(Array.from(unknown));
 };
 

@@ -1379,6 +1379,7 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
   var openCode = this._enteredCode || (this._dismissedBlockAt === null && this._activeInlineCm) || null;
   this._enteredCode = null;
   var compiled = TypstBidirectionalTranspiler.compile(this.rawSource, activeHeads, openCode);
+  this._keepSetRules(compiled.scope);
   this._codeOnly = isCodeOnly(compiled.astNodes);
   syncPlacedMode(this);
   this._footnoteSeq = this._placed ? this._placed.footnotes : 0;
@@ -1474,6 +1475,13 @@ TypstWYSIWYGEditor.prototype.render = function(skipFullWasmCompile, opts) {
       if (self.onDocumentRendered) self.onDocumentRendered();
     }, { force: Boolean(opts && opts.forceCompile) });
   }
+};
+
+// A `#set` rule that is broken for the moment stays in effect as it last was.
+TypstWYSIWYGEditor.prototype._keepSetRules = function(scope) {
+  var last = this._goodSetRules && this._goodSetRules.file === TypstVFS.activeFile ? this._goodSetRules.rules : {};
+  scope.brokenSets.forEach(function(name) { if (last[name]) scope.setRules[name] = last[name]; });
+  this._goodSetRules = { file: TypstVFS.activeFile, rules: scope.setRules };
 };
 
 // Everything around the page (toolbar, footer, sidebar, badge) follows the
@@ -2197,7 +2205,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
       var cbFocused = this.isCodeBlockFocused(codeStart, editEnd);
       var cbRaw = this.rawSource.slice(n.start, n.end);
       if (cbFocused) {
-        html = this.renderCodeEditorBox(codeStart, editEnd, '```', true, scope);
+        html = this.renderCodeEditorBox(codeStart, editEnd, '⟨/⟩', true, scope);
         cmConfig = { key: 'cb:' + codeStart, start: codeStart, end: editEnd };
       } else {
         var cbSvg = this.renderTypstBlockSvgHtml(cbRaw, 'raw', this.nextSlotKey('codeblock'), n.start);
@@ -2209,7 +2217,7 @@ TypstWYSIWYGEditor.prototype.renderTopLevelBlocks = function(nodes, scope) {
               '</div>' +
             '</div>';
         } else {
-          html = this.renderCodeEditorBox(n.start, n.end, '```', false, scope);
+          html = this.renderCodeEditorBox(n.start, n.end, '⟨/⟩', false, scope);
         }
       }
     } else if (n.type === 'block-math') {
@@ -2647,8 +2655,8 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
 
     if (tok.type === 'text') {
       out +=
-        '<span class="t-run" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="run">' +
-          escapeHtml(typographic(tok.text, tok.start ? this.rawSource[tok.start - 1] : '', quotes, this._placed && !this.isRangeFocused(tok.start, tok.end, true))) +
+        '<span class="t-run' + (tok.url ? ' typst-url' : '') + '" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="run">' +
+          escapeHtml(tok.url ? tok.text : typographic(tok.text, tok.start ? this.rawSource[tok.start - 1] : '', quotes, this._placed && !this.isRangeFocused(tok.start, tok.end, true))) +
         '</span>';
       continue;
     }
@@ -2864,6 +2872,16 @@ TypstWYSIWYGEditor.prototype.renderInlineNodes = function(inlines, scope) {
             (hFnFocused
               ? '<span class="src-expanded">' + TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(tok.start, tok.end), tok.start, 'chip-inner', scope) + '</span>'
               : '<span class="typ-h-space" data-seg-start="' + tok.start + '" data-seg-end="' + tok.end + '" data-seg-kind="pill" data-focus-offset="' + (tok.start + 1) + '" style="display:inline-block;width:' + escapeHtml(hWidth) + ';" title="' + escapeHtml(this.rawSource.slice(tok.start, tok.end)) + '"></span>') +
+          '</span>';
+        continue;
+      }
+
+      // A link that has no text yet shows its code while the caret is in it, so
+      // that the address and then the `[text]` can be typed.
+      if (tok.fnName === 'link' && (this.rawSource[tok.bodyStart - 1] === '"' || tok.bodyStart === tok.bodyEnd) && this.isInlinePillFocused(tok.start, tok.end)) {
+        out +=
+          '<span class="src-expanded">' +
+            TypstSyntaxHighlighter.renderSyntaxSpan(this.rawSource.slice(tok.start, tok.end), tok.start, 'chip-inner', scope) +
           '</span>';
         continue;
       }

@@ -1,3 +1,5 @@
+import { statementEnd } from './typst-mode.js';
+
 /**
  * Extract top-level #let, #import, #set, and #show statements from Typst source
  * so inline/block snippet compilations inherit package imports and macros cleanly.
@@ -92,7 +94,7 @@ function scanPreambleStatements(rawSource) {
       var ws = i;
       while (ws < lineEnd && (rawSource[ws] === ' ' || rawSource[ws] === '\t')) ws++;
       if (/^#(?:let|import|set|show)(?=[\s(:])/.test(rawSource.slice(ws, Math.min(lineEnd, ws + 8)))) {
-        var stmtEnd = scanStatementEnd(rawSource, ws);
+        var stmtEnd = statementEnd(rawSource, ws, scanStatementEnd(rawSource, ws), len);
         statements.push({ text: rawSource.slice(ws, stmtEnd).trim(), start: ws });
         i = stmtEnd + 1;
         lineStart = true;
@@ -193,7 +195,7 @@ function scanStatementEnd(rawSource, start) {
         k = cnl === -1 ? len : cnl;
         continue;
       }
-      if (ch === '"' || ch === "'") inQ = ch;
+      if (ch === '"') inQ = ch;
       else if (ch === '(') dp++;
       else if (ch === ')') dp = Math.max(0, dp - 1);
       else if (ch === '[') db++;

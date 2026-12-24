@@ -8,7 +8,7 @@ import { isCheckbox } from './doc-context.js';
 import { captionKey, clampToCaption, openCaptionAt, setupImageTools } from './figure-tools.js';
 import { fitOpenCode } from './placed-layout.js';
 import { openColorPicker } from './color-picker.js';
-import { completesMk } from './typst-mode.js';
+import { completesMk, lineBefore, opensFence } from './typst-mode.js';
 import { isTouch, windowHeight } from './view-insets.js';
 import { chipNear, setupTouch, takeTyped } from './touch.js';
 
@@ -699,6 +699,11 @@ TypstWYSIWYGEditor.prototype.insertTextAtCursors = function(text) {
     } else if (!escaping && from === to && (text === '(' || text === '[' || text === '{' || text === '"' || text === '$')) {
       var pairInsert = text + pairs[text];
       this.rawSource = this.rawSource.slice(0, from) + pairInsert + this.rawSource.slice(to);
+      c.anchor = c.head = from + 1;
+    } else if (text === '`' && from === to && /^[ \t]*``$/.test(lineBefore(this.rawSource, from)) && opensFence(this.rawSource, from)) {
+      // The third backtick on a line starts a code block, closed right away so
+      // it does not take in the rest of the document.
+      this.rawSource = this.rawSource.slice(0, from) + '````' + this.rawSource.slice(to);
       c.anchor = c.head = from + 1;
     } else {
       this.rawSource = this.rawSource.slice(0, from) + text + this.rawSource.slice(to);

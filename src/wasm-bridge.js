@@ -175,6 +175,10 @@ function parseDiagnosticString(rawStr, rawSource) {
   };
 }
 
+function snippetKey(file, mode, head, cites, code) {
+  return file + ':' + mode + ':' + (head.template ? head.template.before : head.preamble) + '\n---\n' + cites.before + code + cites.after;
+}
+
 function pickFallbackSvg(entry, code, offset) {
   if (!entry || !entry.svg) return null;
   if (typeof offset === 'number' && entry.offset === offset) return entry.svg;
@@ -476,6 +480,11 @@ var TypstWasmBridge = {
   _workspaceEpoch: 0,
   lastGoodSlotSvg: {},
   lastGoodFnSvg: {},
+  // The code before a snippet ({ preamble, template }) when it last compiled,
+  // by slot and by file and mode; for while that code is broken.
+  _goodHeads: {},
+  _badPreamble: null,
+  _drawnWithOldHead: new Set(),
   slotErrors: {},
   _activeSlotKeysInPass: null,
   pendingSnippets: {},
@@ -1243,7 +1252,7 @@ var TypstWasmBridge = {
     if (cap && mode !== 'block-typst' && blockStartOffset >= cap.start && blockStartOffset <= cap.end) {
       cites = { before: '#set text(size: ' + cap.text.size + 'pt, fill: ' + cap.text.fill + ', style: "' + cap.text.style + '");' + cites.before, after: cites.after };
     }
-    var cacheKey = activeFile + ':' + mode + ':' + (template ? template.before : preamble) + '\n---\n' + cites.before + snippetCode + cites.after;
+    var cacheKey = snippetKey(activeFile, mode, { preamble: preamble, template: template }, cites, snippetCode);
     var sKey = epoch + ':' + activeFile + ':' + (slotKey || (mode + ':' + (fnName || 'snippet')));
     var fKey = epoch + ':' + activeFile + ':' + mode + ':' + (fnName || '');
     if (this._activeSlotKeysInPass) {
@@ -1255,6 +1264,7 @@ var TypstWasmBridge = {
       var goodEntry = { svg: goodSvg, code: snippetCode, offset: blockStartOffset };
       this.lastGoodSlotSvg[sKey] = goodEntry;
       if (fnName) this.lastGoodFnSvg[fKey] = goodEntry;
+      if (!this._drawnWithOldHead.has(cacheKey)) this._goodHeads[sKey] = this._goodHeads[activeFile + ':' + mode] = { preamble: preamble, template: template };
       delete this.slotErrors[sKey];
       return { svg: goodSvg, error: null };
     }
@@ -1488,20 +1498,48 @@ var TypstWasmBridge = {
             var svgStr = null;
             if (item.epoch !== self._snippetEpoch) { delete self.pendingSnippets[item.pendingKey]; continue; }
             var marked = item.mode === 'block-typst' ? markCaptions(item.snippetCode) : item.snippetCode;
-            if (item.template) {
+            var draw = async function(head) {
+              var svg = null;
+              var prefix = pageSetup + head.preamble + '\n' + baselineMarker + item.cites.before;
+              if (head.template) {
+                try {
+                  svg = await self._renderSnippet(item, head.template.before + baselineMarker + item.cites.before + marked + item.cites.after, head.template.after);
+                } catch (_) {}
+              }
+              // Without the marks the second time, so that errors are where they are.
+              if (!svg && marked !== item.snippetCode) {
+                try { svg = await self._renderSnippet(item, prefix + marked + item.cites.after, ''); } catch (_) {}
+              }
+              return svg || self._renderSnippet(item, prefix + item.snippetCode + item.cites.after, '');
+            };
+            // A slip in the document's own code, half-typed settings for example,
+            // would take every formula with it. Those go by the code as it was
+            // when it last worked, until it does again.
+            var old = self._goodHeads[item.sKey] || self._goodHeads[item.activeFile + ':' + item.mode];
+            if (old && old.preamble === item.preamble) old = null;
+            var drawOld = async function() {
+              var known = self.snippetSvgCache[snippetKey(item.activeFile, item.mode, old, item.cites, item.snippetCode)];
+              var svg = null;
+              try { svg = known || await draw(old); } catch (_) {}
+              if (svg) { self._drawnWithOldHead.add(item.cacheKey); isNormal = Boolean(known); }
+              return svg;
+            };
+            var isNormal = false;
+            if (old && self._badPreamble === item.preamble) svgStr = await drawOld();
+            if (!svgStr) {
               try {
-                svgStr = await self._renderSnippet(item, item.template.before + baselineMarker + item.cites.before + marked + item.cites.after, item.template.after);
-              } catch (_) {}
+                svgStr = await draw(item);
+                self._drawnWithOldHead.delete(item.cacheKey);
+              } catch (err) {
+                if (old && self._badPreamble !== item.preamble) svgStr = await drawOld();
+                if (!svgStr) throw err;
+                self._badPreamble = item.preamble;
+              }
             }
-            // Without the marks the second time, so that errors are where they are.
-            if (!svgStr && marked !== item.snippetCode) {
-              try { svgStr = await self._renderSnippet(item, headerPrefix + marked + item.cites.after, ''); } catch (_) {}
-            }
-            if (!svgStr) svgStr = await self._renderSnippet(item, fullSnippet, '');
             delete self.pendingSnippets[item.pendingKey];
             if (item.epoch !== self._snippetEpoch) continue;
             if (svgStr && svgStr.indexOf('<svg') !== -1) {
-              var norm = self.normalizeSnippetSvg(svgStr, item.mode);
+              var norm = isNormal ? svgStr : self.normalizeSnippetSvg(svgStr, item.mode);
               self.snippetSvgCache[item.cacheKey] = norm;
               delete self.snippetErrorCache[item.cacheKey];
               var normEntry = { svg: norm, code: item.snippetCode, offset: item.blockStartOffset };

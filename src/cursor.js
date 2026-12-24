@@ -1,4 +1,4 @@
-import { EditorConfig } from './config.js';
+import { EditorConfig, isUrlSlashes } from './config.js';
 import { TypstBidirectionalTranspiler } from './transpiler.js';
 
 function TypstBidirectionalCursor(pageEl, contentEl, selectionLayerEl, caretLayerEl) {
@@ -1930,6 +1930,7 @@ TypstBidirectionalCursor.prototype.getEquationBoundsAt = function(rawSource, off
       continue;
     }
     if (ch === '/' && rawSource[i + 1] === '/') {
+      if (isUrlSlashes(rawSource, i)) { i += 2; continue; }
       var nl = rawSource.indexOf('\n', i + 2);
       i = nl === -1 ? len : nl + 1;
       continue;

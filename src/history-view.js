@@ -345,13 +345,18 @@ export function initHistoryView(editor) {
     var bottom = Math.max(0, el.scroller.clientHeight - markerY - (el.list.offsetHeight - centerOf(rows[rows.length - 1])));
     el.list.style.paddingTop = top + 'px';
     el.list.style.paddingBottom = bottom + 'px';
-    rows.forEach(function(row) { row.center = centerOf(row); });
     scrollToRow(selected, false);
+  }
+
+  // Read anew each time: rows grow when their word counts wrap.
+  function measureRows() {
+    rows.forEach(function(row) { row.center = row.el.offsetTop + row.el.offsetHeight / 2; });
   }
 
   function scrollToRow(position, animate) {
     var row = rows[position];
     if (!row) return;
+    measureRows();
     var smooth = animate && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scroller.scrollTo({ top: row.center - markerY, behavior: smooth ? 'smooth' : 'instant' });
   }
@@ -362,17 +367,11 @@ export function initHistoryView(editor) {
       if (!rows.length || !isOpen()) return;
       var y = el.scroller.scrollTop + markerY;
       var nearest = 0;
+      measureRows();
       rows.forEach(function(row, i) {
         if (Math.abs(row.center - y) < Math.abs(rows[nearest].center - y)) nearest = i;
       });
-      // Between two versions the marker shows the time in between.
-      var above = rows[nearest].center <= y || nearest === 0 ? nearest : nearest - 1;
-      var below = Math.min(rows.length - 1, above + 1);
-      var span = rows[below].center - rows[above].center;
-      var part = span ? Math.max(0, Math.min(1, (y - rows[above].center) / span)) : 0;
-      if (Math.abs(rows[nearest].center - y) < 2) part = nearest === above ? 0 : 1;
-      var ta = versions[rows[above].i].t;
-      el.markerTime.textContent = fullLabel(ta + (versions[rows[below].i].t - ta) * part);
+      el.markerTime.textContent = fullLabel(versions[rows[nearest].i].t);
       if (nearest !== selected) {
         select(nearest);
         el.timeline.classList.add('is-scrubbing');

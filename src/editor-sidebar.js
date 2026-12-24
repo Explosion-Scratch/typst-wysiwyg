@@ -1,5 +1,5 @@
 import { lightSvg } from './svg-light.js';
-import { EditorConfig, EditorDefaults, escapeHtml, showToast } from './config.js';
+import { EditorConfig, EditorDefaults, escapeHtml, showToast, parsePastedLinkUrl, bareUrlEnd, normalizeLinkUrl, createTypstLink } from './config.js';
 import { TypstCompletionEngine } from './completion.js';
 import { TypstUniverseRegistry } from './universe.js';
 import { TypstVFS } from './vfs.js';
@@ -1914,17 +1914,7 @@ TypstWYSIWYGEditor.prototype.executeAction = async function(action, extraVal) {
     return;
   }
   if (action === 'link') {
-    var linkWord = from === to ? this._wordRangeAt(from) : null;
-    if (linkWord) {
-      from = linkWord.start;
-      to = linkWord.end;
-      selText = this.rawSource.slice(from, to);
-    }
-    this.pushUndo();
-    var linkCode = '#link("https://")[' + (selText || 'link text') + ']';
-    this.rawSource = this.rawSource.slice(0, from) + linkCode + this.rawSource.slice(to);
-    this.cursors = [{ anchor: from + 15, head: from + 15, preferredX: null }];
-    this.render();
+    this.promptLink();
     return;
   }
   if (action === 'clear-formatting') {
@@ -2538,4 +2528,126 @@ TypstWYSIWYGEditor.prototype.confirmCustomPageSize = function() {
   this._setPageArgs({ paper: null, width: w + 'mm', height: h + 'mm' });
   showToast('Page size: ' + w + ' × ' + h + ' mm');
   this.hiddenInput.focus();
+};
+
+// The link around from..to: { start, end, url, text }, where `text` is the code
+// of what it shows, or null. A call also has where its destination is.
+TypstWYSIWYGEditor.prototype._linkAt = function(from, to) {
+  var src = this.rawSource;
+  var call = this.findEnclosingFuncCall('link', from);
+  if (call && call.hasArgs && to <= call.end) {
+    var dest = /^\s*(?:"((?:[^"\\]|\\.)*)"|<[^<>\s]+>)/.exec(call.argsStr);
+    var raw = dest ? dest[0] : call.argsStr;
+    var second = /^\s*,\s*(?:"((?:[^"\\]|\\.)*)"|\[([\s\S]*)\])\s*$/.exec(call.argsStr.slice(raw.length));
+    return {
+      start: call.start,
+      end: call.end,
+      url: dest && dest[1] !== undefined ? dest[1].replace(/\\(["\\])/g, '$1') : raw.trim(),
+      text: call.hasBody ? src.slice(call.bodyStart, call.bodyEnd) : second ? second[1] || second[2] || '' : null,
+      destStart: call.argsStart + 1,
+      destEnd: call.argsStart + 1 + raw.length,
+    };
+  }
+  var lineStart = src.lastIndexOf('\n', from - 1) + 1;
+  var re = /https?:\/\//g;
+  re.lastIndex = lineStart;
+  for (var m; (m = re.exec(src)) && m.index <= from;) {
+    var end = bareUrlEnd(src, m.index, src.length);
+    if (to <= end && classifyTypstOffset(src, m.index).mode === 'markup') {
+      return { start: m.index, end: end, url: src.slice(m.index, end), text: null };
+    }
+  }
+  return null;
+};
+
+// Asks where the selected text, the word at the caret or a new link should lead,
+// or edits the link that is there.
+TypstWYSIWYGEditor.prototype.promptLink = function() {
+  var modal = document.getElementById('linkModal');
+  var input = document.getElementById('linkUrlInput');
+  var c = this.cursors[0];
+  var from = Math.min(c.anchor, c.head);
+  var to = Math.max(c.anchor, c.head);
+  var link = this._linkAt(from, to);
+  if (!link) {
+    var word = from === to ? this._wordRangeAt(from) : null;
+    if (word) {
+      from = word.start;
+      to = word.end;
+    }
+    // Spaces at the ends of a selection are not part of the link.
+    while (from < to && /\s/.test(this.rawSource[from])) from++;
+    while (to > from && /\s/.test(this.rawSource[to - 1])) to--;
+    link = { start: from, end: to, url: '', text: this.rawSource.slice(from, to), isNew: true };
+  }
+  link.code = this.rawSource.slice(link.start, link.end);
+  this._linkEdit = link;
+  input.value = link.url;
+  document.getElementById('linkModalTitle').textContent = link.isNew ? 'Add link' : 'Edit link';
+  document.getElementById('btnConfirmLink').textContent = link.isNew ? 'Add link' : 'Save';
+  document.getElementById('btnRemoveLink').hidden = Boolean(link.isNew);
+  modal.classList.add('open');
+  setTimeout(function() { input.focus(); input.select(); }, EditorConfig.overlays.modalFocusDelayMs);
+};
+
+TypstWYSIWYGEditor.prototype.closeLinkPrompt = function() {
+  this._linkEdit = null;
+  document.getElementById('linkModal').classList.remove('open');
+  if (this.viewMode === 'source' && this._sourceCm) this._sourceCm.focus();
+  else if (this._activeInlineCm) this._activeInlineCm.instance.focus();
+  else this.hiddenInput.focus({ preventScroll: true });
+};
+
+TypstWYSIWYGEditor.prototype.confirmLink = function(remove) {
+  var link = this._linkEdit;
+  if (!link) return;
+  var typed = document.getElementById('linkUrlInput').value.trim();
+  if (!typed && link.isNew) {
+    showToast('Enter an address to link to');
+    return;
+  }
+  if (this.rawSource.slice(link.start, link.end) !== link.code) {
+    showToast('The document changed, so the link was not saved');
+    this.closeLinkPrompt();
+    return;
+  }
+  if (typed === link.url && !remove) {
+    this.closeLinkPrompt();
+    return;
+  }
+
+  var isLabel = /^<[^<>\s]+>$/.test(typed);
+  var url = isLabel ? typed : normalizeLinkUrl(typed);
+  var dest = isLabel ? url : JSON.stringify(url);
+  var code;
+  var textAt = 0;
+  var textLength;
+  if (remove || !typed) {
+    // An address stays as text; escaped, so that Typst does not link it again.
+    code = link.text !== null ? link.text
+      : link.url.replace(/^(?:mailto|tel):/i, '').replace(/[\\@#$*_<~`]/g, '\\$&').replace('://', ':/\\/');
+    textLength = code.length;
+  } else if (link.destStart !== undefined) {
+    code = link.code.slice(0, link.destStart - link.start) + dest + link.code.slice(link.destEnd - link.start);
+  } else if (link.text) {
+    code = isLabel ? '#link(' + dest + ')[' + link.text + ']' : createTypstLink(url, link.text);
+    textAt = code.length - 1 - link.text.length;
+    textLength = link.text.length;
+  } else {
+    // Without a text the address itself is shown, which needs no call when
+    // Typst sees where it ends.
+    var after = this.rawSource[link.end] || '';
+    var isBare = !isLabel && parsePastedLinkUrl(url) && bareUrlEnd(url, 0, url.length) === url.length && /^(?:\s|$)/.test(after);
+    code = isBare ? url : '#link(' + dest + ')';
+  }
+
+  this.pushUndo();
+  this.rawSource = this.rawSource.slice(0, link.start) + code + this.rawSource.slice(link.end);
+  var at = link.start + textAt;
+  this.cursors = [textLength === undefined
+    ? { anchor: link.start + code.length, head: link.start + code.length, preferredX: null }
+    : { anchor: at, head: at + textLength, preferredX: null }];
+  this.render();
+  this.scrollCursorIntoView();
+  this.closeLinkPrompt();
 };

@@ -11,7 +11,7 @@ import { projectRoot } from './doc-context.js';
 import { placeField } from './field-editor.js';
 import { placeAreas } from './file-areas.js';
 import { columnAt, columnLeftPt, columnWidthPt, pageGeometry, regionKey } from './page-geometry.js';
-import { clearBreaksIn, splitIntoTail, touchBlock } from './paragraph-layout.js';
+import { EDITING, clearBreaksIn, splitIntoTail, touchBlock } from './paragraph-layout.js';
 import { lettersOf, linesBetween, markerBefore, textOfPage } from './page-text.js';
 import { lightSvg } from './svg-light.js';
 import { themeSvgColors } from './theme.js';
@@ -676,6 +676,21 @@ function matchLineCounts(editor, items) {
   return changed;
 }
 
+// How much higher a paragraph is than the lines Typst made of it, because
+// something in it (a footnote, say) is open for editing.
+function openedHeight(items, i, raw) {
+  var item = items[i];
+  var style = item.line && item.node.type !== 'heading' && TypstWasmBridge.styleAt(item.start, raw, 'text');
+  if (!style) return 0;
+  var pitch = style.cap + style.lead;
+  if (item.el._extraLines) return item.el._extraLines * pitch;
+  if (!item.caret || !item.el.querySelector(EDITING)) return 0;
+  var shown = linesOf(items, i, raw);
+  if (!shown || !shown.lines.length) return 0;
+  var height = item.tails.reduce(function(sum, t) { return sum + t.height; }, item.height);
+  return Math.max(0, height - shown.lines.length * pitch);
+}
+
 // False when paragraphs have to be laid out again first.
 export function placeBlocks(editor) {
   var W = TypstWasmBridge;
@@ -702,7 +717,7 @@ export function placeBlocks(editor) {
   // Where Typst has each block, as a distance to the one above it.
   if (fresh) {
     var probedBottom = {};
-    items.forEach(function(item) {
+    items.forEach(function(item, i) {
       if (item.kind !== 'flow' || !item.anchor) return;
       var a = item.anchor;
       var region = regionKey(a.p, columnAt(a.g, a.x));
@@ -718,10 +733,7 @@ export function placeBlocks(editor) {
         probedBottom[to] = t.y - topOf(item).base + t.height;
       });
       // Lines there are only while something is open push down what follows.
-      if (item.line && item.el._extraLines) {
-        var style = W.styleAt(item.start, item.raw, 'text');
-        if (style) probedBottom[last] -= item.el._extraLines * (style.cap + style.lead);
-      }
+      probedBottom[last] -= openedHeight(items, i, item.raw);
     });
   }
 

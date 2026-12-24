@@ -17,10 +17,14 @@ var spellScript string
 
 const maxSpellWords = 4000
 
+// Corrections take much longer to find than mistakes.
+const maxSuggestWords = 50
+
 type spellRequest struct {
-	Words []string `json:"words,omitempty"`
-	Guess string   `json:"guess,omitempty"`
-	Learn string   `json:"learn,omitempty"`
+	Words   []string `json:"words,omitempty"`
+	Guess   string   `json:"guess,omitempty"`
+	Suggest []string `json:"suggest,omitempty"`
+	Learn   string   `json:"learn,omitempty"`
 }
 
 // handleSpell passes a request on to the macOS spell checker. The words go in
@@ -33,7 +37,7 @@ func (s *DesktopServer) handleSpell(w http.ResponseWriter, r *http.Request) {
 	if err := decodeJSON(w, r, &body); err != nil {
 		return
 	}
-	if len(body.Words) > maxSpellWords {
+	if len(body.Words) > maxSpellWords || len(body.Suggest) > maxSuggestWords {
 		writeError(w, http.StatusBadRequest, "too_many_words", "Too many words in one spell check request.")
 		return
 	}

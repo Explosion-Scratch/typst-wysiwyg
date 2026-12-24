@@ -22,6 +22,8 @@ var K = 96 / 72; // points to CSS pixels
 var PAGE_GAP = 24;
 // Snippets are drawn with this much room above and below them.
 var SNIPPET_PAD_PT = 2;
+// Below a table, when the document's own spacing is not known.
+var TABLE_GAP_PT = 12;
 var CHIP_TYPES = { 'code-group': '⟨/⟩', 'directive': '#', 'comment-line': '//', 'pagebreak': '⤓', 'vspace': '↕' };
 var DRAWN_TYPES = new Set(['typst-wasm-block', 'table-block', 'codeblock', 'block-math']);
 // Code that prints nothing is one line where the page has room for it.
@@ -691,6 +693,36 @@ function openedHeight(items, i, raw) {
   return Math.max(0, height - shown.lines.length * pitch);
 }
 
+// Where Typst has each block, as a distance to the one above it.
+export function readPlaces(items) {
+  var bottoms = {};
+  var tables = {}; // the regions where a table is what comes last
+  items.forEach(function(item, i) {
+    if (item.kind !== 'flow' || !item.anchor) return;
+    var a = item.anchor;
+    var region = regionKey(a.p, columnAt(a.g, a.x));
+    var top = a.y + topOf(item).shift;
+    var gap = bottoms[region] === undefined ? null : top - bottoms[region];
+    // Tables are drawn by the browser. One that comes out higher than in Typst,
+    // or has a cell open for editing, moves what follows down, not under it.
+    if (gap !== null && gap < 0 && tables[region]) {
+      var style = TypstWasmBridge.styleAt(item.start, item.raw, 'text');
+      gap = style ? style.space : TABLE_GAP_PT;
+    }
+    item.el._place = { region: region, top: top, gap: gap };
+    bottoms[region] = top + (item.height || 0);
+    tables[region] = item.node.type === 'table-block';
+    var last = region;
+    item.tails.forEach(function(t) {
+      var to = last = regionKey(t.p, t.col);
+      bottoms[to] = t.y - topOf(item).base + t.height;
+      tables[to] = false;
+    });
+    // Lines there are only while something is open push down what follows.
+    bottoms[last] -= openedHeight(items, i, item.raw);
+  });
+}
+
 // False when paragraphs have to be laid out again first.
 export function placeBlocks(editor) {
   var W = TypstWasmBridge;
@@ -714,28 +746,7 @@ export function placeBlocks(editor) {
     item.tails.forEach(function(t) { t.height = t.tail.offsetHeight / K; });
   });
 
-  // Where Typst has each block, as a distance to the one above it.
-  if (fresh) {
-    var probedBottom = {};
-    items.forEach(function(item, i) {
-      if (item.kind !== 'flow' || !item.anchor) return;
-      var a = item.anchor;
-      var region = regionKey(a.p, columnAt(a.g, a.x));
-      var top = a.y + topOf(item).shift;
-      item.el._place = {
-        region: region, top: top,
-        gap: probedBottom[region] === undefined ? null : top - probedBottom[region],
-      };
-      probedBottom[region] = top + (item.height || 0);
-      var last = region;
-      item.tails.forEach(function(t) {
-        var to = last = regionKey(t.p, t.col);
-        probedBottom[to] = t.y - topOf(item).base + t.height;
-      });
-      // Lines there are only while something is open push down what follows.
-      probedBottom[last] -= openedHeight(items, i, item.raw);
-    });
-  }
+  if (fresh) readPlaces(items);
 
   if (fresh && matchLineCounts(editor, items)) return false;
   items.forEach(function(item) { item.slot = null; });

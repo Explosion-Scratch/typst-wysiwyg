@@ -264,6 +264,12 @@ body.at-home > :not(.home, .status-toast, .glass-defs) { display: none !importan
 
 .sheet-menu:not([data-placed]) { visibility: hidden; }
 
+.home-info { justify-content: center; width: 34px; padding: 0; }
+.home-about { width: 300px; max-width: calc(100vw - 16px); padding: 14px 16px; color: var(--text-soft); font-size: 13px; }
+.home-about p { margin: 0; }
+.home-about p + p { margin-top: 10px; }
+.home-about b { display: block; color: var(--ink); font-weight: 500; }
+
 .sheets-empty { align-self: center; grid-column: span 2; max-width: 38ch; color: var(--text-soft); }
 .sheets-empty p { margin: 0 0 12px; }
 .sheets-empty .home-btn { color: var(--accent-text); }
@@ -291,7 +297,8 @@ body.at-home > :not(.home, .status-toast, .glass-defs) { display: none !importan
     .home { --sheet: 132px; }
     .home-head { margin: 10px -12px 28px; padding-left: 12px; }
     .home-brand { font-size: 18px; }
-    .home-btn { padding: 0 11px; }
+    /* Only their icons. */
+    .home-actions .home-btn { justify-content: center; gap: 0; width: 34px; padding: 0; font-size: 0; }
     .sheet-create kbd { display: none; }
     .sheets { gap: 28px 20px; }
 }

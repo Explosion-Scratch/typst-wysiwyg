@@ -4454,6 +4454,19 @@ body.file-viewer-open .fab-outline {
     text-box: trim-both cap alphabetic;
 }
 
+/* Not every browser has text-box (Firefox does not): the same cut, from the
+   line height of the page and the metrics of Libertinus Serif. Without it rows
+   are half as high again, and tables run into what follows them. */
+@supports not (text-box: trim-both cap alphabetic) {
+    .is-placed .typ-table td > .vline:first-child {
+        margin-top: calc(0.334em - 0.5lh);
+    }
+
+    .is-placed .typ-table td > .vline:last-child {
+        margin-bottom: calc(0.324em - 0.5lh);
+    }
+}
+
 /* Under its open code a table stays where it is. */
 .typ-wasm-live-preview:has(> .typ-table-wrap) {
     display: block;

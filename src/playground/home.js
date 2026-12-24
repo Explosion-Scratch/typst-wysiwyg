@@ -1,9 +1,10 @@
 // The home page: every project as its first page, and a blank page to start on.
 import logo from './logo.svg?raw';
-import { EditorConfig, EditorDefaults, escapeHtml, showToast } from '../config.js';
+import { EditorConfig, escapeHtml, showToast } from '../config.js';
 import { attachGlass } from '../glass.js';
 import { icon } from '../icons.js';
 import { formatRelativeSaveTime } from '../save-status.js';
+import sampleSource from './sample.typ?raw';
 import { STORAGE_CHARS } from './projects.js';
 import { exportAll, exportProject, fileName, importFiles, isClutter } from './transfer.js';
 
@@ -59,17 +60,23 @@ export function showHome(store) {
       '<div class="home-actions">' +
         '<button class="home-btn" popovertarget="home-import">' + icon('upload') + 'Import</button>' +
         '<button class="home-btn" data-do="export-all">' + icon('download') + 'Export all</button>' +
+        '<button class="home-btn home-info" popovertarget="home-about" aria-label="How it works">' + icon('info') + '</button>' +
       '</div>' +
     '</header>' +
     '<div class="sheet-menu" id="home-import" popover>' +
       menuItem('import-folder', 'folderOpen', 'Folder…') + menuItem('import-files', 'file', 'Typst document or ZIP…') +
+    '</div>' +
+    '<div class="sheet-menu home-about" id="home-about" popover>' +
+      '<p><b>New project</b> Type a title anywhere on this page, then press Enter.</p>' +
+      '<p><b>Open files</b> Drop a folder, a Typst document or a ZIP on this page, or use Import.</p>' +
+      '<p><b>Storage</b> Projects are kept only in this browser. Export them to keep a copy. <span class="home-space"></span></p>' +
     '</div>' +
     '<ul class="sheets"><li class="sheet sheet-new"><form class="sheet-page is-blank">' +
       '<label class="sheet-start">' +
         '<textarea class="sheet-input" aria-label="Title of the new project" rows="1" maxlength="120" placeholder="Type a title" autocomplete="off" spellcheck="false" enterkeyhint="go"></textarea></label>' +
       '<div class="sheet-caption"><span class="sheet-name">New project</span><button class="sheet-create">Create <kbd aria-hidden="true">↵</kbd></button></div>' +
     '</form></li></ul>' +
-    '<footer class="home-foot"><span class="home-space"></span></footer>' +
+    '<footer class="home-foot">Saved only in this browser</footer>' +
     '<input type="file" class="home-file" multiple hidden />' +
     '<input type="file" class="home-folder" webkitdirectory hidden />' +
     '<div class="home-drop" aria-hidden="true"><span>' + icon('upload') + 'Drop a folder, Typst document or ZIP to open it</span></div>' +
@@ -130,13 +137,12 @@ export function showHome(store) {
     while (newSheet.nextSibling) newSheet.nextSibling.remove();
     newSheet.insertAdjacentHTML('afterend',
       (projects.length ? projects.map(sheet).join('')
-        : '<li class="sheets-empty"><p>Just start typing to name a new project, then press Enter. You can also drop a folder, a Typst document or a ZIP here.</p><button class="home-btn" data-do="sample">Open the sample</button></li>'));
+        : '<li class="sheets-empty"><p>Type a title to start, or look around the sample first.</p><button class="home-btn" data-do="sample">Open the sample</button></li>'));
     attachGlass(list);
     home.querySelector('[data-do="export-all"]').disabled = !projects.length;
     var used = store.usedChars();
     var percent = Math.round(100 * used / STORAGE_CHARS);
-    home.querySelector('.home-space').textContent = 'Projects are stored only in this browser, using ' +
-      (used && percent < 1 ? 'less than 1' : Math.min(100, percent)) + '% of the space it allows. Export them to keep a copy.';
+    home.querySelector('.home-space').textContent = (used && percent < 1 ? 'Less than 1' : Math.min(100, percent)) + '% of the space is used.';
   }
 
   async function add(files) {
@@ -157,7 +163,7 @@ export function showHome(store) {
 
   var actions = {
     sample: function() {
-      location.hash = store.create('Sample', [{ path: EditorConfig.files.defaultMain, data: EditorDefaults.initialSource }], { active: EditorConfig.files.defaultMain }).id;
+      location.hash = store.create('Sample', [{ path: EditorConfig.files.defaultMain, data: sampleSource }], { active: EditorConfig.files.defaultMain }).id;
     },
     'import-files': function() { home.querySelector('.home-file').click(); },
     'import-folder': function() { home.querySelector('.home-folder').click(); },
